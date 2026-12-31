@@ -46,6 +46,7 @@ class GlassButton(context: Context) : View(context) {
     private var cachedFilled = false
     private var cachedGlass = -1f
     private var cachedOutline = -1f
+    private var cachedClear = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -105,36 +106,57 @@ class GlassButton(context: Context) : View(context) {
         val radius = (bottom - top) / 2f
         val outline = AppState.settings.outlineOpacity
         val glass = AppState.settings.glassOpacity
+        val clear = AppState.settings.transparentGlass
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
 
         // Soft glow: layered translucent rounded rects. Cheap, no blur pass.
-        if (filled || active || pressT > 0.01f) {
-            val strength = (if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f)
+        if (filled || active || pressT > 0.01f || pulse > 0.01f) {
+            val strength = (if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f) + pulse * 0.55f
             for (i in 2 downTo 1) {
-                val grow = glow * (0.35f + i * 0.32f)
+                val grow = glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f)
                 rect.set(left - grow, top - grow, right + grow, bottom + grow)
-                glowPaint.color = Ui.withAlpha(accent, (0.13f * strength * (3 - i) / 2f).coerceIn(0f, 0.4f))
+                glowPaint.color = Ui.withAlpha(accent, (0.15f * strength * (3 - i) / 2f).coerceIn(0f, 0.5f))
                 glowPaint.style = Paint.Style.FILL
                 canvas.drawRoundRect(rect, radius + grow, radius + grow, glowPaint)
             }
         }
 
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline
-            val baseTop = if (filled) Ui.lighten(accent, 0.42f) else Ui.mix(accent, Color.WHITE, 0.10f)
-            val baseMid = if (filled) accent else Ui.mix(accent, Color.BLACK, 0.16f)
-            val baseBottom = if (filled) Ui.darken(accent, 0.28f) else Ui.darken(accent, 0.45f)
-            val topAlpha = if (filled) 0.96f else (0.30f + glass * 1.15f).coerceIn(0.12f, 0.86f)
-            val bottomAlpha = if (filled) 0.92f else (0.14f + glass * 0.9f).coerceIn(0.08f, 0.72f)
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+            val baseTop: Int
+            val baseMid: Int
+            val baseBottom: Int
+            val topAlpha: Float
+            val bottomAlpha: Float
+            if (clear && !filled) {
+                // Clear glass: no song-colour tint or frost, only a faint white sheen and bright rim.
+                baseTop = Color.WHITE
+                baseMid = Ui.mix(Color.WHITE, accent, 0.05f)
+                baseBottom = Color.WHITE
+                topAlpha = (0.035f + glass * 0.30f).coerceIn(0.02f, 0.34f)
+                bottomAlpha = (0.015f + glass * 0.14f).coerceIn(0.01f, 0.18f)
+            } else {
+                baseTop = if (filled) Ui.lighten(accent, 0.42f) else Ui.mix(accent, Color.WHITE, 0.10f)
+                baseMid = if (filled) accent else Ui.mix(accent, Color.BLACK, 0.16f)
+                baseBottom = if (filled) Ui.darken(accent, 0.28f) else Ui.darken(accent, 0.45f)
+                topAlpha = if (filled) 0.96f else (0.30f + glass * 1.15f).coerceIn(0.12f, 0.86f)
+                bottomAlpha = if (filled) 0.92f else (0.14f + glass * 0.9f).coerceIn(0.08f, 0.72f)
+            }
             bodyShader = LinearGradient(
                 left, top, right, bottom,
                 intArrayOf(Ui.withAlpha(baseTop, topAlpha), Ui.withAlpha(baseMid, (topAlpha + bottomAlpha) / 2f), Ui.withAlpha(baseBottom, bottomAlpha)),
                 floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP
             )
+            val highlightTop = when {
+                filled -> 0.34f
+                clear -> 0.24f + glass * 0.24f
+                else -> 0.20f + glass * 0.3f
+            }
             highlightShader = LinearGradient(
                 left, top, left, top + (bottom - top) * 0.5f,
-                intArrayOf(Ui.withAlpha(Color.WHITE, if (filled) 0.34f else 0.20f + glass * 0.3f), Ui.withAlpha(Color.WHITE, 0f)),
+                intArrayOf(Ui.withAlpha(Color.WHITE, highlightTop), Ui.withAlpha(Color.WHITE, 0f)),
                 null, Shader.TileMode.CLAMP
             )
             rimShader = LinearGradient(
@@ -142,7 +164,7 @@ class GlassButton(context: Context) : View(context) {
                 intArrayOf(
                     Ui.withAlpha(Color.WHITE, 0.92f * outline),
                     Ui.withAlpha(Color.WHITE, 0.22f * outline),
-                    Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.78f * outline)
+                    Ui.withAlpha(if (clear && !filled) Color.WHITE else Ui.lighten(accent, 0.5f), 0.78f * outline)
                 ),
                 floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP
             )
@@ -164,6 +186,12 @@ class GlassButton(context: Context) : View(context) {
         rimPaint.shader = rimShader
         canvas.drawRoundRect(rect, radius, radius, rimPaint)
         rimPaint.shader = null
+        // BPM pulse: the outline and glow brighten in the song colour on the beat.
+        if (pulse > 0.01f) {
+            rimPaint.color = Ui.withAlpha(accent, (0.58f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f))
+            rimPaint.strokeWidth = (1.5f + 1.1f * pulse) * dm
+            canvas.drawRoundRect(rect, radius, radius, rimPaint)
+        }
 
         if (pressT > 0.01f) {
             fillPaint.color = Ui.withAlpha(Color.WHITE, 0.10f * pressT)
@@ -231,7 +259,13 @@ class GlassButton(context: Context) : View(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
     override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
         pressAnimator?.cancel()
         pressAnimator = null
         super.onDetachedFromWindow()

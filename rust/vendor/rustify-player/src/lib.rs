@@ -182,6 +182,8 @@ pub struct PlayerState {
     /// What the last track was played through. Empty before the first one.
     pub audio_backend: &'static str,
     pub dj_level: f32,
+    /// Estimated beats per minute of the current song, 0 until detected.
+    pub bpm: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
 
@@ -227,6 +229,7 @@ impl Default for PlayerState {
             sample_rate: 0,
             audio_backend: "",
             dj_level: 0.,
+            bpm: 0.,
             upcoming: Arc::new(Vec::new()),
         }
     }
@@ -2314,6 +2317,7 @@ impl Engine {
         self.state.ab_repeat.clear();
         self.dj_levels.clear();
         self.state.dj_level = 0.;
+        self.state.bpm = 0.;
         self.state.now_playing = Some(track.clone());
         self.state.audio_loading = true;
         self.state.playing = false;
@@ -3135,6 +3139,11 @@ impl Engine {
             }
             if !self.dj_levels.is_empty() {
                 self.state.dj_level = self.dj_levels.get((pos / 25) as usize).copied().unwrap_or_default();
+            }
+            let bpm = player.bpm();
+            if (self.state.bpm - bpm).abs() > 0.05 {
+                self.state.bpm = bpm;
+                changed = true;
             }
             // Wait out rapid skips, then warm the next track early enough to
             // cover slower links (especially Linux/WSL) before this one ends.

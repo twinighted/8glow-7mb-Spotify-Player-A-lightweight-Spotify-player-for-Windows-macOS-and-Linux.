@@ -60,21 +60,27 @@ data class PlaybackState(
     val deviceId: String? = null,
     val deviceName: String? = null,
     val progressMs: Long = 0L,
+    val volume: Float = 0.8f,
+    val bpm: Float = 0f,
     val shuffle: Boolean = false,
     val repeatMode: String = "off",
     val contextUri: String? = null,
     val demo: Boolean = false
 )
 
-data class LyricLine(val timeMs: Long, val text: String)
+data class LyricLine(val timeMs: Long, val text: String, val translation: String = "")
 
 data class Lyrics(
     val synced: List<LyricLine> = emptyList(),
     val plain: List<String> = emptyList(),
     val instrumental: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val plainTranslations: List<String> = emptyList(),
+    val language: String = ""
 ) {
     val isEmpty: Boolean get() = synced.isEmpty() && plain.isEmpty() && !instrumental
+    val hasTranslation: Boolean
+        get() = synced.any { it.translation.isNotBlank() } || plainTranslations.any { it.isNotBlank() }
 
     fun lineIndexAt(positionMs: Long): Int {
         if (synced.isEmpty()) return -1
@@ -107,7 +113,10 @@ data class Settings(
     val proxyType: String = "none",
     val proxyHost: String = "",
     val proxyPort: Int = 8080,
-    val downloadQuality: String = "auto"
+    val downloadQuality: String = "auto",
+    val transparentGlass: Boolean = false,
+    val translateLyrics: Boolean = true,
+    val bpmPulse: Boolean = true
 )
 
 data class SavedTokens(val access: String, val refresh: String, val expiresAtMs: Long)

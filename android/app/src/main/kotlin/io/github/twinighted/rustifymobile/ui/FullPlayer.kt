@@ -4,7 +4,10 @@ import io.github.twinighted.rustifymobile.core.Ui_Color
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -23,8 +26,12 @@ import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Track
 
 /**
- * The full song player. Big album art over the song-colour glow, glass pill
- * controls, synced lyrics, queue, canvas, DJ and swipe-down to the mini player.
+ * Reference-style full song player in the app's glass style: huge edge-to-edge
+ * art behind the status bar fading into a misty song-colour wash, title/artist
+ * with star and three-dot menu, note row, thin progress bar with times, wide
+ * white transport controls, volume slider with speaker icons, and a bottom row
+ * of lyrics, connect and queue. Lyrics, queue, canvas, DJ, connect and more open
+ * in a rounded sheet above the player.
  */
 class FullPlayer(
     context: Context,
@@ -35,28 +42,22 @@ class FullPlayer(
     private val dm = resources.displayMetrics.density
     private val controller get() = app.controller
 
-    private val bg = SongBackgroundView(context).apply { dim = 0.28f }
-    private val scroll = ScrollView(context).apply {
+    private val wash = PlayerWashView(context)
+    private val heroArt = PlayerHeroArtView(context)
+    private val mainScroll = ScrollView(context).apply {
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
+        clipToPadding = true
     }
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
+        gravity = Gravity.START
     }
 
-    private val closeBtn = GlassButton(context)
-    private val shareBtn = GlassButton(context)
-    private val contextLabel = Ui.label(context, "NOW PLAYING", 11f, Color.WHITE, 0.75f).apply { letterSpacing = 0.14f }
-    private val deviceLabel = Ui.label(context, "", 12.5f, Color.WHITE, 0.64f)
-    private val badge = Ui.pill(context, "SPOTIFY CONNECT", Ui.GREEN, 11f)
-    private val noticeView = Ui.pill(context, "", Ui.GREEN, 12f).apply {
+    private val demoBadge = Ui.pill(context, "DEMO PREVIEW · NO AUDIO", Ui.GREEN, 10.5f).apply {
         visibility = View.GONE
-        gravity = Gravity.CENTER
     }
-    private val noticeHide = Runnable { noticeView.visibility = View.GONE }
-    private val art = ArtView(context).apply { cornerDp = 30f }
     private val titleView = TextView(context).apply {
         typeface = Ui.font(context)
         textSize = 25f
@@ -66,39 +67,68 @@ class FullPlayer(
         ellipsize = android.text.TextUtils.TruncateAt.END
         setShadowLayer(8f * dm, 0f, 2f * dm, 0x55000000)
     }
-    private val artistView = Ui.label(context, "", 15f, Color.WHITE, 0.82f)
+    private val artistView = Ui.label(context, "", 14.5f, Color.WHITE, 0.78f)
     private val likeBtn = GlassButton(context)
-    private val downloadBtn = GlassButton(context)
+    private val moreBtn = GlassButton(context)
     private val seek = SeekBarView(context)
-    private val elapsedView = Ui.label(context, "0:00", 13f, Color.WHITE, 0.82f)
-    private val remainingView = Ui.label(context, "-0:00", 13f, Color.WHITE, 0.82f)
+    private val elapsedView = Ui.label(context, "0:00", 12.5f, Color.WHITE, 0.8f)
+    private val remainingView = Ui.label(context, "-0:00", 12.5f, Color.WHITE, 0.8f)
     private val shuffleBtn = GlassButton(context)
+    private val repeatBtn = GlassButton(context)
+    private val canvasBtn = GlassButton(context)
+    private val djBtn = GlassButton(context)
     private val prevBtn = GlassButton(context)
     private val playBtn = GlassButton(context)
     private val nextBtn = GlassButton(context)
-    private val repeatBtn = GlassButton(context)
-    private val lyricsChip = GlassButton(context)
-    private val queueChip = GlassButton(context)
-    private val canvasChip = GlassButton(context)
-    private val djChip = GlassButton(context)
-    private val panelCard = GlassCard(context).apply {
-        cornerDp = 26f
-        glowStrength = 0.8f
+    private val volumeSlider = GlassSlider(context)
+    private val noticeView = Ui.pill(context, "", Ui.GREEN, 12f).apply {
+        visibility = View.GONE
+        gravity = Gravity.CENTER
     }
-    private val panelHost = FrameLayout(context)
-    private val lyricsPanel = LyricsPanel(context, controller)
+    private val noticeHide = Runnable { noticeView.visibility = View.GONE }
+    private val bottomBar = LinearLayout(context)
+    private val lyricsBtn = GlassButton(context)
+    private val connectBtn = GlassButton(context)
+    private val queueBtn = GlassButton(context)
+
+    private val sheetScrim = FrameLayout(context)
+    private val sheetCard = GlassCard(context).apply {
+        cornerDp = 30f
+        glowStrength = 0.85f
+        isClickable = true
+        setOnClickListener { }
+    }
+    private val sheetHandle = View(context)
+    private val sheetHost = FrameLayout(context)
+    private val lyricsPanel = LyricsPanel(
+        context, controller,
+        onLike = { toggleLike() },
+        onMore = { openSheet("more") },
+        onTranslateToggle = { toggleTranslation() },
+        onInfo = { onToast(it) }
+    )
     private val queuePanel = QueuePanel(context, controller)
     private val canvasPanel = CanvasPanel(context)
     private val djPanel = DjPanel(context, controller)
+    private val connectPanel = ConnectPanel(context, controller)
+    private val morePanel = MorePanel(
+        context,
+        onDownload = { toggleDownload() },
+        onShare = { copyLink() },
+        onCanvas = { openSheet("canvas") },
+        onDj = { openSheet("dj") }
+    )
 
     private var accent: Int = Ui.GREEN
-    private var activePanel = "lyrics"
     private var liked = false
     private var downloaded = false
     private var trackKey = ""
     private var topInsetPx = 0
     private var bottomInsetPx = 0
-    private var artSizePx = 0
+    private var heroHeight = 0
+    private var activePanel = ""
+    private var translationOn = AppState.settings.translateLyrics
+    private var lastSettingTranslate = AppState.settings.translateLyrics
 
     // Swipe-down state.
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -109,53 +139,24 @@ class FullPlayer(
 
     var isOpen: Boolean = false
         private set
+    var sheetOpen: Boolean = false
+        private set
 
     init {
         visibility = View.GONE
         setWillNotDraw(false)
-        addView(bg, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(wash, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(heroArt, LayoutParams(LayoutParams.MATCH_PARENT, (320f * dm).toInt()))
+        addView(mainScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        scroll.addView(column, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        mainScroll.addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Header row.
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        closeBtn.configure("chevron_down", null, 46f, false, accent, 22f)
-        closeBtn.contentDescription = "Minimize player"
-        closeBtn.action = { minimize() }
-        header.addView(closeBtn)
-        val headerText = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
-        contextLabel.gravity = Gravity.CENTER
-        deviceLabel.gravity = Gravity.CENTER
-        headerText.addView(contextLabel)
-        headerText.addView(deviceLabel)
-        header.addView(headerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        shareBtn.configure("share", null, 46f, false, accent, 20f)
-        shareBtn.contentDescription = "Copy song link"
-        shareBtn.action = { copyLink() }
-        header.addView(shareBtn)
-        val lpHeader = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        column.addView(header, lpHeader)
+        // Demo badge (visible only in demo preview).
+        val lpDemo = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpDemo.bottomMargin = (8f * dm).toInt()
+        column.addView(demoBadge, lpDemo)
 
-        // Demo / device badge.
-        val badgeRow = LinearLayout(context).apply { gravity = Gravity.CENTER }
-        badgeRow.addView(badge)
-        val lpBadge = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpBadge.topMargin = (2f * dm).toInt()
-        column.addView(badgeRow, lpBadge)
-
-        // Album art.
-        val lpArt = LinearLayout.LayoutParams(artSizePx.coerceAtLeast((200f * dm).toInt()), artSizePx.coerceAtLeast((200f * dm).toInt()))
-        lpArt.topMargin = (8f * dm).toInt()
-        column.addView(art, lpArt)
-
-        // Title, artist, like, download.
+        // Title and artist on the left, favourite star and three-dot menu on the right.
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -165,23 +166,55 @@ class FullPlayer(
             gravity = Gravity.CENTER_VERTICAL
         }
         titleCol.addView(titleView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        titleCol.addView(artistView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val lpArtist = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpArtist.topMargin = (2f * dm).toInt()
+        titleCol.addView(artistView, lpArtist)
         val lpTitleCol = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpTitleCol.setMargins((8f * dm).toInt(), 0, (4f * dm).toInt(), 0)
+        lpTitleCol.setMargins(0, 0, (6f * dm).toInt(), 0)
         titleRow.addView(titleCol, lpTitleCol)
-        likeBtn.configure("heart", null, 48f, false, accent, 21f)
+        likeBtn.configure("star", null, 46f, false, accent, 20f)
         likeBtn.contentDescription = "Favourite"
         likeBtn.action = { toggleLike() }
         titleRow.addView(likeBtn)
-        downloadBtn.configure("download", null, 48f, false, accent, 21f)
-        downloadBtn.contentDescription = "Download for offline listening"
-        downloadBtn.action = { toggleDownload() }
-        titleRow.addView(downloadBtn)
-        val lpTitleRow = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpTitleRow.topMargin = (2f * dm).toInt()
-        column.addView(titleRow, lpTitleRow)
+        moreBtn.configure("more", null, 46f, false, accent, 20f)
+        moreBtn.contentDescription = "More options"
+        moreBtn.action = { openSheet("more") }
+        val lpMore = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpMore.leftMargin = (4f * dm).toInt()
+        titleRow.addView(moreBtn, lpMore)
+        column.addView(titleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Progress bar and times.
+        // Small note icon row above the progress bar: shuffle, repeat, canvas, DJ.
+        val noteRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        shuffleBtn.configure("shuffle", null, 38f, false, accent, 17f)
+        shuffleBtn.contentDescription = "Shuffle"
+        shuffleBtn.action = { controller.toggleShuffle() }
+        noteRow.addView(shuffleBtn)
+        repeatBtn.configure("repeat", null, 38f, false, accent, 17f)
+        repeatBtn.contentDescription = "Repeat"
+        repeatBtn.action = { controller.cycleRepeat() }
+        val lpRepeat = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpRepeat.leftMargin = (4f * dm).toInt()
+        noteRow.addView(repeatBtn, lpRepeat)
+        noteRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        canvasBtn.configure("canvas", null, 38f, false, accent, 17f)
+        canvasBtn.contentDescription = "Canvas"
+        canvasBtn.action = { openSheet("canvas") }
+        noteRow.addView(canvasBtn)
+        djBtn.configure("dj", null, 38f, false, accent, 17f)
+        djBtn.contentDescription = "DJ mix"
+        djBtn.action = { openSheet("dj") }
+        val lpDj = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpDj.leftMargin = (4f * dm).toInt()
+        noteRow.addView(djBtn, lpDj)
+        val lpNote = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpNote.topMargin = (4f * dm).toInt()
+        column.addView(noteRow, lpNote)
+
+        // Thin rounded progress bar with elapsed time on the left and remaining on the right.
         seek.accent = accent
         seek.contentDescription = "Playback position"
         seek.onScrub = { preview ->
@@ -195,106 +228,171 @@ class FullPlayer(
         }
         seek.onSeek = { ms -> controller.seekTo(ms) }
         val lpSeek = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpSeek.topMargin = (8f * dm).toInt()
+        lpSeek.topMargin = (4f * dm).toInt()
         column.addView(seek, lpSeek)
-        val timesRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val timesRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         elapsedView.gravity = Gravity.START
         remainingView.gravity = Gravity.END
         val lpElapsed = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpElapsed.setMargins((12f * dm).toInt(), 0, 0, 0)
+        lpElapsed.setMargins((4f * dm).toInt(), 0, 0, 0)
         timesRow.addView(elapsedView, lpElapsed)
         val lpRemaining = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpRemaining.setMargins(0, 0, (12f * dm).toInt(), 0)
+        lpRemaining.setMargins(0, 0, (4f * dm).toInt(), 0)
         timesRow.addView(remainingView, lpRemaining)
         column.addView(timesRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Short notices (end of queue, like/download feedback) sit in the column so
-        // they push the layout instead of covering the lyrics panel.
+        // Inline notices (end of queue, like/download feedback) push the layout, never cover it.
         val lpNotice = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpNotice.gravity = Gravity.CENTER_HORIZONTAL
-        lpNotice.topMargin = (6f * dm).toInt()
+        lpNotice.topMargin = (8f * dm).toInt()
         column.addView(noticeView, lpNotice)
 
-        // Transport controls: round glass pills with glow and bright rims.
+        // Big centred white transport controls, spaced wide on the wash.
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        shuffleBtn.configure("shuffle", null, 48f, false, accent, 19f)
-        shuffleBtn.contentDescription = "Shuffle"
-        shuffleBtn.action = { controller.toggleShuffle() }
-        prevBtn.configure("prev", null, 62f, false, accent, 25f)
+        prevBtn.configure("prev", null, 62f, false, accent, 27f)
         prevBtn.contentDescription = "Previous song"
         prevBtn.action = { controller.previous() }
-        playBtn.configure("play", null, 86f, true, accent, 34f)
+        playBtn.configure("play", null, 92f, true, accent, 36f)
         playBtn.contentDescription = "Play or pause"
         playBtn.action = { controller.togglePlay() }
-        nextBtn.configure("next", null, 62f, false, accent, 25f)
+        nextBtn.configure("next", null, 62f, false, accent, 27f)
         nextBtn.contentDescription = "Next song"
         nextBtn.action = { controller.next() }
-        repeatBtn.configure("repeat", null, 48f, false, accent, 19f)
-        repeatBtn.contentDescription = "Repeat"
-        repeatBtn.action = { controller.cycleRepeat() }
-        fun addControl(v: View) {
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.setMargins((2f * dm).toInt(), 0, (2f * dm).toInt(), 0)
-            controls.addView(v, lp)
-        }
-        addControl(shuffleBtn)
-        addControl(prevBtn)
-        addControl(playBtn)
-        addControl(nextBtn)
-        addControl(repeatBtn)
+        val lpPrev = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpPrev.rightMargin = (30f * dm).toInt()
+        controls.addView(prevBtn, lpPrev)
+        controls.addView(playBtn)
+        val lpNext = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpNext.leftMargin = (30f * dm).toInt()
+        controls.addView(nextBtn, lpNext)
         val lpControls = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpControls.topMargin = (2f * dm).toInt()
+        lpControls.topMargin = (22f * dm).toInt()
         column.addView(controls, lpControls)
 
-        // Panel chips.
-        val chips = LinearLayout(context).apply {
+        // Volume slider with speaker icons at both ends.
+        val volumeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        volumeRow.addView(SpeakerIcon(context, "speaker"))
+        volumeSlider.accent = accent
+        volumeSlider.contentDescription = "Volume"
+        volumeSlider.onCommit = { v -> controller.setVolume(v) }
+        val lpVol = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lpVol.setMargins((4f * dm).toInt(), 0, (4f * dm).toInt(), 0)
+        volumeRow.addView(volumeSlider, lpVol)
+        volumeRow.addView(SpeakerIcon(context, "speaker_high"))
+        val lpVolume = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpVolume.topMargin = (20f * dm).toInt()
+        column.addView(volumeRow, lpVolume)
+
+        // Bottom row of three icons: lyrics, connect to device, queue.
+        bottomBar.orientation = LinearLayout.HORIZONTAL
+        bottomBar.gravity = Gravity.CENTER
+        lyricsBtn.configure("lyrics", null, 56f, false, accent, 24f)
+        lyricsBtn.contentDescription = "Lyrics"
+        lyricsBtn.action = { openSheet("lyrics") }
+        bottomBar.addView(lyricsBtn)
+        connectBtn.configure("connect", null, 56f, false, accent, 24f)
+        connectBtn.contentDescription = "Connect to a device"
+        connectBtn.action = { openSheet("connect") }
+        val lpConnect = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpConnect.setMargins((34f * dm).toInt(), 0, (34f * dm).toInt(), 0)
+        bottomBar.addView(connectBtn, lpConnect)
+        queueBtn.configure("queue", null, 56f, false, accent, 24f)
+        queueBtn.contentDescription = "Queue"
+        queueBtn.action = { openSheet("queue") }
+        bottomBar.addView(queueBtn)
+        addView(bottomBar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL })
+
+        // Rounded panel sheet with drag handle and scrim.
+        sheetScrim.setBackgroundColor(0x99000000.toInt())
+        sheetScrim.isClickable = true
+        sheetScrim.setOnClickListener { closeSheet() }
+        addView(sheetScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetScrim.visibility = View.GONE
+
+        val sheetRoot = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        var handleDownRawY = 0f
+        var handleDragging = false
+        val handleArea = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-        }
-        fun chip(btn: GlassButton, icon: String, label: String, key: String) {
-            btn.configure(icon, label, 40f, false, accent, 15f)
-            btn.textSp = 12.5f
-            btn.contentDescription = "$label panel"
-            btn.action = {
-                activePanel = key
-                applyPanelState()
+            isClickable = true
+            contentDescription = "Close panel"
+            setOnClickListener { closeSheet() }
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        handleDownRawY = ev.rawY
+                        handleDragging = false
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = ev.rawY - handleDownRawY
+                        if (!handleDragging && dy > touchSlop) {
+                            handleDragging = true
+                            sheetCard.animate().cancel()
+                            sheetScrim.animate().cancel()
+                            sheetCard.translationY = 0f
+                        }
+                        if (handleDragging) {
+                            val clamped = dy.coerceAtLeast(0f)
+                            sheetCard.translationY = clamped
+                            val h = sheetCard.height.coerceAtLeast(1)
+                            sheetScrim.alpha = (1f - clamped / (h * 0.65f)).coerceIn(0.3f, 1f)
+                            true
+                        } else false
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (handleDragging) {
+                            handleDragging = false
+                            val dy = sheetCard.translationY
+                            if (ev.actionMasked == MotionEvent.ACTION_UP && dy > 96f * dm) {
+                                closeSheet()
+                            } else {
+                                sheetCard.animate().translationY(0f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
+                                sheetScrim.animate().alpha(1f).setDuration(170L).start()
+                            }
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
             }
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.setMargins((3f * dm).toInt(), 0, (3f * dm).toInt(), 0)
-            chips.addView(btn, lp)
         }
-        chip(lyricsChip, "lyrics", "Lyrics", "lyrics")
-        chip(queueChip, "queue", "Queue", "queue")
-        chip(canvasChip, "canvas", "Canvas", "canvas")
-        chip(djChip, "dj", "DJ", "dj")
-        val lpChips = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpChips.topMargin = (6f * dm).toInt()
-        column.addView(chips, lpChips)
-
-        // Panel card.
-        panelCard.addView(panelHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        panelHost.addView(lyricsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        panelHost.addView(queuePanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        panelHost.addView(canvasPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        panelHost.addView(djPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        val lpPanel = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpPanel.topMargin = (4f * dm).toInt()
-        lpPanel.height = (320f * dm).toInt()
-        column.addView(panelCard, lpPanel)
-
-        applyPanelState()
+        sheetHandle.layoutParams = LinearLayout.LayoutParams((42f * dm).toInt(), (4.5f * dm).toInt().coerceAtLeast(2))
+        sheetHandle.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 4f * dm
+            setColor(Ui.withAlpha(Color.WHITE, 0.42f))
+        }
+        handleArea.addView(sheetHandle)
+        sheetRoot.addView(handleArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (32f * dm).toInt()))
+        sheetHost.addView(lyricsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(queuePanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(canvasPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(djPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(connectPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(morePanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetRoot.addView(sheetHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        sheetCard.addView(sheetRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(sheetCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            setMargins((8f * dm).toInt(), (180f * dm).toInt(), (8f * dm).toInt(), (8f * dm).toInt())
+        })
+        sheetCard.visibility = View.GONE
+        applyPanelVisibility()
+        applyCanvasSetting()
         applyInsets()
     }
 
     private fun applyInsets() {
-        scroll.clipToPadding = true
-        scroll.setPadding(0, topInsetPx, 0, 0)
-        column.setPadding((18f * dm).toInt(), (4f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (24f * dm).toInt())
+        heroArt.topInsetPx = topInsetPx
+        heroArt.invalidate()
+        updateLayoutMetrics()
     }
 
     fun setInsets(top: Int, bottom: Int) {
@@ -304,19 +402,34 @@ class FullPlayer(
         applyInsets()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0) {
-            val want = minOf(w - (86f * dm).toInt(), (336f * dm).toInt()).coerceAtLeast((180f * dm).toInt())
-            if (want != artSizePx) {
-                artSizePx = want
-                (art.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                    lp.width = want
-                    lp.height = want
-                    art.layoutParams = lp
-                }
+    private fun updateLayoutMetrics() {
+        if (width <= 0 || height <= 0) return
+        val maxH = (height * 0.64f).toInt()
+        val minH = minOf((180f * dm).toInt(), height / 2)
+        val want = minOf(width, maxH).coerceAtLeast(minH)
+        if (want != heroHeight) {
+            heroHeight = want
+            (heroArt.layoutParams as? LayoutParams)?.let {
+                it.height = want
+                heroArt.layoutParams = it
             }
         }
+        mainScroll.clipToPadding = true
+        mainScroll.setPadding(0, (heroHeight - (16f * dm).toInt()).coerceAtLeast(0), 0, 0)
+        column.setPadding((22f * dm).toInt(), (6f * dm).toInt(), (22f * dm).toInt(), bottomInsetPx + (104f * dm).toInt())
+        (bottomBar.layoutParams as? LayoutParams)?.let {
+            it.setMargins((18f * dm).toInt(), 0, (18f * dm).toInt(), bottomInsetPx + (10f * dm).toInt())
+            bottomBar.layoutParams = it
+        }
+        (sheetCard.layoutParams as? LayoutParams)?.let {
+            it.setMargins((8f * dm).toInt(), topInsetPx + (38f * dm).toInt(), (8f * dm).toInt(), bottomInsetPx + (8f * dm).toInt())
+            sheetCard.layoutParams = it
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateLayoutMetrics()
     }
 
     // ---- Data binding ----
@@ -326,17 +439,24 @@ class FullPlayer(
         val t = state.track
         hideNotice()
         accent = resolveAccent(t)
-        bg.applyAccent(accent)
-        art.accent = accent
-        art.setTrack(t, accent)
+        if (AppState.settings.translateLyrics != lastSettingTranslate) {
+            lastSettingTranslate = AppState.settings.translateLyrics
+            translationOn = lastSettingTranslate
+        }
+        // Art loads and the idle animation runs only while the player is actually open.
+        if (isOpen) {
+            wash.setTrack(t, accent)
+            heroArt.setTrack(t, accent)
+        }
         titleView.text = t?.title ?: "Nothing playing"
         artistView.text = t?.artist ?: "Choose a song to begin."
         applyAccent()
         trackKey = t?.id ?: ""
         liked = t != null && Repo.liked(t)
         downloaded = t != null && t.id in app.store.downloadIds
+        demoBadge.visibility = if (state.demo) View.VISIBLE else View.GONE
         updateLike()
-        updateDownload()
+        updateVolume()
         if (t != null) {
             val key = t.id
             Repo.refreshLiked(t) { value ->
@@ -347,21 +467,25 @@ class FullPlayer(
             }
         }
         applyCanvasSetting()
-        lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent)
-        queuePanel.bind(accent)
-        canvasPanel.bind(t, accent)
+        // Hidden panels keep no rows or views up to date; the open sheet is bound lazily.
+        if (sheetOpen) {
+            when (activePanel) {
+                "lyrics" -> bindLyrics()
+                "queue" -> queuePanel.bind(accent)
+                "canvas" -> canvasPanel.bind(t, accent)
+                "connect" -> connectPanel.bind()
+                "more" -> morePanel.bind(accent, downloaded, AppState.settings.canvas)
+            }
+        }
         updatePlayback()
         onProgress()
     }
 
-    /** Canvas chip and panel follow the "Canvas in Now Playing" setting. */
+    /** Canvas button and sheet follow the "Canvas in Now Playing" setting. */
     private fun applyCanvasSetting() {
         val on = AppState.settings.canvas
-        canvasChip.visibility = if (on) View.VISIBLE else View.GONE
-        if (!on && activePanel == "canvas") {
-            activePanel = "lyrics"
-            applyPanelState()
-        }
+        canvasBtn.visibility = if (on) View.VISIBLE else View.GONE
+        if (!on && activePanel == "canvas") closeSheet()
     }
 
     private fun resolveAccent(t: Track?): Int {
@@ -372,25 +496,26 @@ class FullPlayer(
     }
 
     private fun applyAccent() {
-        closeBtn.setAccentColor(accent)
-        shareBtn.setAccentColor(accent)
         likeBtn.setAccentColor(accent)
-        downloadBtn.setAccentColor(accent)
+        moreBtn.setAccentColor(accent)
         seek.accent = accent
         shuffleBtn.setAccentColor(accent)
+        repeatBtn.setAccentColor(accent)
+        canvasBtn.setAccentColor(accent)
+        djBtn.setAccentColor(accent)
         prevBtn.setAccentColor(accent)
         playBtn.setAccentColor(accent)
         nextBtn.setAccentColor(accent)
-        repeatBtn.setAccentColor(accent)
-        lyricsChip.setAccentColor(accent)
-        queueChip.setAccentColor(accent)
-        canvasChip.setAccentColor(accent)
-        djChip.setAccentColor(accent)
-        panelCard.applyAccent(accent)
+        volumeSlider.accent = accent
+        volumeSlider.invalidate()
+        lyricsBtn.setAccentColor(accent)
+        connectBtn.setAccentColor(accent)
+        queueBtn.setAccentColor(accent)
+        sheetCard.applyAccent(accent)
         djPanel.applyAccent(accent)
     }
 
-    /** Shows a small inline notice under the times; it never overlaps the lyrics. */
+    /** Shows a small inline notice under the times; it pushes the layout and never overlaps. */
     fun showNotice(message: String) {
         if (message.isEmpty() || !isOpen) return
         noticeView.text = message
@@ -412,18 +537,18 @@ class FullPlayer(
         repeatBtn.iconName = if (s.repeatMode == "track") "repeat1" else "repeat"
         repeatBtn.setActiveState(s.repeatMode != "off")
         repeatBtn.invalidate()
-        badge.text = when {
-            s.demo -> "DEMO PREVIEW · NO AUDIO"
-            s.isPlaying -> "PLAYING ON THIS PHONE"
-            else -> "ON THIS PHONE"
+        demoBadge.visibility = if (s.demo) View.VISIBLE else View.GONE
+        updateVolume()
+        if (isOpen) wash.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
+        if (sheetOpen) {
+            if (activePanel == "canvas") canvasPanel.bind(s.track, accent)
+            if (activePanel == "connect") connectPanel.bind()
         }
-        deviceLabel.text = when {
-            s.demo -> "Local preview queue"
-            s.isPlaying -> "Playing on this phone"
-            else -> "Paused on this phone"
-        }
-        bg.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
-        if (isOpen && activePanel == "canvas") canvasPanel.bind(s.track, accent)
+    }
+
+    private fun updateVolume() {
+        val v = controller.state.volume
+        if (Math.abs(volumeSlider.value - v) > 0.005f) volumeSlider.setValueSilently(v)
     }
 
     fun onProgress() {
@@ -439,27 +564,39 @@ class FullPlayer(
         val shown = seek.displayPosition()
         elapsedView.text = Json.formatTime(shown)
         remainingView.text = if (dur > 0) "-" + Json.formatTime((dur - shown).coerceAtLeast(0)) else "--:--"
-        if (isOpen && activePanel == "lyrics") lyricsPanel.highlight(shown, s.isPlaying)
+        if (sheetOpen && activePanel == "lyrics") lyricsPanel.highlight(shown, true)
     }
 
     fun onLyricsChanged() {
-        lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent)
+        // Only build lyric rows while the lyrics sheet is actually open.
+        if (isOpen && sheetOpen && activePanel == "lyrics") bindLyrics()
     }
 
     fun onQueueChanged() {
-        queuePanel.bind(accent)
+        if (isOpen && sheetOpen && activePanel == "queue") queuePanel.bind(accent)
+    }
+
+    private fun bindLyrics() {
+        val showLyrics = isOpen && sheetOpen && activePanel == "lyrics"
+        lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent, translationOn, liked, downloaded, controller.state.track)
+        lyricsPanel.highlight(controller.positionMs(), showLyrics)
+    }
+
+    private fun toggleTranslation() {
+        translationOn = !translationOn
+        val lyr = controller.lyrics
+        if (translationOn && (lyr == null || !lyr.hasTranslation)) {
+            // Ask the Rust core for the English translation (cached per song, no Premium needed).
+            controller.reloadLyrics(true, force = true)
+        } else {
+            bindLyrics()
+        }
     }
 
     private fun updateLike() {
         likeBtn.setActiveState(liked)
         likeBtn.contentDescription = if (liked) "Remove from Liked Songs" else "Add to Liked Songs"
-    }
-
-    private fun updateDownload() {
-        downloadBtn.iconName = if (downloaded) "downloaded" else "download"
-        downloadBtn.setActiveState(downloaded)
-        downloadBtn.contentDescription = if (downloaded) "Remove download" else "Download for offline listening"
-        downloadBtn.invalidate()
+        lyricsPanel.setLiked(liked)
     }
 
     private fun toggleLike() {
@@ -484,7 +621,8 @@ class FullPlayer(
             result.onSuccess {
                 if (key == trackKey) {
                     downloaded = it
-                    updateDownload()
+                    lyricsPanel.setDownloaded(it)
+                    if (sheetOpen && activePanel == "more") morePanel.bind(accent, it, AppState.settings.canvas)
                 }
                 onToast(if (it) "Saved for offline listening" else "Download removed")
             }.onFailure {
@@ -508,28 +646,102 @@ class FullPlayer(
         }.onFailure { onToast("Couldn't copy the link") }
     }
 
-    private fun applyPanelState() {
+    // ---- Sheet ----
+
+    private fun applyPanelVisibility() {
         lyricsPanel.visibility = if (activePanel == "lyrics") View.VISIBLE else View.GONE
         queuePanel.visibility = if (activePanel == "queue") View.VISIBLE else View.GONE
         canvasPanel.visibility = if (activePanel == "canvas") View.VISIBLE else View.GONE
         djPanel.visibility = if (activePanel == "dj") View.VISIBLE else View.GONE
-        fun chipState(btn: GlassButton, active: Boolean) {
-            btn.filled = active
-            btn.active = active
-            btn.invalidate()
-        }
-        chipState(lyricsChip, activePanel == "lyrics")
-        chipState(queueChip, activePanel == "queue")
-        chipState(canvasChip, activePanel == "canvas")
-        chipState(djChip, activePanel == "dj")
-        when (activePanel) {
-            "lyrics" -> {
-                lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent)
-                lyricsPanel.highlight(controller.positionMs(), controller.state.isPlaying)
-            }
+        connectPanel.visibility = if (activePanel == "connect") View.VISIBLE else View.GONE
+        morePanel.visibility = if (activePanel == "more") View.VISIBLE else View.GONE
+    }
+
+    private fun bindPanel(panel: String) {
+        when (panel) {
+            "lyrics" -> bindLyrics()
             "queue" -> queuePanel.bind(accent)
             "canvas" -> canvasPanel.bind(controller.state.track, accent)
+            "connect" -> connectPanel.bind()
+            "more" -> morePanel.bind(accent, downloaded, AppState.settings.canvas)
         }
+    }
+
+    fun openSheet(panel: String) {
+        if (!isOpen) return
+        if (panel == "canvas" && !AppState.settings.canvas) {
+            showNotice("Canvas is off in Settings.")
+            return
+        }
+        val already = sheetOpen
+        sheetOpen = true
+        activePanel = panel
+        applyPanelVisibility()
+        bottomBar.visibility = View.INVISIBLE
+        bindPanel(panel)
+        sheetScrim.animate().cancel()
+        sheetCard.animate().cancel()
+        if (!already) {
+            sheetScrim.alpha = 0f
+            sheetScrim.visibility = View.VISIBLE
+            sheetCard.translationY = 760f * dm
+            sheetCard.visibility = View.VISIBLE
+            sheetScrim.animate().alpha(1f).setDuration(200L).start()
+            sheetCard.animate().translationY(0f).setDuration(270L).setInterpolator(DecelerateInterpolator()).start()
+        } else {
+            // Switching panels during the opening animation must not freeze the sheet half-open.
+            sheetScrim.visibility = View.VISIBLE
+            sheetScrim.alpha = 1f
+            sheetCard.visibility = View.VISIBLE
+            sheetCard.translationY = 0f
+        }
+    }
+
+    fun closeSheet() {
+        if (!sheetOpen) return
+        sheetOpen = false
+        if (activePanel == "canvas") canvasPanel.release()
+        activePanel = ""
+        applyPanelVisibility()
+        bottomBar.visibility = View.VISIBLE
+        sheetCard.animate().cancel()
+        sheetScrim.animate().cancel()
+        sheetScrim.animate().alpha(0f).setDuration(180L).withEndAction {
+            if (!sheetOpen) {
+                sheetScrim.visibility = View.GONE
+                sheetScrim.alpha = 1f
+            }
+        }.start()
+        sheetCard.animate().translationY(760f * dm).setDuration(210L).setInterpolator(AccelerateInterpolator()).withEndAction {
+            if (!sheetOpen) {
+                sheetCard.visibility = View.GONE
+                sheetCard.translationY = 0f
+                lyricsPanel.clearRows()
+            }
+        }.start()
+    }
+
+    /** Back closes an open sheet first. Returns true when a sheet was closed. */
+    fun closeSheetIfOpen(): Boolean {
+        if (!sheetOpen) return false
+        closeSheet()
+        return true
+    }
+
+    private fun closeSheetImmediate() {
+        // Always cancel any in-flight open/close animation, even if sheetOpen is already false.
+        sheetOpen = false
+        if (activePanel == "canvas") canvasPanel.release()
+        activePanel = ""
+        applyPanelVisibility()
+        bottomBar.visibility = View.VISIBLE
+        sheetCard.animate().cancel()
+        sheetScrim.animate().cancel()
+        sheetScrim.visibility = View.GONE
+        sheetScrim.alpha = 1f
+        sheetCard.visibility = View.GONE
+        sheetCard.translationY = 0f
+        lyricsPanel.clearRows()
     }
 
     // ---- Open / minimize ----
@@ -538,7 +750,8 @@ class FullPlayer(
         if (isOpen) return
         isOpen = true
         visibility = View.VISIBLE
-        scroll.scrollTo(0, 0)
+        mainScroll.scrollTo(0, 0)
+        closeSheetImmediate()
         bindTrack()
         controller.loadQueue()
         translationY = if (height > 0) height * 0.22f else 240f * dm
@@ -552,6 +765,7 @@ class FullPlayer(
         draggingDown = false
         tracking = false
         hideNotice()
+        closeSheetImmediate()
         val distance = if (height > 0) height.toFloat() else 1200f * dm
         animate().translationY(distance).alpha(0f).setDuration(210L).setInterpolator(AccelerateInterpolator()).withEndAction {
             if (!isOpen) {
@@ -559,24 +773,41 @@ class FullPlayer(
                 translationY = 0f
                 alpha = 1f
                 canvasPanel.release()
+                wash.release()
+                heroArt.release()
             }
         }.start()
         onMinimize()
     }
 
     fun release() {
+        animate().cancel()
+        hideNotice()
+        closeSheetImmediate()
         canvasPanel.release()
+        wash.release()
+        heroArt.release()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) {
+            // No one-shot UI timer or dim animation keeps running while the app is hidden.
+            hideNotice()
+            wash.stopAnimations()
+        }
     }
 
     // ---- Swipe down to the mini player ----
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (sheetOpen) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = ev.x
                 downY = ev.y
                 draggingDown = false
-                tracking = isOpen && !scroll.canScrollVertically(-1)
+                tracking = isOpen && !mainScroll.canScrollVertically(-1)
             }
             MotionEvent.ACTION_MOVE -> if (tracking && !draggingDown) {
                 val dy = ev.y - downY
@@ -594,6 +825,7 @@ class FullPlayer(
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (sheetOpen) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> if (draggingDown) {
                 val dy = (ev.y - downY).coerceAtLeast(0f)
@@ -611,5 +843,22 @@ class FullPlayer(
             }
         }
         return true
+    }
+}
+
+/** Small static speaker glyph for the volume row. */
+private class SpeakerIcon(context: Context, private val name: String) : View(context) {
+    private val dm = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val s = (36f * dm).toInt()
+        setMeasuredDimension(resolveSize(s, widthMeasureSpec), resolveSize(s, heightMeasureSpec))
+    }
+    override fun onDraw(canvas: Canvas) {
+        paint.color = Ui.withAlpha(Color.WHITE, 0.8f)
+        Icons.draw(canvas, name, width / 2f, height / 2f, (22f * dm), paint)
     }
 }

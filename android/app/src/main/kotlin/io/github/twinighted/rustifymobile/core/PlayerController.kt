@@ -73,6 +73,7 @@ class PlayerController(private val app: RustifyApp) {
     private var fetchedAtElapsed = 0L
     private var lastPollElapsed = 0L
     private var lyricsTrackId: String? = null
+    private var lyricsRequestSeq = 0L
     private var sessionEpoch = 0
     private var lastErrorSerial = 0L
     private var lastEndSerial = 0L
@@ -195,6 +196,8 @@ class PlayerController(private val app: RustifyApp) {
             deviceId = "demo_device",
             deviceName = "Demo preview",
             progressMs = demoPosition(),
+            volume = 0.8f,
+            bpm = 0f,
             shuffle = demoShuffle,
             repeatMode = demoRepeat,
             contextUri = demoContextUri,
@@ -264,6 +267,7 @@ class PlayerController(private val app: RustifyApp) {
     private fun applySnapshot(snap: PlayerSnapshot) {
         val prevTrackId = state.track?.id
         val prevPlaying = state.isPlaying
+        val prevBpm = state.bpm
         val wasDemo = state.demo
         val queueChanged = queue != snap.queue
         var next = snap.state
@@ -282,9 +286,12 @@ class PlayerController(private val app: RustifyApp) {
         }
         if (queueChanged) notifyQueue()
         syncService(next.isPlaying && !isDemo)
-        if (next.isPlaying != prevPlaying) {
+        val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
+        if (next.isPlaying != prevPlaying || bpmChanged) {
             notifyPlaybackChanged()
-            if (next.isPlaying) startTicker() else stopTicker()
+            if (next.isPlaying != prevPlaying) {
+                if (next.isPlaying) startTicker() else stopTicker()
+            }
         }
         if (next.isPlaying && visible && !ticking) startTicker()
         val snapError = snap.error
@@ -331,6 +338,7 @@ class PlayerController(private val app: RustifyApp) {
     private fun applyState(next: PlaybackState) {
         val prevTrackId = state.track?.id
         val prevPlaying = state.isPlaying
+        val prevBpm = state.bpm
         val wasDemo = state.demo
         state = next
         fetchedAtElapsed = SystemClock.elapsedRealtime()
@@ -341,9 +349,12 @@ class PlayerController(private val app: RustifyApp) {
             notifyTrackChanged()
         }
         syncService(next.isPlaying && !isDemo)
-        if (next.isPlaying != prevPlaying) {
+        val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
+        if (next.isPlaying != prevPlaying || bpmChanged) {
             notifyPlaybackChanged()
-            if (next.isPlaying) startTicker() else stopTicker()
+            if (next.isPlaying != prevPlaying) {
+                if (next.isPlaying) startTicker() else stopTicker()
+            }
         }
         if (next.isPlaying && visible && !ticking) startTicker()
         notifyProgress()
@@ -373,7 +384,8 @@ class PlayerController(private val app: RustifyApp) {
         return id.isNotEmpty() && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
     }
 
-    private fun loadLyrics(track: Track?) {
+    private fun loadLyrics(track: Track?, translate: Boolean = AppState.settings.translateLyrics, force: Boolean = false) {
+        val request = ++lyricsRequestSeq
         if (track == null) {
             lyrics = null
             lyricsLoading = false
@@ -381,24 +393,26 @@ class PlayerController(private val app: RustifyApp) {
             notifyLyrics()
             return
         }
-        if (lyricsTrackId == track.id && lyrics != null) return
-        lyricsTrackId = track.id
+        val key = track.id + if (translate) "|tr" else "|plain"
+        if (lyricsTrackId == key && lyrics != null) return
+        lyricsTrackId = key
         lyrics = null
         lyricsLoading = true
         notifyLyrics()
-        Repo.lyrics(track) { result ->
-            if (lyricsTrackId != track.id) return@lyrics
+        Repo.lyrics(track, translate, force) { result ->
+            // Only the newest request may update the lyrics, even when the key is the same.
+            if (request != lyricsRequestSeq || lyricsTrackId != key) return@lyrics
             lyrics = result
             lyricsLoading = false
             notifyLyrics()
         }
     }
 
-    fun reloadLyrics() {
+    fun reloadLyrics(translate: Boolean = AppState.settings.translateLyrics, force: Boolean = false) {
         val track = state.track ?: return
         lyricsTrackId = null
         lyrics = null
-        loadLyrics(track)
+        loadLyrics(track, translate, force)
     }
 
     fun loadQueue() {
@@ -591,6 +605,18 @@ class PlayerController(private val app: RustifyApp) {
         }
     }
 
+    /** Volume slider 0..1. Changes are sent to the native engine; no polling timer is added. */
+    fun setVolume(value: Float) {
+        val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.8f
+        if (isDemo) return
+        if (Math.abs(state.volume - v) < 0.002f) return
+        state = state.copy(volume = v)
+        notifyPlaybackChanged()
+        Repo.playerSetVolume(v) { res ->
+            res.onFailure { error(it.message ?: "Couldn't change the volume.") }
+        }
+    }
+
     fun seekTo(ms: Long) {
         val duration = state.track?.durationMs ?: 0L
         val target = if (duration > 0) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
@@ -754,6 +780,7 @@ class PlayerController(private val app: RustifyApp) {
         lyrics = null
         lyricsLoading = false
         lyricsTrackId = null
+        lyricsRequestSeq++
         queue = emptyList()
         demoQueue = emptyList()
         demoIndex = 0

@@ -896,6 +896,7 @@ pub fn state() -> String {
         "emptyNextSerial": snap.empty_next_serial,
         "audioBackend": snap.audio_backend,
         "formatLabel": snap.format_label,
+        "bpm": snap.bpm,
         "playbackGeneration": snap.playback_generation,
         "track": track.unwrap_or(Value::Null),
         "upcoming": upcoming,

@@ -22,6 +22,7 @@ import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Track
 import io.github.twinighted.rustifymobile.core.Ui_Color
+import io.github.twinighted.rustifymobile.ui.BpmPulse
 import io.github.twinighted.rustifymobile.ui.DetailScreen
 import io.github.twinighted.rustifymobile.ui.FullPlayer
 import io.github.twinighted.rustifymobile.ui.GlassButton
@@ -59,6 +60,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var topInset = 0
     private var bottomInset = 0
     private var imeBottom = 0
+    private var chromeVisible = true
+    private var resumed = false
     private var splash: SplashView? = null
     private var overlay: FrameLayout? = null
     private var snackbar: TextView? = null
@@ -91,7 +94,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         applyLook()
         refreshProfileIfNeeded()
         showStartupLogsIfAny()
-        if (app.consumeFreshStart()) showSplash()
+        val freshStart = app.consumeFreshStart()
+        if (savedInstanceState == null && freshStart) showSplash()
         registerBackCallback()
     }
 
@@ -154,9 +158,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
         root.addView(tabBar)
 
-        player = FullPlayer(this, app, { onPlayerMinimized() }, { msg ->
-            if (::player.isInitialized && player.isOpen) player.showNotice(msg) else showSnack(msg)
-        })
+        player = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
         root.addView(player, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         login = LoginScreen(this, this)
@@ -181,18 +183,20 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (!::tabBar.isInitialized) return
         tabBar.bottomInsetPx = bottomInset
         tabBar.requestLayout()
-        val tabBarDp = 78f
-        val miniDp = 66f
-        val gapDp = 8f
+        val tabBarPx = (78f * dm).toInt()
+        val miniPx = (66f * dm).toInt()
+        val gapPx = (8f * dm).toInt()
+        // The mini player sits above the tab bar with a real gap, and only exists when a song is loaded.
+        val miniShown = chromeVisible && controller.state.track != null
         (mini.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.setMargins((12f * dm).toInt(), 0, (12f * dm).toInt(), bottomInset + (tabBarDp * dm).toInt())
+            lp.setMargins((12f * dm).toInt(), 0, (12f * dm).toInt(), bottomInset + tabBarPx + gapPx)
             mini.layoutParams = lp
         }
-        // Screens add 16dp of their own bottom padding on top of this, so the last
-        // row always scrolls clear of the mini player and the glass tab bar. Never
-        // shrink it when an IME inset is reported: some ROMs report a small bottom
+        // Screens clip their rows at this bottom padding, so no row draws under the mini player
+        // or the tab bar. Without a playing song the mini player space is not reserved.
+        val chromeBase = bottomInset + tabBarPx + if (miniShown) gapPx + miniPx else 0
+        // Never shrink it when an IME inset is reported: some ROMs report a small bottom
         // IME inset for gesture navigation, which used to cut the last rows.
-        val chromeBase = bottomInset + ((tabBarDp + miniDp + gapDp) * dm).toInt()
         val chromeBottom = maxOf(chromeBase, imeBottom + (8f * dm).toInt())
         for (s in screens) s.setInsets(topInset, chromeBottom)
         detail.setInsets(topInset, chromeBottom)
@@ -289,11 +293,21 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         mini.bind()
     }
 
+    /** Full-player notices stay visible: inline when no sheet is open, snackbar above an open sheet. */
+    private fun showPlayerNotice(message: String) {
+        if (::player.isInitialized && player.isOpen) {
+            if (player.sheetOpen) showSnack(message) else player.showNotice(message)
+        } else showSnack(message)
+    }
+
     private fun setChromeVisible(visible: Boolean) {
+        chromeVisible = visible
         val chrome = if (visible) View.VISIBLE else View.INVISIBLE
         tabBar.visibility = chrome
         contentHost.visibility = chrome
         mini.visibility = if (!visible) View.INVISIBLE else if (controller.state.track != null) View.VISIBLE else View.GONE
+        applyInsets()
+        updateBpmPulse()
     }
 
     // ---- Session actions ----
@@ -382,6 +396,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             invalidateTree(player)
             player.bindTrack()
         }
+        updateBpmPulse()
     }
 
     private fun invalidateTree(v: View) {
@@ -410,6 +425,19 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun removeSplash() {
         splash?.let { runCatching { root.removeView(it) } }
         splash = null
+        updateBpmPulse()
+    }
+
+    /** Runs one shared beat clock only while resumed, visible, playing, enabled and a tempo is known. */
+    private fun updateBpmPulse() {
+        val s = controller.state
+        val on = resumed && controller.visible && splash == null && s.isPlaying &&
+            AppState.settings.bpmPulse && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 220f
+        if (on) {
+            BpmPulse.start(s.bpm) { controller.positionMs() }
+        } else {
+            BpmPulse.stop()
+        }
     }
 
     // ---- Startup crash / watchdog screen and text overlays ----
@@ -561,7 +589,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             playbackDialog != null -> dismissPlaybackError()
             overlay != null -> dismissOverlay()
             login.visibility == View.VISIBLE -> closeLogin()
-            player.isOpen -> player.minimize()
+            player.isOpen -> {
+                if (!player.closeSheetIfOpen()) player.minimize()
+            }
             detail.visibility == View.VISIBLE -> closeDetail()
             currentTab != 0 -> selectTab(0, animate = true)
             else -> finish()
@@ -578,12 +608,16 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         Core.setForeground(true)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, 1000L)
+        updateBpmPulse()
     }
 
     override fun onPause() {
+        resumed = false
+        BpmPulse.stop()
         main.removeCallbacks(heartbeat)
         Core.setForeground(false)
         super.onPause()
@@ -591,6 +625,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onStop() {
         controller.setVisible(false)
+        BpmPulse.stop()
         login.onHostPause()
         hideSnack()
         main.removeCallbacksAndMessages(null)
@@ -598,6 +633,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onDestroy() {
+        BpmPulse.stop()
         controller.removeListener(this)
         AppState.removeListener(settingsListener)
         app.onSessionExpired = null
@@ -626,13 +662,16 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         tabBar.applyAccent(accent)
         for (s in screens) s.applyAccent(accent)
         if (!player.isOpen) mini.bind()
+        applyInsets()
         player.bindTrack()
+        updateBpmPulse()
     }
 
     override fun onPlaybackChanged() {
         mini.updatePlayback()
         if (player.isOpen) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
+        updateBpmPulse()
     }
 
     override fun onProgress() {
@@ -649,7 +688,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onError(message: String) {
-        if (::player.isInitialized && player.isOpen) player.showNotice(message) else showSnack(message)
+        showPlayerNotice(message)
     }
 
     override fun onPlaybackErrorChanged() {
@@ -659,7 +698,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onNotice() {
         val message = controller.notice ?: return
-        if (::player.isInitialized && player.isOpen) player.showNotice(message) else showSnack(message)
+        showPlayerNotice(message)
     }
 
     /** Clear card for a failed song, with a Retry button. */

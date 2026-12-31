@@ -211,6 +211,76 @@ object Icons {
                 canvas.drawCircle(6.8f, 17.8f, 2.5f, f)
                 canvas.drawCircle(16.6f, 15.8f, 2.5f, f)
             }
+            "note" -> {
+                canvas.drawLine(10.2f, 17.4f, 10.2f, 5.2f, paint)
+                val flag = Path().apply {
+                    moveTo(10.2f, 5.2f); cubicTo(13.4f, 5.5f, 16.2f, 7.4f, 16.4f, 10.8f)
+                }
+                canvas.drawPath(flag, paint)
+                canvas.drawCircle(7.8f, 17.6f, 2.6f, f)
+            }
+            "star" -> {
+                val star = Path().apply {
+                    moveTo(12f, 3.2f); lineTo(14.7f, 9.0f); lineTo(21.0f, 9.8f); lineTo(16.4f, 14.1f)
+                    lineTo(17.6f, 20.4f); lineTo(12f, 17.3f); lineTo(6.4f, 20.4f); lineTo(7.6f, 14.1f)
+                    lineTo(3.0f, 9.8f); lineTo(9.3f, 9.0f); close()
+                }
+                if (filled) canvas.drawPath(star, f) else canvas.drawPath(star, paint)
+            }
+            "more" -> {
+                canvas.drawCircle(5.4f, 12f, 1.7f, f)
+                canvas.drawCircle(12f, 12f, 1.7f, f)
+                canvas.drawCircle(18.6f, 12f, 1.7f, f)
+            }
+            "speaker" -> {
+                val body = Path().apply {
+                    moveTo(3.8f, 9.4f); lineTo(7.6f, 9.4f); lineTo(12.2f, 5.4f); lineTo(12.2f, 18.6f)
+                    lineTo(7.6f, 14.6f); lineTo(3.8f, 14.6f); close()
+                }
+                canvas.drawPath(body, paint)
+                val wave = Path().apply {
+                    moveTo(15.2f, 9.2f); cubicTo(17.0f, 10.8f, 17.0f, 13.2f, 15.2f, 14.8f)
+                }
+                canvas.drawPath(wave, paint)
+            }
+            "speaker_high" -> {
+                val body = Path().apply {
+                    moveTo(3.2f, 9.4f); lineTo(7.0f, 9.4f); lineTo(11.4f, 5.4f); lineTo(11.4f, 18.6f)
+                    lineTo(7.0f, 14.6f); lineTo(3.2f, 14.6f); close()
+                }
+                canvas.drawPath(body, paint)
+                val wave = Path().apply {
+                    moveTo(14.2f, 9.3f); cubicTo(16.0f, 10.8f, 16.0f, 13.2f, 14.2f, 14.7f)
+                    moveTo(16.6f, 7.0f); cubicTo(19.8f, 10.0f, 19.8f, 14.0f, 16.6f, 17.0f)
+                }
+                canvas.drawPath(wave, paint)
+            }
+            "connect" -> {
+                r.set(5.2f, 4.6f, 20.2f, 16.2f); canvas.drawRoundRect(r, 2.6f, 2.6f, paint)
+                canvas.drawLine(10.0f, 19.6f, 15.4f, 19.6f, paint)
+                canvas.drawLine(12.7f, 16.2f, 12.7f, 19.6f, paint)
+                val cast = Path().apply {
+                    moveTo(7.8f, 14.0f); cubicTo(9.6f, 14.0f, 11.0f, 12.6f, 11.0f, 10.8f)
+                    moveTo(7.8f, 11.4f); cubicTo(9.2f, 11.4f, 10.4f, 10.2f, 10.4f, 8.8f)
+                }
+                canvas.drawPath(cast, paint)
+                canvas.drawCircle(8.0f, 8.4f, 1.15f, f)
+            }
+            "globe" -> {
+                canvas.drawCircle(12f, 12f, 8.4f, paint)
+                canvas.drawLine(3.8f, 12f, 20.2f, 12f, paint)
+                r.set(8.0f, 3.8f, 16.0f, 20.2f); canvas.drawOval(r, paint)
+            }
+            "translate" -> {
+                // 文 on the left, A on the right.
+                canvas.drawLine(4.2f, 8.2f, 11.6f, 8.2f, paint)
+                canvas.drawLine(7.9f, 4.8f, 7.9f, 8.2f, paint)
+                canvas.drawLine(5.2f, 11.2f, 10.6f, 18.2f, paint)
+                canvas.drawLine(10.6f, 11.2f, 5.2f, 18.2f, paint)
+                canvas.drawLine(13.4f, 19.2f, 16.2f, 9.2f, paint)
+                canvas.drawLine(16.2f, 9.2f, 19.0f, 19.2f, paint)
+                canvas.drawLine(14.5f, 15.8f, 17.9f, 15.8f, paint)
+            }
             else -> canvas.drawCircle(12f, 12f, 8f, paint)
         }
         canvas.restore()

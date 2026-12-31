@@ -1,3 +1,4 @@
+use crate::bpm::BeatEstimator;
 use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
 use crate::mix::{Blend, Blender, Phrase, Tempo};
 #[cfg(target_os = "linux")]
@@ -330,6 +331,8 @@ struct Song {
     queue: Mutex<StreamQueue>,
     wake: Condvar,
     duration_ms: u64,
+    /// Bits of the estimated BPM, 0 until enough of the song has been decoded.
+    bpm: Arc<AtomicU32>,
 }
 impl Song {
     fn of(reader: &StreamDecoder, rate: u32, channels: usize, duration_ms: u64) -> Self {
@@ -364,7 +367,11 @@ impl Song {
             }),
             wake: Condvar::new(),
             duration_ms,
+            bpm: Arc::new(AtomicU32::new(0)),
         }
+    }
+    fn bpm(&self) -> f32 {
+        f32::from_bits(self.bpm.load(Ordering::Relaxed))
     }
     fn take(&self, q: &mut StreamQueue, out: &mut [f32], channels: usize) -> usize {
         let low = q.samples.data.len() * 3 / 4;
@@ -733,6 +740,8 @@ fn run_stream_producer(
     let mut rebuilding = false;
     let mut stretch: Option<Stretch> = None;
     let mut spoken = Vec::new();
+    let mut beat = BeatEstimator::new(src_rate as u32, src_ch);
+    let bpm_shared = song.bpm.clone();
     loop {
         let mut q = song.queue.lock().unwrap();
         while !q.stop && generation == q.generation && !q.retiming && (q.samples.len() >= limit || q.eof) {
@@ -762,6 +771,10 @@ fn run_stream_producer(
             }
             phrase = rebuild.map(|(_, period)| Phrase::new(out_rate, dst_ch, period));
             rebuilding = phrase.is_some();
+            if !beat.is_done() {
+                beat.reset();
+                bpm_shared.store(0, Ordering::Relaxed);
+            }
             let from = rebuild.map_or(tempo.position(sent) as u64, |(leave, _)| leave);
             start = Start::new(&mut reader, from, tempo, sent, shift, target);
         }
@@ -771,7 +784,15 @@ fn run_stream_producer(
         // Carry the last source frame and fractional phase across packet boundaries.
         // Decode and resample outside the callback's queue lock.
         if hungry && matches!(start.packet, Ok(true)) && phase / one + 1 >= (buf.len() / src_ch) as u64 {
-            buf.extend_from_slice(reader.samples());
+            let decoded = reader.samples();
+            if !beat.is_done() {
+                beat.push(decoded);
+                let b = beat.bpm();
+                if b > 0. && bpm_shared.load(Ordering::Relaxed) != b.to_bits() {
+                    bpm_shared.store(b.to_bits(), Ordering::Relaxed);
+                }
+            }
+            buf.extend_from_slice(decoded);
             start.packet = reader.advance();
         }
         let ready = matches!(start.packet, Ok(true));
@@ -1637,6 +1658,14 @@ impl Player {
         match &self.inner {
             PlayerInner::Full(f) => f.eq.set(enabled, gains),
             PlayerInner::Stream(s) => s.shared.eq.set(enabled, gains),
+        }
+    }
+
+    /// Estimated tempo of the song that is heard now, in beats per minute. 0 until known.
+    pub fn bpm(&self) -> f32 {
+        match &self.inner {
+            PlayerInner::Stream(s) => s.shared.mix.lock().map_or(0., |mix| mix.shown().bpm()),
+            PlayerInner::Full(_) => 0.,
         }
     }
 

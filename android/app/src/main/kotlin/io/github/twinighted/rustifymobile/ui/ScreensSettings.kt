@@ -96,6 +96,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         appearance.addView(switchRow("AMOLED black when idle", "While nothing plays, the song colour fades to True Black.", s.amoledIdle) { on ->
             AppState.update(JSONObject().put("amoled_idle", on))
         })
+        appearance.addView(switchRow("Transparent glass", "Clear glass with a faint white sheen instead of tinted frost. Opacity still sets sheen strength.", s.transparentGlass) { on ->
+            AppState.update(JSONObject().put("transparent_glass", on))
+        })
         appearance.addView(labelRow("Pulse colour", "Song colour follows the album art. Custom uses one colour everywhere."))
         val pulseRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val songChip = chipButton("Song colour", s.pulseMode != "custom") { AppState.update(JSONObject().put("pulse_mode", "song")) }
@@ -160,6 +163,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         playback.addView(switchRow("Canvas in Now Playing", "Show the Canvas panel in the full player when a clip is available.", s.canvas) { on ->
             AppState.update(JSONObject().put("canvas", on))
+        })
+        playback.addView(switchRow("Translated lyrics", "Show English under each original lyric line. No Premium needed; original only when none exists.", s.translateLyrics) { on ->
+            AppState.update(JSONObject().put("translate_lyrics", on))
+            activity.app.controller.reloadLyrics(on, force = on)
+        })
+        playback.addView(switchRow("BPM reactive outlines", "Pulse glass outlines and glow in the song colour on the beat. Off when paused, hidden or screen off.", s.bpmPulse) { on ->
+            AppState.update(JSONObject().put("bpm_pulse", on))
         })
         addCard(playback)
 

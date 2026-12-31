@@ -31,6 +31,7 @@ mod data_format;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
+const TRANSLATE_URL: &str = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t";
 const CRASH_LIMIT: usize = 64 * 1024;
 const WATCHDOG_STALL_MS: u64 = 12_000;
 
@@ -166,6 +167,9 @@ pub struct Settings {
     pub proxy_host: String,
     pub proxy_port: u16,
     pub download_quality: String,
+    pub transparent_glass: bool,
+    pub translate_lyrics: bool,
+    pub bpm_pulse: bool,
 }
 
 impl Default for Settings {
@@ -184,6 +188,9 @@ impl Default for Settings {
             proxy_host: String::new(),
             proxy_port: 8080,
             download_quality: "auto".into(),
+            transparent_glass: false,
+            translate_lyrics: true,
+            bpm_pulse: true,
         }
     }
 }
@@ -858,6 +865,119 @@ fn fetch_lyrics(artist: &str, title: &str, album: &str, duration_ms: i64) -> Str
     let plain = v.get("plainLyrics").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let instrumental = v.get("instrumental").and_then(|x| x.as_bool()).unwrap_or(false);
     json!({ "ok": true, "synced": synced, "plain": plain, "instrumental": instrumental }).to_string()
+}
+
+/// Parses a Google Translate gtx JSON reply: returns the detected source
+/// language and one translated line per requested line. A reply whose line
+/// count does not match is rejected so translations can never move to the
+/// wrong lyric line.
+fn parse_translate_reply(body: &str, expected: usize) -> Option<(String, Vec<String>)> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let language = v.get(2).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let chunks = v.get(0)?.as_array()?;
+    let mut joined = String::new();
+    for chunk in chunks {
+        if let Some(s) = chunk.get(0).and_then(|x| x.as_str()) {
+            joined.push_str(s);
+        }
+    }
+    let joined = joined.trim_end_matches('\n');
+    let parts: Vec<&str> = if joined.is_empty() { Vec::new() } else { joined.split('\n').collect() };
+    if parts.len() != expected {
+        return None;
+    }
+    Some((language, parts.into_iter().map(|s| s.trim().to_string()).collect()))
+}
+
+/// Translates lyric lines to English with Google Translate over HTTPS. It only
+/// translates the text it is given and returns an empty slot when the service
+/// fails or returns a different line count; it never makes up lyrics.
+fn translate_lines(lines_json: &str) -> String {
+    let mut lines: Vec<String> = match serde_json::from_str(lines_json) {
+        Ok(v) => v,
+        Err(_) => return err("Bad translation input"),
+    };
+    if lines.len() > 400 {
+        lines.truncate(400);
+    }
+    for line in &mut lines {
+        if line.chars().count() > 800 {
+            *line = line.chars().take(800).collect();
+        }
+    }
+    if lines.is_empty() || lines.iter().all(|l| l.trim().is_empty()) {
+        return json!({ "ok": true, "translated": false, "language": "", "translations": [] }).to_string();
+    }
+    if core().is_none() {
+        return err("Core is not initialized");
+    }
+    // A short-timeout agent keeps a dead translation endpoint from holding the request long.
+    let proxy = settings_snapshot().map(|s| s.proxy_key()).unwrap_or_default();
+    let agent = make_agent_with(&proxy, Duration::from_secs(4), Duration::from_secs(12));
+    let mut out: Vec<String> = vec![String::new(); lines.len()];
+    let mut language = String::new();
+    let mut any = false;
+    let mut failed = false;
+    let mut start = 0usize;
+    while start < lines.len() {
+        let mut end = start;
+        let mut chars = 0usize;
+        while end < lines.len() && end - start < 24 {
+            let len = lines[end].chars().count();
+            if end > start && chars + len > 1200 {
+                break;
+            }
+            chars += len;
+            end += 1;
+        }
+        let batch = &lines[start..end];
+        let query = batch.join("\n");
+        let body = format!("q={}", url_encode(&query));
+        let reply = match https_request(
+            &agent,
+            "POST",
+            TRANSLATE_URL,
+            &[("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")],
+            Some(&body),
+        ) {
+            Ok(r) if r.status == 200 => r,
+            _ => {
+                failed = true;
+                break;
+            }
+        };
+        let Some((lang, parts)) = parse_translate_reply(&reply.body, batch.len()) else {
+            failed = true;
+            break;
+        };
+        if language.is_empty() {
+            language = lang;
+        }
+        for (i, part) in parts.iter().enumerate() {
+            let original = batch[i].trim();
+            let translated = part.trim();
+            if !translated.is_empty() && !translated.eq_ignore_ascii_case(original) {
+                out[start + i] = translated.to_string();
+                any = true;
+            }
+        }
+        start = end;
+    }
+    let english = language == "en" || language.starts_with("en-");
+    if english {
+        return json!({ "ok": true, "translated": false, "language": language, "translations": [] }).to_string();
+    }
+    // A failed batch before any answer means the service could not be checked at all.
+    if failed && language.is_empty() && !any {
+        return json!({ "ok": false, "error": "Translation unavailable" }).to_string();
+    }
+    json!({
+        "ok": true,
+        "translated": any,
+        "language": language,
+        "translations": if any { out } else { Vec::new() }
+    })
+    .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -1562,6 +1682,15 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeTranslateLyrics<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    lines_json: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| translate_lines(&jstring_arg(env, &lines_json)))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeSmartShuffle<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -1695,6 +1824,42 @@ mod tests {
         assert_eq!(s["amoled_idle"], false);
         assert!(s["glass_opacity"].as_f64().unwrap() <= 0.81);
         let bad: Value = serde_json::from_str(&settings_set("not json")).unwrap();
+        assert_eq!(bad["ok"], false);
+    }
+
+    #[test]
+    fn new_appearance_and_lyrics_switches_persist() {
+        init_test_core();
+        let res: Value = serde_json::from_str(&settings_set(
+            r##"{"transparent_glass":true,"translate_lyrics":false,"bpm_pulse":false}"##,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["settings"]["transparent_glass"], true);
+        assert_eq!(res["settings"]["translate_lyrics"], false);
+        assert_eq!(res["settings"]["bpm_pulse"], false);
+        let got: Value = serde_json::from_str(&settings_get()).unwrap();
+        assert_eq!(got["transparent_glass"], true);
+        assert_eq!(got["translate_lyrics"], false);
+        assert_eq!(got["bpm_pulse"], false);
+        let defaults = Settings::default();
+        assert!(!defaults.transparent_glass);
+        assert!(defaults.translate_lyrics);
+        assert!(defaults.bpm_pulse);
+    }
+
+    #[test]
+    fn translate_reply_aligns_lines_and_rejects_mismatch() {
+        let body = r#"[[["Wake up and smile softly at you\n","目覚めてそっと 君に笑って\n",null,null,3],["I dream of you\n","夢を見る\n",null,null,3]],null,"ja",null,null,null,1]"#;
+        let (lang, lines) = parse_translate_reply(body, 2).unwrap();
+        assert_eq!(lang, "ja");
+        assert_eq!(lines, vec!["Wake up and smile softly at you", "I dream of you"]);
+        assert!(parse_translate_reply(body, 3).is_none());
+        let empty = translate_lines("[]");
+        let v: Value = serde_json::from_str(&empty).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["translated"], false);
+        let bad: Value = serde_json::from_str(&translate_lines("not json")).unwrap();
         assert_eq!(bad["ok"], false);
     }
 

@@ -33,6 +33,7 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     private var cachedAccent = 0
     private var cachedGlass = -1f
     private var cachedOutline = -1f
+    private var cachedClear = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -55,32 +56,60 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         val glass = AppState.settings.glassOpacity
         val outline = AppState.settings.outlineOpacity
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline
-            val topAlpha = (0.06f + glass * glowStrength * 0.9f).coerceIn(0.06f, 0.62f)
-            val botAlpha = (0.05f + glass * 0.55f).coerceIn(0.04f, 0.42f)
-            bodyShader = LinearGradient(
-                0f, 0f, width.toFloat(), height.toFloat(),
-                intArrayOf(
-                    Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.25f), topAlpha),
-                    Ui.withAlpha(Ui.mix(Color.BLACK, accent, 0.25f), botAlpha)
-                ),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            highlightShader = LinearGradient(
-                0f, 0f, 0f, height * 0.42f,
-                intArrayOf(Ui.withAlpha(Color.WHITE, 0.10f + glass * 0.18f), Ui.withAlpha(Color.WHITE, 0f)),
-                null, Shader.TileMode.CLAMP
-            )
-            rimShader = LinearGradient(
-                0f, 0f, width.toFloat(), height.toFloat(),
-                intArrayOf(
-                    Ui.withAlpha(Color.WHITE, 0.80f * outline),
-                    Ui.withAlpha(Ui.lighten(accent, 0.3f), 0.18f * outline),
-                    Ui.withAlpha(Ui.lighten(accent, 0.55f), 0.62f * outline)
-                ),
-                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-            )
+        val clear = AppState.settings.transparentGlass
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+            if (clear) {
+                val topAlpha = (0.025f + glass * glowStrength * 0.30f).coerceIn(0.02f, 0.28f)
+                val botAlpha = (0.012f + glass * 0.14f).coerceIn(0.01f, 0.16f)
+                bodyShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, topAlpha),
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.04f), botAlpha)
+                    ),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, 0f, 0f, height * 0.46f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f + glass * 0.16f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.90f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.22f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.72f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            } else {
+                val topAlpha = (0.06f + glass * glowStrength * 0.9f).coerceIn(0.06f, 0.62f)
+                val botAlpha = (0.05f + glass * 0.55f).coerceIn(0.04f, 0.42f)
+                bodyShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.25f), topAlpha),
+                        Ui.withAlpha(Ui.mix(Color.BLACK, accent, 0.25f), botAlpha)
+                    ),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, 0f, 0f, height * 0.42f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.10f + glass * 0.18f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.80f * outline),
+                        Ui.withAlpha(Ui.lighten(accent, 0.3f), 0.18f * outline),
+                        Ui.withAlpha(Ui.lighten(accent, 0.55f), 0.62f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            }
         }
         fill.shader = bodyShader
         canvas.drawRoundRect(rect, r, r, fill)
@@ -138,9 +167,15 @@ class GlassSwitch(context: Context) : View(context) {
         val onColor = Ui.withAlpha(accent, 0.92f)
         fill.color = Ui.mix(offColor, onColor, knobT)
         canvas.drawRoundRect(rect, r, r, fill)
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
         rim.strokeWidth = 1.4f * dm
         rim.color = Ui.withAlpha(Color.WHITE, (0.28f + 0.4f * knobT) * AppState.settings.outlineOpacity)
         canvas.drawRoundRect(rect, r, r, rim)
+        if (pulse > 0.01f) {
+            rim.color = Ui.withAlpha(accent, (0.58f * pulse * (0.35f + 0.65f * AppState.settings.outlineOpacity)).coerceIn(0f, 0.75f))
+            rim.strokeWidth = (1.4f + 1.0f * pulse) * dm
+            canvas.drawRoundRect(rect, r, r, rim)
+        }
         val knobR = 11f * dm
         val cx = left + knobR + 4f * dm + (trackW - knobR * 2f - 8f * dm) * knobT
         val cy = height / 2f
@@ -189,7 +224,13 @@ class GlassSwitch(context: Context) : View(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
     override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
         animator?.cancel()
         animator = null
         super.onDetachedFromWindow()
@@ -245,10 +286,21 @@ class GlassSlider(context: Context) : View(context) {
         canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
         fill.shader = null
         val r = (if (dragging) 10f else 8f) * dm
-        thumb.color = Ui.withAlpha(accent, 0.35f)
-        canvas.drawCircle(x, cy, r + 4.5f * dm, thumb)
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        thumb.color = Ui.withAlpha(accent, 0.35f + 0.35f * pulse)
+        canvas.drawCircle(x, cy, r + (4.5f + 3.5f * pulse) * dm, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -378,15 +430,26 @@ class SeekBarView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
             fill.shader = null
         }
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
         val thumbR = (if (dragging) 10f else 7.5f) * dm
-        thumb.color = Ui.withAlpha(accent, 0.45f)
-        canvas.drawCircle(x, cy, thumbR + 5f * dm, thumb)
+        thumb.color = Ui.withAlpha(accent, 0.45f + 0.35f * pulse)
+        canvas.drawCircle(x, cy, thumbR + (5f + 3.5f * pulse) * dm, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
         rim.strokeWidth = 1.4f * dm
-        rim.color = Ui.withAlpha(Color.WHITE, 0.85f)
+        rim.color = if (pulse > 0.01f) Ui.withAlpha(accent, 0.35f + 0.5f * pulse) else Ui.withAlpha(Color.WHITE, 0.85f)
         rim.style = Paint.Style.STROKE
         canvas.drawCircle(x, cy, thumbR - 0.7f * dm, rim)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {

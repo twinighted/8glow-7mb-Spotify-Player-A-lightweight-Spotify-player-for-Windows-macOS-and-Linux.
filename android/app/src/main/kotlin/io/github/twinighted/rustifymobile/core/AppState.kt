@@ -36,7 +36,10 @@ object AppState {
         proxyType = o.optString("proxy_type", "none").let { if (it == "http") "http" else "none" },
         proxyHost = o.optString("proxy_host", ""),
         proxyPort = o.optInt("proxy_port", 8080),
-        downloadQuality = o.optString("download_quality", "auto")
+        downloadQuality = o.optString("download_quality", "auto"),
+        transparentGlass = o.optBoolean("transparent_glass", false),
+        translateLyrics = o.optBoolean("translate_lyrics", true),
+        bpmPulse = o.optBoolean("bpm_pulse", true)
     )
 
     fun loadFromCore() {

@@ -2,6 +2,7 @@ package io.github.twinighted.rustifymobile.core
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -86,6 +87,9 @@ object Native {
 
     @JvmStatic
     external fun nativeLyrics(artist: String, title: String, album: String, durationMs: Long): String
+
+    @JvmStatic
+    external fun nativeTranslateLyrics(linesJson: String): String
 
     @JvmStatic
     external fun nativeSmartShuffle(itemsJson: String): String
@@ -219,6 +223,9 @@ object Core {
 
     fun lyrics(artist: String, title: String, album: String, durationMs: Long): JSONObject =
         call { Native.nativeLyrics(artist, title, album, durationMs) }
+
+    fun translateLyrics(lines: JSONArray): JSONObject =
+        call { Native.nativeTranslateLyrics(lines.toString()) }
 
     fun smartShuffle(itemsJson: String): JSONObject = call { Native.nativeSmartShuffle(itemsJson) }
 

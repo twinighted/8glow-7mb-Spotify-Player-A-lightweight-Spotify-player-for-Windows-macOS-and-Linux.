@@ -135,6 +135,7 @@ class MiniPlayer(context: Context, private val controller: PlayerController, pri
     private var cachedAccent = 0
     private var cachedGlass = -1f
     private var cachedOutline = -1f
+    private var cachedClear = false
     private var fillShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
     private var progressShader: LinearGradient? = null
@@ -146,24 +147,42 @@ class MiniPlayer(context: Context, private val controller: PlayerController, pri
         val r = (rect.height()) / 2f
         val outline = AppState.settings.outlineOpacity
         val glass = AppState.settings.glassOpacity
-        if (fillShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline
-            fillShader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                intArrayOf(
-                    Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f), (0.16f + glass).coerceIn(0.12f, 0.66f)),
-                    Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.68f), Color.BLACK, 0.45f), (0.22f + glass * 0.8f).coerceIn(0.14f, 0.7f))
-                ),
-                null, Shader.TileMode.CLAMP
-            )
+        val clear = AppState.settings.transparentGlass
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        if (fillShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+            if (clear) {
+                fillShader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, (0.035f + glass * 0.34f).coerceIn(0.02f, 0.36f)),
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.04f), (0.015f + glass * 0.15f).coerceIn(0.01f, 0.17f))
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.85f * outline), Ui.withAlpha(Color.WHITE, 0.16f * outline), Ui.withAlpha(Color.WHITE, 0.7f * outline)),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            } else {
+                fillShader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f), (0.16f + glass).coerceIn(0.12f, 0.66f)),
+                        Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.68f), Color.BLACK, 0.45f), (0.22f + glass * 0.8f).coerceIn(0.14f, 0.7f))
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.85f * outline), Ui.withAlpha(Color.WHITE, 0.16f * outline), Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.7f * outline)),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            }
             progressShader = LinearGradient(rect.left, 0f, rect.right, 0f, intArrayOf(accent, Ui.lighten(accent, 0.55f)), null, Shader.TileMode.CLAMP)
-            rimShader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                intArrayOf(Ui.withAlpha(Color.WHITE, 0.85f * outline), Ui.withAlpha(Color.WHITE, 0.16f * outline), Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.7f * outline)),
-                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-            )
         }
-        glow.color = Ui.withAlpha(accent, 0.10f + 0.08f * fraction)
+        glow.color = Ui.withAlpha(accent, (0.10f + 0.08f * fraction + 0.20f * pulse).coerceIn(0f, 0.42f))
         canvas.drawRoundRect(rect.left + 2f * dm, rect.top + 2f * dm, rect.right - 2f * dm, rect.bottom - 2f * dm, r, r, glow)
         fill.shader = fillShader
         canvas.drawRoundRect(rect, r, r, fill)
@@ -186,5 +205,20 @@ class MiniPlayer(context: Context, private val controller: PlayerController, pri
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
+        if (pulse > 0.01f) {
+            rim.color = Ui.withAlpha(accent, (0.55f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.72f))
+            rim.strokeWidth = (1.4f + 1.0f * pulse) * dm
+            canvas.drawRoundRect(rect, r, r, rim)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
     }
 }

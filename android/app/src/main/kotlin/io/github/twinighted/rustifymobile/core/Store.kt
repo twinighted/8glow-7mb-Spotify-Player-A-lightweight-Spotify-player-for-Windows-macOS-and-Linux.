@@ -91,10 +91,14 @@ class Store(context: Context) {
                 val l = JSONObject()
                     .put("instrumental", lyrics.instrumental)
                     .put("error", lyrics.error ?: "")
+                    .put("language", lyrics.language)
                 val synced = JSONArray()
-                lyrics.synced.forEach { s -> synced.put(JSONObject().put("t", s.timeMs).put("x", s.text)) }
+                lyrics.synced.forEach { s ->
+                    synced.put(JSONObject().put("t", s.timeMs).put("x", s.text).put("tr", s.translation))
+                }
                 l.put("synced", synced)
                 l.put("plain", JSONArray(lyrics.plain))
+                l.put("plainTranslations", JSONArray(lyrics.plainTranslations))
                 json.put("lyrics", l)
             }
             // Write atomically: a crash mid-write must not leave a half-written download file.
@@ -161,14 +165,17 @@ class Store(context: Context) {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                synced.add(LyricLine(o.optLong("t"), o.optString("x")))
+                synced.add(LyricLine(o.optLong("t"), o.optString("x"), o.optString("tr")))
             }
         }
         val plain = ArrayList<String>()
         val p = l.optJSONArray("plain")
         if (p != null) for (i in 0 until p.length()) p.optString(i).takeIf { it.isNotEmpty() }?.let { plain.add(it) }
+        val plainTr = ArrayList<String>()
+        val tr = l.optJSONArray("plainTranslations")
+        if (tr != null) for (i in 0 until tr.length()) plainTr.add(tr.optString(i))
         val err = l.optString("error")
-        Lyrics(synced, plain, l.optBoolean("instrumental"), err.takeIf { it.isNotEmpty() })
+        Lyrics(synced, plain, l.optBoolean("instrumental"), err.takeIf { it.isNotEmpty() }, plainTr, l.optString("language"))
     }.getOrNull()
 
     fun clearDownloads() {

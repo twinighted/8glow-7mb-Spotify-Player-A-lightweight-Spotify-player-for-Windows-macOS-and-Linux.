@@ -53,6 +53,7 @@ object Repo {
     private const val TAG = "RustifyRepo"
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-io").apply { isDaemon = true } }
+    private val lyricsIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-lyrics").apply { isDaemon = true } }
     private val playerIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-player-io").apply { isDaemon = true } }
     private val downloadIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-download").apply { isDaemon = true } }
     private val downloadingIds = HashSet<String>()
@@ -60,6 +61,8 @@ object Repo {
     private var downloadEpoch = 0L
     private val canvasCache = HashMap<String, String?>()
     private val lyricCache = android.util.LruCache<String, Lyrics>(24)
+    private val translationMiss = android.util.LruCache<String, Boolean>(24)
+    private val lyricsSeq = java.util.concurrent.atomic.AtomicLong()
 
     lateinit var app: RustifyApp
     private val store: Store get() = app.store
@@ -126,6 +129,14 @@ object Repo {
 
     fun <T> bgResult(block: () -> T, then: (Result<T>) -> Unit) {
         io.execute {
+            val result = runCatching(block)
+            main.post { then(result) }
+        }
+    }
+
+    /** Lyrics fetch and translation run apart from catalog calls, so a slow translation never stalls screens. */
+    private fun <T> lyricsResult(block: () -> T, then: (Result<T>) -> Unit) {
+        lyricsIo.execute {
             val result = runCatching(block)
             main.post { then(result) }
         }
@@ -291,6 +302,8 @@ object Repo {
             deviceId = "this_phone",
             deviceName = "This phone",
             progressMs = res.optLong("positionMs", 0L),
+            volume = res.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f),
+            bpm = res.optDouble("bpm", 0.0).toFloat(),
             shuffle = res.optBoolean("shuffle", false),
             repeatMode = repeat,
             contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") },
@@ -323,6 +336,7 @@ object Repo {
     fun playerNext(cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerNext() }, cb)
     fun playerPrevious(cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerPrevious() }, cb)
     fun playerSeek(positionMs: Long, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSeek(positionMs.coerceAtLeast(0)) }, cb)
+    fun playerSetVolume(volume: Float, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetVolume(volume.coerceIn(0f, 1f)) }, cb)
     fun playerSetShuffle(on: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetShuffle(on) }, cb)
     fun playerSetRepeat(mode: String, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetRepeat(mode) }, cb)
 
@@ -436,25 +450,115 @@ object Repo {
 
     // ---- Lyrics ----
 
-    fun lyrics(track: Track, cb: (Lyrics) -> Unit) = bgResult({
-        lyricCache.get(track.id)?.let { return@bgResult it }
-        store.savedLyrics(track.id)?.let { lyricCache.put(track.id, it); return@bgResult it }
-        val result = if (track.demo) {
-            DemoCatalog.lyricsFor(track)
+    private fun networkLyrics(track: Track): Lyrics? {
+        val artist = track.artist.substringBefore(",").trim()
+        val res = Core.lyrics(artist, track.title, track.album, track.durationMs)
+        if (!res.optBoolean("ok", false)) return null
+        val synced = Json.parseLrc(res.optString("synced"))
+        val plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return Lyrics(synced = synced, plain = plain, instrumental = res.optBoolean("instrumental", false))
+    }
+
+    /** Adds real English translations from the translation service, never invented text. */
+    private fun addTranslation(base: Lyrics, translate: Boolean): Lyrics {
+        if (!translate || base.instrumental || base.isEmpty) return base
+        val texts = ArrayList<String>()
+        val targets = ArrayList<Pair<Boolean, Int>>()
+        if (base.synced.isNotEmpty()) {
+            base.synced.forEachIndexed { i, line ->
+                if (line.text.isNotBlank()) {
+                    texts.add(line.text)
+                    targets.add(true to i)
+                }
+            }
         } else {
-            val artist = track.artist.substringBefore(",").trim()
-            val res = Core.lyrics(artist, track.title, track.album, track.durationMs)
-            if (res.optBoolean("ok", false)) {
-                val synced = Json.parseLrc(res.optString("synced"))
-                val plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() }
-                Lyrics(synced = synced, plain = plain, instrumental = res.optBoolean("instrumental", false))
-            } else {
-                Lyrics(error = res.optString("error", "Lyrics unavailable").ifEmpty { "Lyrics unavailable" })
+            base.plain.forEachIndexed { i, line ->
+                if (line.isNotBlank()) {
+                    texts.add(line)
+                    targets.add(false to i)
+                }
             }
         }
-        if (result.error == null) lyricCache.put(track.id, result)
-        result
-    }, { res -> cb(res.getOrElse { Lyrics(error = "Lyrics unavailable") }) })
+        if (texts.isEmpty()) return base
+        val arr = JSONArray()
+        texts.forEach { arr.put(it) }
+        val res = Core.translateLyrics(arr)
+        if (!res.optBoolean("ok", false)) return base
+        val language = res.optString("language")
+        if (!res.optBoolean("translated", false)) return base.copy(language = language)
+        val tr = res.optJSONArray("translations") ?: return base.copy(language = language)
+        val synced = base.synced.toMutableList()
+        val plainTr = MutableList(base.plain.size) { "" }
+        for ((k, target) in targets.withIndex()) {
+            val text = tr.optString(k).trim()
+            if (text.isEmpty()) continue
+            if (target.first) {
+                val idx = target.second
+                synced[idx] = synced[idx].copy(translation = text)
+            } else {
+                plainTr[target.second] = text
+            }
+        }
+        return base.copy(synced = synced, plainTranslations = plainTr, language = language)
+    }
+
+    fun lyrics(track: Track, translate: Boolean = AppState.settings.translateLyrics, force: Boolean = false, cb: (Lyrics) -> Unit) {
+        val token = lyricsSeq.incrementAndGet()
+        lyricsResult({
+            // A newer track/translation request replaced this queued job: skip the network work.
+            if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+            if (force) translationMiss.remove(track.id)
+            val translatedKey = track.id + "|tr"
+            val cachedBase = lyricCache.get(track.id)
+            if (!translate) {
+                cachedBase?.let { return@lyricsResult it }
+            } else {
+                cachedBase?.takeIf { it.hasTranslation }?.let { return@lyricsResult it }
+                lyricCache.get(translatedKey)?.let { return@lyricsResult it }
+            }
+            val saved = store.savedLyrics(track.id)
+            if (saved != null) {
+                if (!translate || saved.hasTranslation) {
+                    lyricCache.put(if (translate) translatedKey else track.id, saved)
+                    if (saved.hasTranslation) translationMiss.remove(track.id)
+                    return@lyricsResult saved
+                }
+            }
+            if (translate && translationMiss.get(track.id) == true) {
+                cachedBase?.let { return@lyricsResult it }
+            }
+            val base: Lyrics = when {
+                track.demo -> DemoCatalog.lyricsFor(track)
+                cachedBase != null -> cachedBase
+                else -> {
+                    if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+                    val fetched = networkLyrics(track)
+                    if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+                    fetched ?: return@lyricsResult (saved ?: Lyrics(error = "Lyrics unavailable"))
+                }
+            }
+            if (base.error != null) return@lyricsResult (saved ?: base)
+            if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+            val result = if (track.demo) base else addTranslation(base, translate)
+            if (track.demo || !translate) {
+                lyricCache.put(track.id, base)
+            } else if (result.hasTranslation) {
+                lyricCache.put(track.id, base)
+                lyricCache.put(translatedKey, result)
+                translationMiss.remove(track.id)
+            } else if (result.language.isNotEmpty()) {
+                // Translation was checked and none exists (or the song is English): cache the answer.
+                lyricCache.put(track.id, result)
+                lyricCache.put(translatedKey, result)
+            } else {
+                // Translation service failed: keep the original lines and remember the miss for a while.
+                lyricCache.put(track.id, base)
+                translationMiss.put(track.id, true)
+            }
+            if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+            result
+        }, { res -> cb(res.getOrElse { Lyrics(error = "Lyrics unavailable") }) })
+    }
 
     // ---- Downloads (real decrypted audio plus info, artwork and lyrics) ----
 
@@ -488,17 +592,14 @@ object Repo {
                     if (pinned) Core.removeDownload(track.uri)
                     return@runCatching false
                 }
-                var lyrics: Lyrics? = lyricCache.get(track.id)
+                var lyrics: Lyrics? = lyricCache.get(track.id + "|tr") ?: lyricCache.get(track.id)
                 if (lyrics == null && demoOnly) lyrics = DemoCatalog.lyricsFor(track)
+                if (lyrics != null && !demoOnly && !lyrics.hasTranslation && AppState.settings.translateLyrics) {
+                    lyrics = addTranslation(lyrics, true)
+                }
                 if (lyrics == null) {
-                    val res = Core.lyrics(track.artist.substringBefore(",").trim(), track.title, track.album, track.durationMs)
-                    if (res.optBoolean("ok", false)) {
-                        lyrics = Lyrics(
-                            synced = Json.parseLrc(res.optString("synced")),
-                            plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() },
-                            instrumental = res.optBoolean("instrumental", false)
-                        )
-                    }
+                    val base = networkLyrics(track)
+                    if (base != null) lyrics = addTranslation(base, AppState.settings.translateLyrics)
                 }
                 val artFile = store.artFileFor(track.id)
                 if (track.artUrl.isNotEmpty()) {
@@ -511,6 +612,11 @@ object Repo {
                 if (!store.saveDownload(track, lyrics, if (artFile.exists()) artFile else null)) {
                     if (pinned) Core.removeDownload(track.uri)
                     throw IllegalStateException("Couldn't save this download. Check free space.")
+                }
+                val savedLyrics = lyrics
+                if (savedLyrics != null && savedLyrics.hasTranslation) {
+                    translationMiss.remove(track.id)
+                    lyricCache.put(track.id + "|tr", savedLyrics)
                 }
                 true
             }.onFailure {
@@ -699,6 +805,7 @@ object Repo {
         store.demoLikedIds = HashSet()
         likedMemory.clear()
         lyricCache.evictAll()
+        translationMiss.evictAll()
         synchronized(canvasCache) { canvasCache.clear() }
     }
 

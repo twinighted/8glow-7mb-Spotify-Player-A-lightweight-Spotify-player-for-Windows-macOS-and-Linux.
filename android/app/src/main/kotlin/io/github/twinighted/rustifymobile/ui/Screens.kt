@@ -59,11 +59,12 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
     }
 
     protected open fun applyInsets() {
-        // The ScrollView starts below the status bar/cutout and clips there, so
-        // scrolled rows never draw under the clock, battery or top row.
+        // The ScrollView viewport starts below the status bar/cutout and ends above
+        // the mini player/tab bar. clipToPadding keeps every scrolled row inside this
+        // box, so no row ever draws under the clock, mini player or tab bar.
         scroll.clipToPadding = true
-        scroll.setPadding(0, topInset, 0, 0)
-        content.setPadding((20f * dm).toInt(), (14f * dm).toInt(), (20f * dm).toInt(), bottomInset + (16f * dm).toInt())
+        scroll.setPadding(0, topInset, 0, bottomInset)
+        content.setPadding((20f * dm).toInt(), (14f * dm).toInt(), (20f * dm).toInt(), (16f * dm).toInt())
     }
 
     open fun onShown() {
@@ -793,8 +794,8 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
 
     private fun applyInsets() {
         scroll.clipToPadding = true
-        scroll.setPadding(0, topInset, 0, 0)
-        content.setPadding((20f * dm).toInt(), (10f * dm).toInt(), (20f * dm).toInt(), bottomInset + (18f * dm).toInt())
+        scroll.setPadding(0, topInset, 0, bottomInset)
+        content.setPadding((20f * dm).toInt(), (10f * dm).toInt(), (20f * dm).toInt(), (18f * dm).toInt())
     }
 
     private fun headerRow(kind: String): LinearLayout {

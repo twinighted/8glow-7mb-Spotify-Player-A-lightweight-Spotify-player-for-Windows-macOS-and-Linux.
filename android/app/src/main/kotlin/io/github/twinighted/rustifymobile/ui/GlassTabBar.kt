@@ -70,6 +70,7 @@ class GlassTabBar(context: Context) : View(context) {
     private var cachedAccent = 0
     private var cachedGlass = -1f
     private var cachedOutline = -1f
+    private var cachedClear = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -210,6 +211,8 @@ class GlassTabBar(context: Context) : View(context) {
         val r = barRect.height() / 2f
         val outline = AppState.settings.outlineOpacity
         val glass = AppState.settings.glassOpacity
+        val clear = AppState.settings.transparentGlass
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
         val innerLeft = barRect.left + 4f * dm
         val cw = cellWidth()
 
@@ -243,31 +246,57 @@ class GlassTabBar(context: Context) : View(context) {
         }
 
         // 2) Glass body. The static shaders and clip path are rebuilt only when size, accent or glass changes.
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline
-            val topAlpha = (0.16f + glass * 0.95f).coerceIn(0.12f, 0.68f)
-            bodyShader = LinearGradient(
-                0f, barRect.top, 0f, barRect.bottom,
-                intArrayOf(
-                    Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.18f), topAlpha),
-                    Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.6f), Color.BLACK, 0.35f), topAlpha * 0.82f)
-                ),
-                null, Shader.TileMode.CLAMP
-            )
-            highlightShader = LinearGradient(
-                0f, barRect.top, 0f, barRect.top + barRect.height() * 0.5f,
-                intArrayOf(Ui.withAlpha(Color.WHITE, 0.20f), Ui.withAlpha(Color.WHITE, 0f)),
-                null, Shader.TileMode.CLAMP
-            )
-            rimShader = LinearGradient(
-                barRect.left, barRect.top, barRect.right, barRect.bottom,
-                intArrayOf(
-                    Ui.withAlpha(Color.WHITE, 0.9f * outline),
-                    Ui.withAlpha(Color.WHITE, 0.20f * outline),
-                    Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.75f * outline)
-                ),
-                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-            )
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+            if (clear) {
+                val topAlpha = (0.03f + glass * 0.34f).coerceIn(0.02f, 0.36f)
+                bodyShader = LinearGradient(
+                    0f, barRect.top, 0f, barRect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, topAlpha),
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.04f), (topAlpha * 0.55f).coerceAtLeast(0.012f))
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, barRect.top, 0f, barRect.top + barRect.height() * 0.5f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.22f + glass * 0.12f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    barRect.left, barRect.top, barRect.right, barRect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.9f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.22f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.75f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            } else {
+                val topAlpha = (0.16f + glass * 0.95f).coerceIn(0.12f, 0.68f)
+                bodyShader = LinearGradient(
+                    0f, barRect.top, 0f, barRect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.18f), topAlpha),
+                        Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.6f), Color.BLACK, 0.35f), topAlpha * 0.82f)
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, barRect.top, 0f, barRect.top + barRect.height() * 0.5f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.20f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    barRect.left, barRect.top, barRect.right, barRect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.9f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.20f * outline),
+                        Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.75f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            }
             clipPath.reset()
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
         }
@@ -282,6 +311,15 @@ class GlassTabBar(context: Context) : View(context) {
         rim.shader = rimShader
         canvas.drawRoundRect(barRect, r, r, rim)
         rim.shader = null
+        if (pulse > 0.01f) {
+            glowPaint.color = Ui.withAlpha(accent, (0.22f * pulse).coerceIn(0f, 0.30f))
+            val grow = (2f + 2.5f * pulse) * dm
+            bubbleRect.set(barRect.left - grow, barRect.top - grow, barRect.right + grow, barRect.bottom + grow)
+            canvas.drawRoundRect(bubbleRect, r + grow, r + grow, glowPaint)
+            rim.color = Ui.withAlpha(accent, (0.60f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.78f))
+            rim.strokeWidth = (1.6f + 1.0f * pulse) * dm
+            canvas.drawRoundRect(barRect, r, r, rim)
+        }
 
         // 3) Sliding bubble (accent glass) under the active tab.
         val bubbleW = cw - 8f * dm
@@ -290,7 +328,7 @@ class GlassTabBar(context: Context) : View(context) {
         val bw = bubbleW * bubbleStretch
         bubbleRect.set(bx - bw / 2f, barRect.top + 6f * dm, bx + bw / 2f, barRect.top + 6f * dm + bubbleH)
         val br = bubbleH / 2f
-        glowPaint.color = Ui.withAlpha(accent, 0.22f + 0.12f * blurStrength)
+        glowPaint.color = Ui.withAlpha(accent, (0.22f + 0.12f * blurStrength + 0.24f * pulse).coerceIn(0f, 0.60f))
         canvas.drawRoundRect(bx - bw / 2f - 3f * dm, bubbleRect.top - 3f * dm, bx + bw / 2f + 3f * dm, bubbleRect.bottom + 3f * dm, br + 3f * dm, br + 3f * dm, glowPaint)
         if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right) {
             cachedBubbleAccent = accent
@@ -421,7 +459,13 @@ class GlassTabBar(context: Context) : View(context) {
         blurNode = null
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
     override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
         bubbleAnimator?.cancel()
         blurAnimator?.cancel()
         bubbleAnimator = null
