@@ -1,0 +1,25 @@
+# Rust build output
+/rust/target/
+/target/
+
+# Android build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android-out/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Kept intentionally: android/rustify-mobile.keystore (development signing key)
+
+# Tooling
+/.kotlin/
+/android/.kotlin/
+.idea/
+*.iml
+.DS_Store
+/kotlin-js-store/

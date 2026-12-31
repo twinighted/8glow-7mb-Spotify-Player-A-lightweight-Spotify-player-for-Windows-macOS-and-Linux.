@@ -1,0 +1,557 @@
+package io.github.twinighted.rustifymobile.core
+import io.github.twinighted.rustifymobile.RustifyApp
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import io.github.twinighted.rustifymobile.SleepTimerReceiver
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * One source of truth for playback.
+ *
+ * Real mode: Spotify Connect state (polled only while the UI is visible AND
+ * playing, then stopped). Demo mode: a local preview clock that runs only while
+ * visible and playing. Nothing ticks while paused or hidden.
+ */
+class PlayerController(private val app: RustifyApp) {
+    interface Listener {
+        fun onTrackChanged() {}
+        fun onPlaybackChanged() {}
+        fun onProgress() {}
+        fun onLyricsChanged() {}
+        fun onQueueChanged() {}
+        fun onError(message: String) {}
+    }
+
+    val listeners = CopyOnWriteArrayList<Listener>()
+
+    @Volatile
+    var state: PlaybackState = PlaybackState()
+        private set
+
+    @Volatile
+    var lyrics: Lyrics? = null
+        private set
+
+    @Volatile
+    var lyricsLoading: Boolean = false
+        private set
+
+    @Volatile
+    var queue: List<Track> = emptyList()
+        private set
+
+    var visible: Boolean = false
+        private set
+
+    val isDemo: Boolean get() = app.store.demoMode
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var ticking = false
+    private var fetchedAtElapsed = 0L
+    private var lastPollElapsed = 0L
+    private var lyricsTrackId: String? = null
+    private var sessionEpoch = 0
+
+    // Demo preview state (no audio; clearly labelled in the UI).
+    private var demoQueue: List<Track> = emptyList()
+    private var demoIndex: Int = 0
+    private var demoPlaying: Boolean = false
+    private var demoPosBase: Long = 0L
+    private var demoBaseElapsed: Long = 0L
+    private var demoShuffle: Boolean = false
+    private var demoRepeat: String = "off"
+    private var demoContextUri: String? = null
+
+    private val delayedRefresh = Runnable { refreshNow() }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!visible || !state.isPlaying) {
+                ticking = false
+                return
+            }
+            if (isDemo) {
+                val track = demoQueue.getOrNull(demoIndex)
+                if (track != null && demoPosition() >= track.durationMs) {
+                    onDemoTrackEnded()
+                    return
+                }
+                notifyProgress()
+            } else {
+                if (!AppState.signedIn) {
+                    ticking = false
+                    stopTicker()
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
+                    lastPollElapsed = now
+                    pollNow()
+                }
+                notifyProgress()
+            }
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
+
+    init {
+        DemoCatalog.playerProvider = { demoState() }
+        DemoCatalog.queueProvider = { demoQueue.drop(demoIndex + 1) }
+    }
+
+    fun addListener(l: Listener) {
+        listeners.addIfAbsent(l)
+    }
+
+    fun removeListener(l: Listener) {
+        listeners.remove(l)
+    }
+
+    private fun notifyTrackChanged() { for (l in listeners) l.onTrackChanged() }
+    private fun notifyPlaybackChanged() { for (l in listeners) l.onPlaybackChanged() }
+    private fun notifyProgress() { for (l in listeners) l.onProgress() }
+    private fun notifyLyrics() { for (l in listeners) l.onLyricsChanged() }
+    private fun notifyQueue() { for (l in listeners) l.onQueueChanged() }
+
+    private fun error(message: String) {
+        for (l in listeners) l.onError(message)
+    }
+
+    // ---- Position ----
+
+    fun positionMs(): Long {
+        if (isDemo) return demoPosition()
+        val s = state
+        if (!s.isPlaying) return s.progressMs
+        val delta = SystemClock.elapsedRealtime() - fetchedAtElapsed
+        val max = s.track?.durationMs ?: Long.MAX_VALUE
+        return (s.progressMs + delta).coerceIn(0L, if (max > 0) max else Long.MAX_VALUE)
+    }
+
+    private fun demoPosition(): Long {
+        val track = demoQueue.getOrNull(demoIndex) ?: return 0L
+        if (!demoPlaying) return demoPosBase.coerceIn(0L, track.durationMs)
+        val pos = demoPosBase + (SystemClock.elapsedRealtime() - demoBaseElapsed)
+        return pos.coerceIn(0L, track.durationMs)
+    }
+
+    private fun demoState(): PlaybackState {
+        val track = demoQueue.getOrNull(demoIndex)
+        return PlaybackState(
+            isPlaying = demoPlaying && track != null,
+            track = track,
+            deviceId = "demo_device",
+            deviceName = "Demo preview",
+            progressMs = demoPosition(),
+            shuffle = demoShuffle,
+            repeatMode = demoRepeat,
+            contextUri = demoContextUri,
+            demo = true
+        )
+    }
+
+    // ---- Visibility and ticker ----
+
+    fun setVisible(visibleNow: Boolean) {
+        if (visible == visibleNow) return
+        visible = visibleNow
+        if (visibleNow) {
+            if (isDemo) {
+                // Resume the demo clock from the frozen position: hidden time never counts.
+                demoBaseElapsed = SystemClock.elapsedRealtime()
+                applyState(demoState())
+            } else {
+                refreshNow()
+            }
+            if (state.isPlaying) startTicker()
+        } else {
+            stopTicker()
+            handler.removeCallbacks(delayedRefresh)
+            if (isDemo) {
+                demoPosBase = demoPosition()
+                demoBaseElapsed = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
+    private fun startTicker() {
+        if (ticking || !visible || !state.isPlaying) return
+        ticking = true
+        handler.removeCallbacks(tick)
+        handler.postDelayed(tick, TICK_MS)
+    }
+
+    private fun stopTicker() {
+        ticking = false
+        handler.removeCallbacks(tick)
+    }
+
+    fun refreshNow() {
+        if (isDemo) {
+            applyState(demoState())
+            return
+        }
+        if (!AppState.signedIn || !visible) return
+        val epoch = sessionEpoch
+        Repo.fetchPlayer { result ->
+            if (epoch != sessionEpoch) return@fetchPlayer
+            result.onSuccess { applyState(it) }
+        }
+    }
+
+    private fun pollNow() {
+        if (isDemo || !visible || !AppState.signedIn) return
+        val epoch = sessionEpoch
+        Repo.fetchPlayer { result ->
+            if (epoch != sessionEpoch) return@fetchPlayer
+            result.onSuccess { applyState(it) }
+        }
+    }
+
+    private fun applyState(next: PlaybackState) {
+        val prevTrackId = state.track?.id
+        val prevPlaying = state.isPlaying
+        val wasDemo = state.demo
+        state = next
+        fetchedAtElapsed = SystemClock.elapsedRealtime()
+        val newTrackId = next.track?.id
+        if (newTrackId != prevTrackId || (isDemo != wasDemo)) {
+            loadLyrics(next.track)
+            queue = if (isDemo) demoQueue.drop(demoIndex + 1) else queue
+            notifyTrackChanged()
+        }
+        if (next.isPlaying != prevPlaying) {
+            notifyPlaybackChanged()
+            if (next.isPlaying) startTicker() else stopTicker()
+        }
+        if (next.isPlaying && visible && !ticking) startTicker()
+        notifyProgress()
+    }
+
+    private fun loadLyrics(track: Track?) {
+        if (track == null) {
+            lyrics = null
+            lyricsLoading = false
+            lyricsTrackId = null
+            notifyLyrics()
+            return
+        }
+        if (lyricsTrackId == track.id && lyrics != null) return
+        lyricsTrackId = track.id
+        lyrics = null
+        lyricsLoading = true
+        notifyLyrics()
+        Repo.lyrics(track) { result ->
+            if (lyricsTrackId != track.id) return@lyrics
+            lyrics = result
+            lyricsLoading = false
+            notifyLyrics()
+        }
+    }
+
+    fun reloadLyrics() {
+        val track = state.track ?: return
+        lyricsTrackId = null
+        lyrics = null
+        loadLyrics(track)
+    }
+
+    fun loadQueue() {
+        if (isDemo) {
+            queue = demoQueue.drop(demoIndex + 1)
+            notifyQueue()
+            return
+        }
+        val epoch = sessionEpoch
+        Repo.loadQueue { result ->
+            if (epoch != sessionEpoch) return@loadQueue
+            result.onSuccess {
+                queue = it.queue
+                notifyQueue()
+            }
+        }
+    }
+
+    // ---- Playback commands ----
+
+    fun playTracks(tracks: List<Track>, startIndex: Int = 0, contextUri: String? = null) {
+        val valid = tracks.filter { it.uri.isNotEmpty() }
+        if (valid.isEmpty()) {
+            error("No playable tracks here.")
+            return
+        }
+        val start = startIndex.coerceIn(0, valid.size - 1)
+        if (isDemo) {
+            val ordered = if (AppState.settings.smartShuffle && valid.size > 1) {
+                val picked = valid[start]
+                listOf(picked) + Repo.smartShuffleOrder(valid.filter { it.id != picked.id })
+            } else valid
+            demoQueue = ordered
+            demoIndex = ordered.indexOfFirst { it.uri == valid[start].uri }.coerceAtLeast(0)
+            demoContextUri = contextUri
+            demoPlaying = true
+            demoPosBase = 0L
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            demoShuffle = AppState.settings.smartShuffle
+            applyState(demoState())
+            startTicker()
+            return
+        }
+        val ordered = if (AppState.settings.smartShuffle && valid.size > 2) {
+            val picked = valid[start]
+            listOf(picked) + Repo.smartShuffleOrder(valid.filter { it.id != picked.id })
+        } else valid
+        val uris = ordered.map { it.uri }
+        Repo.playUris(uris, ordered.firstOrNull()?.uri) { res ->
+            if (res.ok) {
+                refreshNow()
+            } else {
+                // Try any available Connect device once.
+                Repo.loadDevices { devices ->
+                    val target = devices.getOrNull()?.firstOrNull()
+                    if (target != null) {
+                        Repo.transferTo(target.id) { tRes ->
+                            if (tRes.ok) {
+                                Repo.playUris(uris, ordered.firstOrNull()?.uri) { pRes ->
+                                    if (pRes.ok) refreshNow() else error(pRes.error ?: "Couldn't start playback.")
+                                }
+                            } else error(res.error ?: "Couldn't start playback.")
+                        }
+                    } else {
+                        error(res.error ?: "No active Spotify device. Open Spotify on a device, then try again.")
+                    }
+                }
+            }
+        }
+    }
+
+    fun togglePlay() {
+        val track = state.track
+        if (track == null) {
+            error("Choose a song to begin.")
+            return
+        }
+        if (isDemo) {
+            if (demoPlaying) {
+                demoPosBase = demoPosition()
+                demoBaseElapsed = SystemClock.elapsedRealtime()
+                demoPlaying = false
+            } else {
+                if (demoPosBase >= track.durationMs) demoPosBase = 0L
+                demoBaseElapsed = SystemClock.elapsedRealtime()
+                demoPlaying = true
+            }
+            applyState(demoState())
+            return
+        }
+        if (state.isPlaying) {
+            Repo.pause { res -> if (res.ok) refreshNow() else error(res.error ?: "Couldn't pause.") }
+        } else {
+            Repo.resume { res -> if (res.ok) refreshNow() else error(res.error ?: "Couldn't play.") }
+        }
+    }
+
+    fun next() {
+        if (isDemo) {
+            if (demoQueue.isEmpty()) return
+            if (demoIndex + 1 < demoQueue.size) {
+                demoIndex++
+            } else if (demoRepeat == "context") {
+                demoIndex = 0
+            } else {
+                error("End of queue.")
+                return
+            }
+            demoPosBase = 0L
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            demoPlaying = true
+            applyState(demoState())
+            return
+        }
+        Repo.next { res ->
+            if (res.ok) {
+                handler.postDelayed(delayedRefresh, 350L)
+            } else error(res.error ?: "Spotify Connect did not answer.")
+        }
+    }
+
+    fun previous() {
+        if (isDemo) {
+            if (demoQueue.isEmpty()) return
+            if (demoPosition() > 3000L) {
+                demoPosBase = 0L
+            } else if (demoIndex > 0) {
+                demoIndex--
+            } else if (demoRepeat == "context") {
+                demoIndex = demoQueue.lastIndex
+            }
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            applyState(demoState())
+            return
+        }
+        Repo.previous { res ->
+            if (res.ok) {
+                handler.postDelayed(delayedRefresh, 350L)
+            } else error(res.error ?: "Spotify Connect did not answer.")
+        }
+    }
+
+    fun seekTo(ms: Long) {
+        val duration = state.track?.durationMs ?: 0L
+        val target = if (duration > 0) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
+        if (isDemo) {
+            demoPosBase = target
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            applyState(demoState())
+            return
+        }
+        state = state.copy(progressMs = target)
+        fetchedAtElapsed = SystemClock.elapsedRealtime()
+        notifyProgress()
+        Repo.seek(target) { res -> if (res.ok) refreshNow() else error(res.error ?: "Couldn't seek.") }
+    }
+
+    fun toggleShuffle() {
+        if (isDemo) {
+            demoShuffle = !demoShuffle
+            applyState(demoState())
+            return
+        }
+        Repo.setShuffle(!state.shuffle) { res -> if (res.ok) refreshNow() else error(res.error ?: "Couldn't change shuffle.") }
+    }
+
+    fun cycleRepeat() {
+        val next = when (state.repeatMode) {
+            "off" -> "context"
+            "context" -> "track"
+            else -> "off"
+        }
+        if (isDemo) {
+            demoRepeat = next
+            applyState(demoState())
+            return
+        }
+        Repo.setRepeat(next) { res -> if (res.ok) refreshNow() else error(res.error ?: "Couldn't change repeat.") }
+    }
+
+    private fun onDemoTrackEnded() {
+        val track = demoQueue.getOrNull(demoIndex) ?: return
+        if (demoRepeat == "track") {
+            demoPosBase = 0L
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            applyState(demoState())
+            return
+        }
+        if (AppState.settings.autoAdvance && demoIndex + 1 < demoQueue.size) {
+            demoIndex++
+            demoPosBase = 0L
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            applyState(demoState())
+            return
+        }
+        if (AppState.settings.autoAdvance && demoRepeat == "context") {
+            demoIndex = 0
+            demoPosBase = 0L
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            applyState(demoState())
+            return
+        }
+        demoPosBase = track.durationMs
+        demoPlaying = false
+        applyState(demoState())
+    }
+
+    fun startDjMix(cb: (String?) -> Unit) {
+        Repo.buildDjMix { result ->
+            result.onSuccess { tracks ->
+                playTracks(tracks, 0)
+                cb(null)
+            }.onFailure {
+                cb(it.message ?: "DJ is unavailable right now.")
+            }
+        }
+    }
+
+    // ---- Sleep timer (single system alarm; no polling timer) ----
+
+    fun setSleepTimer(minutes: Int) {
+        val am = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = PendingIntent.getBroadcast(
+            app, 0, Intent(app, SleepTimerReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (minutes <= 0) {
+            am.cancel(pi)
+            app.store.sleepEndWallMs = 0L
+            app.store.sleepMinutes = 0
+        } else {
+            app.store.sleepMinutes = minutes
+            val triggerAt = System.currentTimeMillis() + minutes * 60_000L
+            app.store.sleepEndWallMs = triggerAt
+            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 15_000L, pi)
+        }
+        notifyPlaybackChanged()
+    }
+
+    fun sleepTimerRemainingMinutes(): Int {
+        val end = app.store.sleepEndWallMs
+        val left = end - System.currentTimeMillis()
+        if (left <= 0) return 0
+        return ((left + 59_999L) / 60_000L).toInt()
+    }
+
+    fun onSleepTimerFired() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { onSleepTimerFired() }
+            return
+        }
+        stopTicker()
+        if (isDemo) {
+            if (visible) {
+                demoPosBase = demoPosition()
+            } else {
+                // Hidden: keep the frozen position so the hidden time never counts.
+                val track = demoQueue.getOrNull(demoIndex)
+                demoPosBase = demoPosBase.coerceIn(0L, track?.durationMs ?: demoPosBase)
+            }
+            demoBaseElapsed = SystemClock.elapsedRealtime()
+            demoPlaying = false
+            applyState(demoState())
+        }
+    }
+
+    fun resetForSession() {
+        sessionEpoch++
+        stopTicker()
+        state = PlaybackState()
+        fetchedAtElapsed = 0L
+        lyrics = null
+        lyricsLoading = false
+        lyricsTrackId = null
+        queue = emptyList()
+        demoQueue = emptyList()
+        demoIndex = 0
+        demoPlaying = false
+        demoPosBase = 0L
+        demoBaseElapsed = 0L
+        demoShuffle = false
+        demoRepeat = "off"
+        demoContextUri = null
+        notifyTrackChanged()
+        notifyPlaybackChanged()
+        notifyLyrics()
+        notifyQueue()
+        notifyProgress()
+    }
+
+    companion object {
+        private const val TICK_MS = 250L
+        private const val POLL_INTERVAL_MS = 1000L
+    }
+}

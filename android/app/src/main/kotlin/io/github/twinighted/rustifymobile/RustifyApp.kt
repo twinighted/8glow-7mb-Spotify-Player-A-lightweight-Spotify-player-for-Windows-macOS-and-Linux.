@@ -1,0 +1,116 @@
+package io.github.twinighted.rustifymobile
+
+import android.app.Application
+import android.os.Build
+import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.Core
+import io.github.twinighted.rustifymobile.core.ImageLoader
+import io.github.twinighted.rustifymobile.core.Native
+import io.github.twinighted.rustifymobile.core.PlayerController
+import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.Store
+import io.github.twinighted.rustifymobile.core.TokenStore
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+class RustifyApp : Application() {
+    lateinit var store: Store
+        private set
+    lateinit var tokenStore: TokenStore
+        private set
+    lateinit var controller: PlayerController
+        private set
+
+    private val freshStartLock = Any()
+    private var freshStartAvailable = true
+    private val handlingCrash = AtomicBoolean(false)
+
+    @Volatile
+    var nativeReady: Boolean = false
+        private set
+
+    /** Set by MainActivity: called on the main thread when Spotify rejects the session. */
+    @Volatile
+    var onSessionExpired: (() -> Unit)? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = Store(this)
+        tokenStore = TokenStore(this)
+        Repo.app = this
+        controller = PlayerController(this)
+        installCrashHandler()
+
+        val files = filesDir.absolutePath
+        val cache = cacheDir.absolutePath
+        val external = (getExternalFilesDir(null) ?: File(filesDir, "external")).absolutePath
+        val device = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        val init = Core.init(files, cache, external, device)
+        nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
+        AppState.loadFromCore()
+        ImageLoader.init(cacheDir)
+
+        if (nativeReady && !store.demoMode) {
+            val restored = Repo.restoreSession()
+            AppState.signedIn = restored
+        }
+    }
+
+    /** True only for the first activity start of this process (fresh start, not a return from background). */
+    fun consumeFreshStart(): Boolean {
+        synchronized(freshStartLock) {
+            if (!freshStartAvailable) return false
+            freshStartAvailable = false
+            return true
+        }
+    }
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (handlingCrash.compareAndSet(false, true)) {
+                runCatching { writeCrashLog(thread, throwable) }
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun buildCrashText(thread: Thread, throwable: Throwable): String {
+        val sw = java.io.StringWriter()
+        throwable.printStackTrace(java.io.PrintWriter(sw))
+        val stack = sw.toString().take(48 * 1024)
+        return "Rustify Mobile $VERSION_NAME crash\nthread: ${thread.name}\ndevice: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n\n$stack"
+    }
+
+    fun writeCrashLog(thread: Thread, throwable: Throwable) {
+        val text = buildCrashText(thread, throwable)
+        val nativeOk = if (nativeReady) Core.writeCrash(text).optBoolean("ok", false) else false
+        if (!nativeOk) {
+            // Fallback when the Rust core is not available: write directly.
+            runCatching {
+                File(filesDir, "last-crash.txt").writeText(text)
+            }
+            runCatching {
+                getExternalFilesDir(null)?.let { dir ->
+                    if (!dir.exists()) dir.mkdirs()
+                    File(dir, "last-crash.txt").writeText(text)
+                }
+            }
+        }
+    }
+
+    /** Reads last-crash.txt without the Rust core (used when the core did not load). */
+    fun fallbackCrashText(): String =
+        runCatching { File(filesDir, "last-crash.txt").takeIf { it.exists() }?.readText().orEmpty() }.getOrDefault("")
+
+    /** Deletes last-crash.txt from both locations without the Rust core. */
+    fun clearCrashFiles() {
+        runCatching { File(filesDir, "last-crash.txt").delete() }
+        runCatching { getExternalFilesDir(null)?.let { File(it, "last-crash.txt").delete() } }
+    }
+
+    companion object {
+        const val VERSION_NAME = "0.2.6"
+        const val VERSION_CODE = 20600
+    }
+}

@@ -1,0 +1,314 @@
+package io.github.twinighted.rustifymobile.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Track(
+    val id: String,
+    val uri: String,
+    val title: String,
+    val artist: String,
+    val artistId: String,
+    val album: String,
+    val albumId: String,
+    val artUrl: String,
+    val durationMs: Long,
+    val explicit: Boolean = false,
+    val colorHex: String? = null,
+    val demo: Boolean = false,
+    val canvasUrl: String? = null
+)
+
+data class Artist(
+    val id: String,
+    val uri: String,
+    val name: String,
+    val artUrl: String,
+    val followers: Long = 0,
+    val genres: List<String> = emptyList(),
+    val colorHex: String? = null,
+    val demo: Boolean = false
+)
+
+data class Album(
+    val id: String,
+    val uri: String,
+    val name: String,
+    val artist: String,
+    val artUrl: String,
+    val releaseDate: String = "",
+    val totalTracks: Int = 0,
+    val colorHex: String? = null,
+    val demo: Boolean = false
+)
+
+data class Playlist(
+    val id: String,
+    val uri: String,
+    val name: String,
+    val owner: String = "",
+    val artUrl: String = "",
+    val trackCount: Int = 0,
+    val description: String = "",
+    val colorHex: String? = null,
+    val demo: Boolean = false
+)
+
+data class PlaybackState(
+    val isPlaying: Boolean = false,
+    val track: Track? = null,
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val progressMs: Long = 0L,
+    val shuffle: Boolean = false,
+    val repeatMode: String = "off",
+    val contextUri: String? = null,
+    val demo: Boolean = false
+)
+
+data class LyricLine(val timeMs: Long, val text: String)
+
+data class Lyrics(
+    val synced: List<LyricLine> = emptyList(),
+    val plain: List<String> = emptyList(),
+    val instrumental: Boolean = false,
+    val error: String? = null
+) {
+    val isEmpty: Boolean get() = synced.isEmpty() && plain.isEmpty() && !instrumental
+
+    fun lineIndexAt(positionMs: Long): Int {
+        if (synced.isEmpty()) return -1
+        var lo = 0
+        var hi = synced.size - 1
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (synced[mid].timeMs <= positionMs) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return ans
+    }
+}
+
+data class Settings(
+    val amoledIdle: Boolean = true,
+    val pulseMode: String = "song",
+    val customColor: String = "#FF5FA2",
+    val glassOpacity: Float = 0.22f,
+    val outlineOpacity: Float = 0.55f,
+    val smartShuffle: Boolean = true,
+    val autoAdvance: Boolean = true,
+    val canvas: Boolean = true,
+    val customCss: String = "",
+    val proxyType: String = "none",
+    val proxyHost: String = "",
+    val proxyPort: Int = 8080,
+    val downloadQuality: String = "auto"
+)
+
+data class SavedTokens(val access: String, val refresh: String, val expiresAtMs: Long)
+
+data class HomeData(
+    val recent: List<Track> = emptyList(),
+    val topTracks: List<Track> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+)
+
+object Json {
+    fun strings(o: JSONObject, key: String): List<String> {
+        val arr = o.optJSONArray(key) ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i)
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
+    fun firstImage(images: JSONArray?): String {
+        if (images == null) return ""
+        for (i in 0 until images.length()) {
+            val url = images.optJSONObject(i)?.optString("url").orEmpty()
+            if (url.isNotEmpty()) return url
+        }
+        return ""
+    }
+
+    fun optStringOrNull(o: JSONObject?, key: String): String? {
+        if (o == null || !o.has(key) || o.isNull(key)) return null
+        val s = o.optString(key)
+        return if (s.isEmpty()) null else s
+    }
+
+    fun parseTrack(o: JSONObject?, fallbackAlbum: String = "", fallbackAlbumId: String = "", fallbackArt: String = ""): Track? {
+        if (o == null) return null
+        if (o.has("track") && o.opt("track") is JSONObject) {
+            // Playlist item wrapper.
+            return parseTrack(o.optJSONObject("track"), fallbackAlbum, fallbackAlbumId, fallbackArt)
+        }
+        val type = o.optString("type", "track")
+        if (type == "episode") return null
+        val id = o.optString("id")
+        val title = o.optString("name")
+        if (title.isEmpty()) return null
+        val artistsArr = o.optJSONArray("artists")
+        val names = ArrayList<String>()
+        var firstArtistId = ""
+        if (artistsArr != null) {
+            for (i in 0 until artistsArr.length()) {
+                val a = artistsArr.optJSONObject(i) ?: continue
+                val n = a.optString("name")
+                if (n.isNotEmpty()) names.add(n)
+                if (firstArtistId.isEmpty()) firstArtistId = a.optString("id")
+            }
+        }
+        val albumObj = o.optJSONObject("album")
+        val albumName = albumObj?.optString("name")?.takeIf { it.isNotEmpty() } ?: fallbackAlbum
+        val albumId = albumObj?.optString("id")?.takeIf { it.isNotEmpty() } ?: fallbackAlbumId
+        val art = firstImage(albumObj?.optJSONArray("images")).ifEmpty { fallbackArt }
+        val uri = o.optString("uri").ifEmpty { if (id.isNotEmpty()) "spotify:track:$id" else "" }
+        return Track(
+            id = id,
+            uri = uri,
+            title = title,
+            artist = if (names.isEmpty()) "Unknown artist" else names.joinToString(", "),
+            artistId = firstArtistId,
+            album = albumName,
+            albumId = albumId,
+            artUrl = art,
+            durationMs = o.optLong("duration_ms", 0L),
+            explicit = o.optBoolean("explicit", false),
+            colorHex = Json.optStringOrNull(o, "color"),
+            demo = o.optBoolean("demo", false),
+            canvasUrl = Json.optStringOrNull(o, "canvas_url")
+        )
+    }
+
+    fun parseArtist(o: JSONObject?): Artist? {
+        if (o == null) return null
+        val id = o.optString("id")
+        val name = o.optString("name")
+        if (name.isEmpty()) return null
+        val followers = o.optJSONObject("followers")?.optLong("total", 0L) ?: 0L
+        return Artist(
+            id = id,
+            uri = o.optString("uri").ifEmpty { if (id.isNotEmpty()) "spotify:artist:$id" else "" },
+            name = name,
+            artUrl = firstImage(o.optJSONArray("images")),
+            followers = followers,
+            genres = strings(o, "genres"),
+            colorHex = Json.optStringOrNull(o, "color"),
+            demo = o.optBoolean("demo", false)
+        )
+    }
+
+    fun parseAlbum(o: JSONObject?): Album? {
+        if (o == null) return null
+        val id = o.optString("id")
+        val name = o.optString("name")
+        if (name.isEmpty()) return null
+        val artistsArr = o.optJSONArray("artists")
+        val names = ArrayList<String>()
+        if (artistsArr != null) {
+            for (i in 0 until artistsArr.length()) {
+                val n = artistsArr.optJSONObject(i)?.optString("name").orEmpty()
+                if (n.isNotEmpty()) names.add(n)
+            }
+        }
+        return Album(
+            id = id,
+            uri = o.optString("uri").ifEmpty { if (id.isNotEmpty()) "spotify:album:$id" else "" },
+            name = name,
+            artist = if (names.isEmpty()) "Unknown artist" else names.joinToString(", "),
+            artUrl = firstImage(o.optJSONArray("images")),
+            releaseDate = o.optString("release_date"),
+            totalTracks = o.optInt("total_tracks", 0),
+            colorHex = Json.optStringOrNull(o, "color"),
+            demo = o.optBoolean("demo", false)
+        )
+    }
+
+    fun parsePlaylist(o: JSONObject?): Playlist? {
+        if (o == null) return null
+        val id = o.optString("id")
+        val name = o.optString("name")
+        if (name.isEmpty()) return null
+        return Playlist(
+            id = id,
+            uri = o.optString("uri").ifEmpty { if (id.isNotEmpty()) "spotify:playlist:$id" else "" },
+            name = name,
+            owner = o.optJSONObject("owner")?.optString("display_name").orEmpty(),
+            artUrl = firstImage(o.optJSONArray("images")),
+            trackCount = o.optJSONObject("tracks")?.optInt("total", 0) ?: o.optInt("total_tracks", 0),
+            description = o.optString("description"),
+            colorHex = Json.optStringOrNull(o, "color"),
+            demo = o.optBoolean("demo", false)
+        )
+    }
+
+    fun parsePlayback(o: JSONObject?): PlaybackState {
+        if (o == null || o == JSONObject.NULL) return PlaybackState()
+        val device = o.optJSONObject("device")
+        val item = o.optJSONObject("item")
+        return PlaybackState(
+            isPlaying = o.optBoolean("is_playing", false),
+            track = parseTrack(item),
+            deviceId = device?.let { Json.optStringOrNull(it, "id") },
+            deviceName = device?.let { Json.optStringOrNull(it, "name") },
+            progressMs = o.optLong("progress_ms", 0L),
+            shuffle = o.optBoolean("shuffle_state", false),
+            repeatMode = o.optString("repeat_state", "off").ifEmpty { "off" },
+            contextUri = Json.optStringOrNull(o, "context")?.let { ctx ->
+                runCatching { JSONObject(ctx).optString("uri") }.getOrNull()?.takeIf { it.isNotEmpty() }
+            }
+        )
+    }
+
+    fun parseTrackList(arr: JSONArray?): List<Track> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Track>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val t = if (item.has("track")) parseTrack(item.optJSONObject("track")) else parseTrack(item)
+            if (t != null) out.add(t)
+        }
+        return out
+    }
+
+    fun parseLrc(text: String): List<LyricLine> {
+        if (text.isBlank()) return emptyList()
+        val out = ArrayList<LyricLine>()
+        val tag = Regex("\\[(\\d{1,2}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
+        for (raw in text.lines()) {
+            val matches = tag.findAll(raw).toList()
+            if (matches.isEmpty()) continue
+            val content = raw.substring(matches.last().range.last + 1).trim()
+            if (content.isEmpty()) continue
+            for (m in matches) {
+                val min = m.groupValues[1].toLongOrNull() ?: continue
+                val sec = m.groupValues[2].toLongOrNull() ?: continue
+                val fracRaw = m.groupValues[3]
+                val frac = when (fracRaw.length) {
+                    1 -> (fracRaw.toLongOrNull() ?: 0L) * 100
+                    2 -> (fracRaw.toLongOrNull() ?: 0L) * 10
+                    3 -> fracRaw.toLongOrNull() ?: 0L
+                    else -> 0L
+                }
+                out.add(LyricLine(min * 60_000 + sec * 1000 + frac, content))
+            }
+        }
+        out.sortBy { it.timeMs }
+        return out
+    }
+
+    fun formatTime(ms: Long): String {
+        val totalSec = if (ms < 0) 0 else ms / 1000
+        val m = totalSec / 60
+        val s = totalSec % 60
+        return "%d:%02d".format(m, s)
+    }
+}

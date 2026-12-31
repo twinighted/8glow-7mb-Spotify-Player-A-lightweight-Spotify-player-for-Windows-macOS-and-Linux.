@@ -1,0 +1,25 @@
+[package]
+name = "rustify-core"
+version = "0.2.6"
+edition = "2021"
+publish = false
+description = "Rust core for Rustify Mobile: Spotify auth and Web API over HTTPS, lyrics, settings, smart shuffle, crash logs and watchdog."
+
+[lib]
+name = "rustify_core"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[dependencies]
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+sha2 = "0.10"
+base64 = "0.22"

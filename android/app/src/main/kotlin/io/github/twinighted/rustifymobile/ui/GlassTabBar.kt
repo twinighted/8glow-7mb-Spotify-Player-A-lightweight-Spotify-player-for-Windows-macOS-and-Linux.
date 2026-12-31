@@ -1,0 +1,432 @@
+package io.github.twinighted.rustifymobile.ui
+import android.text.TextPaint
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import io.github.twinighted.rustifymobile.core.AppState
+
+/**
+ * Connected glass bottom tab bar with a sliding bubble.
+ * Hold or drag: the bubble follows the finger, stretches (refraction) and the
+ * strip behind the bar is blurred. The blur exists only while a finger is down.
+ */
+class GlassTabBar(context: Context) : View(context) {
+    private val labels = arrayOf("Home", "Search", "Library", "Settings")
+    private val icons = arrayOf("home", "search", "library", "settings")
+    private val dm = resources.displayMetrics.density
+
+    var selected: Int = 0
+        private set
+    var accent: Int = Ui.GREEN
+    var onSelect: ((Int) -> Unit)? = null
+    /** Returns a snapshot of the content strip behind this bar (same pixel size). */
+    var snapshotProvider: ((Int, Int) -> Bitmap?)? = null
+    var bottomInsetPx: Int = 0
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bubbleRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Ui.font(context)
+        textAlign = Paint.Align.CENTER
+        textSize = Ui.sp(context, 10.5f)
+    }
+    private val barRect = RectF()
+    private val bubbleRect = RectF()
+    private val blurRect = RectF()
+
+    private var bubbleCenterX = 0f
+    private var bubbleTargetX = 0f
+    private var bubbleStretch = 1f
+    private var touching = false
+    private var touchStartX = 0f
+    private var lastTouchX = 0f
+
+    private var bubbleAnimator: ValueAnimator? = null
+    private var blurAnimator: ValueAnimator? = null
+    private var blurStrength = 0f
+    private var snapshot: Bitmap? = null
+    private var blurNode: RenderNode? = null
+    private var blurNodeDirty = true
+    private val clipPath = android.graphics.Path()
+    private var cachedW = 0
+    private var cachedH = 0
+    private var cachedAccent = 0
+    private var cachedGlass = -1f
+    private var cachedOutline = -1f
+    private var bodyShader: LinearGradient? = null
+    private var highlightShader: LinearGradient? = null
+    private var rimShader: LinearGradient? = null
+    private var bubblePaintShader: LinearGradient? = null
+    private var bubbleRimShader: LinearGradient? = null
+    private var cachedBubbleLeft = Float.NaN
+    private var cachedBubbleRight = Float.NaN
+    private var cachedBubbleAccent = 0
+
+    init {
+        isClickable = true
+    }
+
+    fun applyAccent(color: Int) {
+        if (accent != color) {
+            accent = color
+            bodyShader = null
+        }
+        invalidate()
+    }
+
+    fun setSelected(index: Int, animate: Boolean) {
+        val clamped = index.coerceIn(0, labels.size - 1)
+        if (clamped == selected && bubbleTargetX != 0f) return
+        selected = clamped
+        if (width > 0) {
+            val target = cellCenter(clamped)
+            if (animate) animateBubbleTo(target) else {
+                bubbleTargetX = target
+                bubbleCenterX = target
+                invalidate()
+            }
+        }
+    }
+
+    private val nodeProvider = object : android.view.accessibility.AccessibilityNodeProvider() {
+        override fun createAccessibilityNodeInfo(virtualViewId: Int): android.view.accessibility.AccessibilityNodeInfo {
+            val host = android.view.accessibility.AccessibilityNodeInfo.obtain(this@GlassTabBar)
+            if (virtualViewId == android.view.accessibility.AccessibilityNodeProvider.HOST_VIEW_ID) {
+                host.className = "android.view.ViewGroup"
+                host.contentDescription = "Tabs"
+                host.isEnabled = true
+                for (i in labels.indices) host.addChild(this@GlassTabBar, i)
+                return host
+            }
+            if (virtualViewId !in labels.indices) return host
+            updateBarRect()
+            val left = (barRect.left + 4f * dm + cellWidth() * virtualViewId).toInt()
+            val top = barRect.top.toInt()
+            val right = (left + cellWidth()).toInt().coerceAtLeast(left + 1)
+            val bottom = barRect.bottom.toInt().coerceAtLeast(top + 1)
+            val node = android.view.accessibility.AccessibilityNodeInfo.obtain()
+            node.setSource(this@GlassTabBar, virtualViewId)
+            node.setParent(this@GlassTabBar)
+            node.packageName = this@GlassTabBar.context.packageName
+            node.className = "android.widget.Button"
+            node.text = labels[virtualViewId]
+            node.contentDescription = labels[virtualViewId] + if (virtualViewId == selected) ", selected tab" else ", tab"
+            node.isEnabled = true
+            node.isClickable = true
+            node.isSelected = virtualViewId == selected
+            node.setBoundsInParent(android.graphics.Rect(left, top, right, bottom))
+            val loc = IntArray(2)
+            getLocationOnScreen(loc)
+            node.setBoundsInScreen(android.graphics.Rect(loc[0] + left, loc[1] + top, loc[0] + right, loc[1] + bottom))
+            node.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+            return node
+        }
+
+        override fun performAction(virtualViewId: Int, action: Int, args: android.os.Bundle?): Boolean {
+            if (virtualViewId in labels.indices && action == android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) {
+                selectTabFromAccessibility(virtualViewId)
+                return true
+            }
+            return false
+        }
+    }
+
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider = nodeProvider
+
+    private fun selectTabFromAccessibility(index: Int) {
+        if (index == selected) return
+        updateBarRect()
+        selected = index
+        onSelect?.invoke(index)
+        animateBubbleTo(cellCenter(index))
+        sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SELECTED)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = (78f * dm).toInt() + bottomInsetPx
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), resolveSize(h, heightMeasureSpec))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        bubbleTargetX = cellCenter(selected)
+        bubbleCenterX = bubbleTargetX
+        snapshot?.recycle()
+        snapshot = null
+        blurNode = null
+        bodyShader = null
+    }
+
+    private fun updateBarRect() {
+        val margin = 14f * dm
+        barRect.set(margin, 6f * dm, width - margin, height - bottomInsetPx - 6f * dm)
+    }
+
+    private fun cellWidth(): Float = (barRect.width() - 8f * dm) / labels.size
+
+    private fun cellCenter(index: Int): Float = barRect.left + 4f * dm + cellWidth() * (index + 0.5f)
+
+    private fun tabIndexAt(x: Float): Int {
+        if (barRect.width() <= 0) return 0
+        val rel = ((x - barRect.left - 4f * dm) / cellWidth()).toInt()
+        return rel.coerceIn(0, labels.size - 1)
+    }
+
+    private fun animateBubbleTo(target: Float) {
+        bubbleAnimator?.cancel()
+        bubbleTargetX = target
+        bubbleAnimator = ValueAnimator.ofFloat(bubbleCenterX, target).apply {
+            duration = 300L
+            interpolator = OvershootInterpolator(0.9f)
+            addUpdateListener {
+                bubbleCenterX = it.animatedValue as Float
+                bubbleStretch = 1f
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (width == 0) return
+        updateBarRect()
+        val r = barRect.height() / 2f
+        val outline = AppState.settings.outlineOpacity
+        val glass = AppState.settings.glassOpacity
+        val innerLeft = barRect.left + 4f * dm
+        val cw = cellWidth()
+
+        // 1) Blurred live backdrop, only while touching.
+        val bmp = snapshot
+        if (touching && bmp != null && blurStrength > 0.01f) {
+            val save = canvas.save()
+            canvas.clipPath(clipPath)
+            val offset = ((bubbleCenterX - bubbleTargetX) * 0.12f).coerceIn(-18f * dm, 18f * dm)
+            blurRect.set(barRect.left + offset, barRect.top, barRect.right + offset, barRect.bottom)
+            if (canvas.isHardwareAccelerated) {
+                val node = blurNode ?: RenderNode("tabbar-blur").also { blurNode = it }
+                if (blurNodeDirty || node.width != width || node.height != height) {
+                    node.setPosition(0, 0, width, height)
+                    val rec = node.beginRecording(width, height)
+                    // The snapshot is captured at half size to save memory; scale it to the bar size.
+                    rec.scale(width / bmp.width.toFloat(), height / bmp.height.toFloat())
+                    rec.drawBitmap(bmp, 0f, 0f, null)
+                    node.endRecording()
+                    blurNodeDirty = false
+                }
+                val radius = (3f + 20f * blurStrength) * dm
+                node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+                canvas.drawRenderNode(node)
+            } else {
+                fill.alpha = (170 * blurStrength).toInt()
+                canvas.drawBitmap(bmp, null, blurRect, fill)
+                fill.alpha = 255
+            }
+            canvas.restoreToCount(save)
+        }
+
+        // 2) Glass body. The static shaders and clip path are rebuilt only when size, accent or glass changes.
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline
+            val topAlpha = (0.16f + glass * 0.95f).coerceIn(0.12f, 0.68f)
+            bodyShader = LinearGradient(
+                0f, barRect.top, 0f, barRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.18f), topAlpha),
+                    Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.6f), Color.BLACK, 0.35f), topAlpha * 0.82f)
+                ),
+                null, Shader.TileMode.CLAMP
+            )
+            highlightShader = LinearGradient(
+                0f, barRect.top, 0f, barRect.top + barRect.height() * 0.5f,
+                intArrayOf(Ui.withAlpha(Color.WHITE, 0.20f), Ui.withAlpha(Color.WHITE, 0f)),
+                null, Shader.TileMode.CLAMP
+            )
+            rimShader = LinearGradient(
+                barRect.left, barRect.top, barRect.right, barRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Color.WHITE, 0.9f * outline),
+                    Ui.withAlpha(Color.WHITE, 0.20f * outline),
+                    Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.75f * outline)
+                ),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+            )
+            clipPath.reset()
+            clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
+        }
+        fill.shader = bodyShader
+        canvas.drawRoundRect(barRect, r, r, fill)
+        fill.shader = null
+        bubbleRect.set(barRect.left + 3f * dm, barRect.top + 1.5f * dm, barRect.right - 3f * dm, barRect.top + barRect.height() * 0.5f)
+        fill.shader = highlightShader
+        canvas.drawRoundRect(bubbleRect, r, r, fill)
+        fill.shader = null
+        rim.strokeWidth = 1.6f * dm
+        rim.shader = rimShader
+        canvas.drawRoundRect(barRect, r, r, rim)
+        rim.shader = null
+
+        // 3) Sliding bubble (accent glass) under the active tab.
+        val bubbleW = cw - 8f * dm
+        val bubbleH = barRect.height() - 12f * dm
+        val bx = bubbleCenterX
+        val bw = bubbleW * bubbleStretch
+        bubbleRect.set(bx - bw / 2f, barRect.top + 6f * dm, bx + bw / 2f, barRect.top + 6f * dm + bubbleH)
+        val br = bubbleH / 2f
+        glowPaint.color = Ui.withAlpha(accent, 0.22f + 0.12f * blurStrength)
+        canvas.drawRoundRect(bx - bw / 2f - 3f * dm, bubbleRect.top - 3f * dm, bx + bw / 2f + 3f * dm, bubbleRect.bottom + 3f * dm, br + 3f * dm, br + 3f * dm, glowPaint)
+        if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right) {
+            cachedBubbleAccent = accent
+            cachedBubbleLeft = bubbleRect.left
+            cachedBubbleRight = bubbleRect.right
+            bubblePaintShader = LinearGradient(
+                bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Ui.lighten(accent, 0.42f), 0.92f),
+                    Ui.withAlpha(accent, 0.88f),
+                    Ui.withAlpha(Ui.darken(accent, 0.22f), 0.90f)
+                ),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+            )
+            bubbleRimShader = LinearGradient(
+                bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
+                intArrayOf(Ui.withAlpha(Color.WHITE, 0.95f), Ui.withAlpha(Color.WHITE, 0.25f), Ui.withAlpha(Color.WHITE, 0.75f)),
+                null, Shader.TileMode.CLAMP
+            )
+        }
+        bubblePaint.shader = bubblePaintShader
+        canvas.drawRoundRect(bubbleRect, br, br, bubblePaint)
+        bubblePaint.shader = null
+        bubbleRim.strokeWidth = 1.5f * dm
+        bubbleRim.shader = bubbleRimShader
+        canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
+        bubbleRim.shader = null
+        // Moving specular streak inside the bubble while dragging.
+        if (touching && blurStrength > 0.02f) {
+            val streakX = bubbleRect.left + bubbleRect.width() * 0.3f + (bubbleRect.width() * 0.4f) * blurStrength
+            glowPaint.color = Ui.withAlpha(Color.WHITE, 0.20f * blurStrength)
+            canvas.drawRoundRect(streakX - 10f * dm, bubbleRect.top + 4f * dm, streakX + 10f * dm, bubbleRect.bottom - 4f * dm, 10f * dm, 10f * dm, glowPaint)
+        }
+
+        // 4) Tabs.
+        for (i in labels.indices) {
+            val cx = innerLeft + cw * (i + 0.5f)
+            val cy = barRect.centerY()
+            val isSelected = i == selected
+            val iconColor = if (isSelected) Color.WHITE else Ui.withAlpha(Color.WHITE, 0.72f)
+            iconPaint.color = iconColor
+            Icons.draw(canvas, icons[i], cx, cy - 9f * dm, 21f * dm, iconPaint)
+            textPaint.color = if (isSelected) Color.WHITE else Ui.withAlpha(Color.WHITE, 0.68f)
+            val baseline = cy + 19f * dm
+            canvas.drawText(labels[i], cx, baseline, textPaint)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        updateBarRect()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touching = true
+                touchStartX = event.x
+                lastTouchX = event.x
+                bubbleAnimator?.cancel()
+                startBlur()
+                moveBubble(event.x)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> if (touching) {
+                val dx = event.x - lastTouchX
+                bubbleStretch = (1f + Math.min(0.24f, Math.abs(dx) / (110f * dm))).coerceIn(1f, 1.24f)
+                lastTouchX = event.x
+                moveBubble(event.x)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (touching) {
+                touching = false
+                bubbleStretch = 1f
+                endBlur()
+                val target = if (event.actionMasked == MotionEvent.ACTION_UP) tabIndexAt(event.x) else selected
+                val wasTap = Math.abs(event.x - touchStartX) < 12f * dm
+                if (target != selected && (wasTap || Math.abs(event.x - touchStartX) > 24f * dm)) {
+                    selected = target
+                    onSelect?.invoke(target)
+                }
+                animateBubbleTo(cellCenter(selected))
+            }
+        }
+        return true
+    }
+
+    private fun moveBubble(x: Float) {
+        val cw = cellWidth()
+        val minX = barRect.left + 4f * dm + cw / 2f
+        val maxX = barRect.right - 4f * dm - cw / 2f
+        bubbleCenterX = x.coerceIn(minX, maxX)
+        invalidate()
+    }
+
+    private fun startBlur() {
+        val w = width
+        val h = height
+        if (w > 0 && h > 0 && snapshot == null) {
+            snapshot = snapshotProvider?.invoke(w, h)
+            blurNodeDirty = true
+        }
+        if (snapshot == null) return
+        blurAnimator?.cancel()
+        blurAnimator = ValueAnimator.ofFloat(blurStrength, 1f).apply {
+            duration = 170L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                blurStrength = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun endBlur() {
+        blurAnimator?.cancel()
+        blurAnimator = ValueAnimator.ofFloat(blurStrength, 0f).apply {
+            duration = 150L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                blurStrength = it.animatedValue as Float
+                if (blurStrength <= 0.01f) releaseSnapshot()
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun releaseSnapshot() {
+        snapshot?.let { if (!it.isRecycled) it.recycle() }
+        snapshot = null
+        blurNode = null
+    }
+
+    override fun onDetachedFromWindow() {
+        bubbleAnimator?.cancel()
+        blurAnimator?.cancel()
+        bubbleAnimator = null
+        blurAnimator = null
+        releaseSnapshot()
+        super.onDetachedFromWindow()
+    }
+}
