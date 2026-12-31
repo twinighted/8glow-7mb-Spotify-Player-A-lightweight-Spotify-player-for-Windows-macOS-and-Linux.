@@ -1,35 +1,38 @@
 # Rustify Mobile 0.2.6 (overglow build)
 
 APK: `android-out/rustify-mobile-0.2.6-arm64-v8a.apk`
-Size: 23 MB (23,398,154 bytes)
-SHA-256: `9c7f19554e1ce4c38965d4e3be3b638f92621e1fa40b479c36aa48f29747a029`
+Size: 23 MB (23,487,818 bytes)
+SHA-256: `3b5ffbd8dab37850750abe15d4338e19c73dad8cd914d2dc5c96ac6d11c0071d`
 Package: `io.github.twinighted.rustifymobile`, version 0.2.6 (20600), arm64-v8a, Android 13+ (minSdk 33, target 36).
 Signed with the same test key as the previous 0.2.6 builds.
 
-## Why fresh sign-in got HTTP 429 right away
-
-Home, Search, Library, Likes and the profile called the public Spotify Web API (`https://api.spotify.com/v1/...`) with the desktop pairing client id and the desktop token, plus `App-Platform: Android`. Spotify rate-limits that client on the public Web API, even on the first call after a new sign-in. The username lookup also tried `/v1/me` first. The fork's own `rustify-core` already notes this limit and reads its catalog through Pathfinder GraphQL and spclient instead.
-
-The app did not fire a burst or retry loop: requests run one at a time, a 429 is never retried, and only a 401 refreshes the token once. The wait time rose (12 s, then 57 s, then 50/48 s) because each new call after the short wait hit Spotify again and got a larger `Retry-After`.
-
 ## What changed in this build
 
-- **Real data after sign-in without the public Web API**: Home (recently played, top tracks, playlists), Search, Library (playlists, albums, artists, liked songs), playlist/album/artist detail, like checks and likes now use the fork's Pathfinder GraphQL (`api-partner.spotify.com/pathfinder/v2/query`) and spclient (`spclient.wg.spotify.com`) catalog layer. Results are returned in the same JSON shape, so the screens parse them unchanged. The public Web API remains only as a fallback for unmapped paths.
-- **No `/v1/me` at sign-in**: the account name comes from the spclient Liked Songs playlist owner (GraphQL profile fallback); `/me` is answered from the profile/engine username.
-- **Gentle request use**: 15 s timeout per catalog call; recently played tracks resolve album/duration one at a time (2 s per track, 8 s total) and fall back to the recent entry; `libraryV3` stops after at most 3 pages (300 entries) per list; no detached background requests.
-- **Session expiry**: only HTTP 401, a missing token, or a rejected token refresh (`invalid_grant`) signs the user out. A 400/403 on one restricted item is a normal retryable error and no longer logs the user out.
-- **Playback controls** run on their own thread (`rustify-player-io`), so a slow catalog load does not delay player snapshots, play, pause, seek, next/previous, shuffle or repeat.
-- **Settings scroll overlap fixed**: every full-screen scroll container (Home/Search/Library/Settings, detail, login, full player) now starts below the status bar/cutout and clips its content there (`clipToPadding = true`, top padding on the ScrollView). Rows no longer draw under the clock, battery or top row. The Settings "About" text now says "Spotify catalog" instead of "Web API".
-- **Home/Artist labels**: Home playlist rows beyond the first four show "Playlist · owner" when no song count is available; artist album rows hide an empty year or a 0 song count; artist album lists show albums and singles only.
-- The previous build's fixes remain: no demo content after sign-in, scope validation with a clear message, friendly 429 and load messages with Retry, real on-device playback and downloads, mini player measurement and bottom clearance.
+- **Fresh-start sakura splash (idea 18)**: black screen with a full-screen AGSL shader: turning vortex of green, mint, pink and teal, soft rays from the centre, bright caustic light lines and two layers of twinkling round stars. Five green music notes and eight pink leaves orbit fast on different rings, spin and merge into the centre. The Spotify mark (green `#1ED760` circle, three black waves) snaps in with overshoot, ripple rings and about 140 green dots, then fades to pure black while the calm mark holds until the UI is ready. No "rustify" text. The shader compiles once and has a gradient fallback; drawing is capped near 60 fps and stops all callbacks while held, hidden or with the screen off. The splash plays only on a fresh start, not on return from the background or after a restored activity, and at most once per process.
+- **No chrome/content overlap**: Home, Search, Library, Settings and detail scroll views start below the status bar/cutout and clip their rows above the bottom chrome. The bottom padding equals the real chrome height (tab bar only, or tab bar plus gap plus mini player when a song is playing), so no row draws under either bar. The mini player sits above the tab bar with an 8 dp gap. Soft-input padding is kept.
+- **Full song player restyled after the Spotify reference**: huge edge-to-edge album art from the very top behind the status bar and cutout, fading into a soft misty wash made from the art colours (a cached, blurred small copy of the art melts into a quiet song-colour gradient). Under the art: title and artist on the left, favourite star and three-dot menu on the right. A small note icon row (shuffle, repeat, canvas, DJ) sits above a thin rounded progress bar with elapsed time on the left and remaining time on the right. Big centred white previous, play/pause and next controls sit wide apart, then a volume slider with speaker icons at both ends, and a bottom row of three glass icons for lyrics, connect and queue. The song-colour wash fills the screen behind them.
+- **Lyrics sheet**: rounded glass sheet rising with a draggable handle and a header that repeats a small rounded art thumbnail, title, artist, star and three dots. Lyrics are large, left-aligned lines; the current line is bigger and bright, the rest dimmer, with smooth scroll to the current line on open and on song movement. Round globe button bottom-left and round 文A translate button bottom-right. Tapping a synced line seeks to it.
+- **Translated lyrics**: songs in another language show an English translation directly under each original line in smaller, dimmer text (`目覚めてそっと 君に笑って` / `Wake up and smile softly at you`). Translation runs in the Rust core through Google Translate over HTTPS with certificate checks and the proxy setting; it works without Spotify Premium, uses short timeouts on its own thread, batches lines one to one and never invents text. If the service fails or the line count differs, the original lines show alone. Captions read `Translated to English` or `Lyrics saved with this download`; the footer also shows the detected language or a missing-translation note. Tapping 文A toggles translations and retries after a failure; the "Translated lyrics" setting turns the feature on or off. Results are cached per song, failures are remembered briefly, and downloads keep translated lyrics.
+- **Transparent glass setting**: "Transparent glass" makes glass panels clear with a faint white sheen and bright rim instead of tinted frost. The existing glass bar opacity slider still sets the sheen strength. Off keeps the tinted/frosted look.
+- **BPM reactive outlines**: the Rust player estimates tempo locally from decoded audio (100 Hz RMS envelope with autocorrelation while the first 16 s decode, then it stops; no FFT or per-sample allocation, shared BPM survives later seeks). Glass pills, sliders, switches, the tab bar and the mini player pulse their rim and glow in the song colour on the beat, about 30 times a second. The pulse clock runs only while the app is in front, visible, playing, the setting is on and a tempo is known; it stops and clears the glow on pause, stop, hide, destroy or setting off. The "BPM reactive outlines" setting turns it on or off. Pulse phase is anchored to track position, so a beat that starts after a long intro may pulse slightly off the beat.
+- **Other song-player features kept**: shuffle, repeat, download (now also saves translated lyrics), canvas, queue, DJ, sleep timer, share/copy link, swipe-down to the mini player, back closes an open sheet first, and tabs/panels scroll on short screens. Notices route above an open sheet. The player loads art and runs its idle animation only while it is open, and releases its bitmaps on minimize.
+- **Rest of app unchanged**: Home, Search, Library, Settings layout and the working Pathfinder/spclient data path stay as in the previous build; only inset fixes and additive Settings toggles (Transparent glass, Translated lyrics, BPM reactive outlines) were added.
 
 ## Known limits
 
-- Not tested on a phone here: fresh sign-in and real Home/Search/Library loading, tapping a recent track (duration/seek), and the Settings scroll clipping still need a check on the Poco X8. The top-tracks section uses the inferred `userTopContent` shape; if Spotify's response differs, Home still loads recently played and playlists and shows a warning for the missing section.
-- The server name `userTopContent` and all Pathfinder payloads were not exercised against a live account in this build environment.
-- Spotify can still rate-limit the audio key endpoint (`/playplay/v1/key`) or playback endpoints for pairing-flow sessions. The app shows "Spotify is busy" with the wait time and a Retry button.
+- Not tested on a phone here: the AGSL splash (and its gradient fallback), the art blur wash, live Google Translate lyrics from JNI, BPM detection feel and the overlap fix still need a check on the Poco X8. If the splash shader fails to compile, the fallback gradient and logo intro show.
+- BPM detection outputs tempo only; the pulse follows track position. Songs with a long silent or free intro may pulse off the beat.
+- Translation needs the Google Translate endpoint to be reachable; offline songs and failed requests show the original lyrics only, with a retry through 文A. Google Translate responses for unusual lyrics (very short lines, signs, instrumental tags) may be left untranslated or original only.
 - The app does not ask for notification permission, so on Android 13+ the notification can be hidden in the drawer.
 - If the queue ends while the app is hidden, the notification and wake lock can stay until the app is opened again.
 - Demo preview has no audio and is only offered while signed out. Demo downloads keep metadata only.
+- Spotify can still rate-limit the audio key endpoint (`/playplay/v1/key`) or playback endpoints for pairing-flow sessions. The app shows "Spotify is busy" with the wait time and a Retry button.
+
+## Previous build changes still included (fd6a44af)
+
+- Real data after sign-in without the public Web API: Home, Search, Library, detail screens, like checks and likes use the fork's Pathfinder GraphQL and spclient catalog layer; the public Web API remains only as a fallback for unmapped paths.
+- No `/v1/me` at sign-in; gentle request use (15 s catalog timeout, one-at-a-time recently played resolution, limited library pages, no detached background requests); only 401 or a rejected refresh signs the user out.
+- Playback controls run on their own thread (`rustify-player-io`), so catalog work does not delay player snapshots or controls.
+- Settings scroll overlap fixed at the top (clip under the status bar/cutout); Home/Artist labels corrected; scope validation, friendly 429/load messages with Retry, real on-device playback and downloads.
 
 This APK is signed with the test key in `android/rustify-mobile.keystore`.
