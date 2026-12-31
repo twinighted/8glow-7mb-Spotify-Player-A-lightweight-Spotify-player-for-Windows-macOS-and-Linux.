@@ -1,0 +1,124 @@
+package io.github.twinighted.rustifymobile.ui
+
+import android.view.Choreographer
+import android.view.View
+import io.github.twinighted.rustifymobile.core.AppState
+import java.util.WeakHashMap
+
+/**
+ * One shared low-rate clock for idle glass motion (slow sheen, glow breathing,
+ * rim shimmer). Runs only while the app is resumed and the Animations master
+ * switch is on; stops completely when paused, hidden or screen off. Views
+ * register weakly so nothing leaks. Press/ripple/burst animations are short
+ * one-shot animators driven by the buttons themselves and read the same
+ * settings for kind and speed.
+ */
+object GlassMotion {
+    /** Implemented by views with one-shot animators so a pause or the master switch can stop them. */
+    interface MotionAware {
+        fun onMotionStopped()
+    }
+
+    private val targets = WeakHashMap<View, Boolean>()
+    private var foreground = false
+    private var posted = false
+    private var lastFrameNs = 0L
+    private var lastTickNs = 0L
+
+    /** Seconds on the shared animation clock, scaled by the speed setting. */
+    @Volatile
+    var timeSec: Float = 0f
+        private set
+
+    private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
+
+    init {
+        // Resume or stop idle motion automatically when a setting changes.
+        AppState.addListener { onSettingsChanged() }
+    }
+
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!active()) {
+                posted = false
+                return
+            }
+            if (lastFrameNs != 0L) {
+                val dt = ((frameTimeNanos - lastFrameNs) / 1_000_000_000.0).toFloat()
+                if (dt > 0f && dt < 0.25f) timeSec += dt * speed()
+            }
+            lastFrameNs = frameTimeNanos
+            // About 30 updates per second: smooth glass shimmer at half the redraw cost.
+            if (lastTickNs == 0L || frameTimeNanos - lastTickNs >= TICK_NS) {
+                lastTickNs = frameTimeNanos
+                invalidateTargets()
+            }
+            choreographer.postFrameCallback(this)
+        }
+    }
+
+    private fun active(): Boolean = foreground && AppState.settings.animations
+
+    /** Main thread: called from onResume/onPause/onStop and settings changes. */
+    fun setForeground(on: Boolean) {
+        foreground = on
+        sync()
+        if (!on) notifyStopped()
+    }
+
+    fun onSettingsChanged() {
+        sync()
+        if (!active()) notifyStopped()
+        invalidateTargets()
+    }
+
+    private fun notifyStopped() {
+        val views = synchronized(targets) { targets.keys.toList() }
+        for (v in views) if (v is MotionAware) runCatching { v.onMotionStopped() }
+    }
+
+    private fun sync() {
+        if (active()) {
+            if (!posted) {
+                posted = true
+                lastFrameNs = 0L
+                lastTickNs = 0L
+                choreographer.postFrameCallback(frame)
+            }
+        } else if (posted) {
+            posted = false
+            choreographer.removeFrameCallback(frame)
+        }
+    }
+
+    fun register(view: View) {
+        synchronized(targets) { targets[view] = true }
+    }
+
+    fun unregister(view: View) {
+        synchronized(targets) { targets.remove(view) }
+    }
+
+    private fun invalidateTargets() {
+        synchronized(targets) {
+            for (v in targets.keys) if (v.isAttachedToWindow && v.isShown) v.invalidate()
+        }
+    }
+
+    /** True while idle glass motion is allowed to run at all. */
+    fun enabled(): Boolean = active()
+
+    fun press(): Boolean = active() && AppState.settings.animPress
+    fun ripple(): Boolean = active() && AppState.settings.animRipple
+    fun play(): Boolean = active() && AppState.settings.animPlay
+    fun skip(): Boolean = active() && AppState.settings.animSkip
+    fun transitions(): Boolean = active() && AppState.settings.animTransitions
+    fun wash(): Boolean = active() && AppState.settings.animWash
+
+    fun speed(): Float = AppState.settings.animSpeed.coerceIn(0.5f, 2f)
+
+    /** Scales a base duration by the speed setting (2x speed = half duration). */
+    fun duration(ms: Long): Long = (ms / speed()).toLong().coerceAtLeast(16L)
+
+    private const val TICK_NS = 32_000_000L
+}

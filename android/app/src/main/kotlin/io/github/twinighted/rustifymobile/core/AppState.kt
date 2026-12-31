@@ -25,21 +25,20 @@ object AppState {
 
     fun parse(o: JSONObject): Settings = Settings(
         amoledIdle = o.optBoolean("amoled_idle", true),
-        pulseMode = o.optString("pulse_mode", "song").let { if (it == "custom") "custom" else "song" },
-        customColor = o.optString("custom_color", "#FF5FA2").let { if (it.startsWith("#")) it else "#FF5FA2" },
         glassOpacity = o.optDouble("glass_opacity", 0.22).toFloat().coerceIn(0f, 0.8f),
-        outlineOpacity = o.optDouble("outline_opacity", 0.55).toFloat().coerceIn(0f, 1f),
-        smartShuffle = o.optBoolean("smart_shuffle", true),
         autoAdvance = o.optBoolean("auto_advance", true),
-        canvas = o.optBoolean("canvas", true),
-        customCss = o.optString("custom_css", ""),
-        proxyType = o.optString("proxy_type", "none").let { if (it == "http") "http" else "none" },
-        proxyHost = o.optString("proxy_host", ""),
-        proxyPort = o.optInt("proxy_port", 8080),
-        downloadQuality = o.optString("download_quality", "auto"),
         transparentGlass = o.optBoolean("transparent_glass", false),
         translateLyrics = o.optBoolean("translate_lyrics", true),
-        bpmPulse = o.optBoolean("bpm_pulse", true)
+        bpmPulse = o.optBoolean("bpm_pulse", true),
+        animations = o.optBoolean("animations", true),
+        animPlay = o.optBoolean("anim_play", true),
+        animSkip = o.optBoolean("anim_skip", true),
+        animPress = o.optBoolean("anim_press", true),
+        animRipple = o.optBoolean("anim_ripple", true),
+        animTransitions = o.optBoolean("anim_transitions", true),
+        animWash = o.optBoolean("anim_wash", true),
+        animSpeed = o.optDouble("anim_speed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+        cacheLimitMb = o.optInt("cache_limit_mb", 512).coerceIn(128, 4096)
     )
 
     fun loadFromCore() {

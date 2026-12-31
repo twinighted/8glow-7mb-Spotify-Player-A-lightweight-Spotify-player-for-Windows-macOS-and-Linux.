@@ -1,5 +1,7 @@
 package io.github.twinighted.rustifymobile.core
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -16,25 +18,50 @@ import javax.net.ssl.HttpsURLConnection
 /**
  * Album art loader with compressed bitmaps (RGB_565, downsampled), a small memory
  * LRU and a disk cache. HTTPS only; the platform checks certificates.
+ *
+ * It also extracts a small song palette (dominant colour, second accent, dark
+ * base) from the playing song's artwork on the phone and caches it per art URL.
  */
 object ImageLoader {
     private val main = Handler(Looper.getMainLooper())
+    private val paletteLock = Any()
     private val executor = Executors.newFixedThreadPool(2) { r -> Thread(r, "rustify-art").apply { isDaemon = true } }
     private val memory = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
-    private val colors = ConcurrentHashMap<String, Int>()
+    private val palettes = ConcurrentHashMap<String, SongPalette>()
+    private var prefs: SharedPreferences? = null
     private var cacheDir: File? = null
     private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
     private val lock = Any()
 
-    fun init(dir: File) {
+    fun init(context: Context, dir: File) {
         cacheDir = File(dir, "art").apply { mkdirs() }
+        prefs = context.applicationContext.getSharedPreferences("rustify_palettes", Context.MODE_PRIVATE)
     }
 
     fun clearMemory() {
         memory.evictAll()
-        colors.clear()
+    }
+
+    /** Clears all in-memory and on-disk artwork plus the saved song palettes. Returns freed bytes. */
+    fun clearCache(): Long {
+        memory.evictAll()
+        palettes.clear()
+        var freed = 0L
+        runCatching {
+            cacheDir?.listFiles()?.forEach { f ->
+                freed += f.length()
+                f.delete()
+            }
+        }
+        runCatching {
+            val p = prefs ?: return@runCatching
+            val counts = p.all.values.sumOf { it.toString().length.toLong() }
+            p.edit().clear().apply()
+            freed += counts
+        }
+        return freed
     }
 
     fun get(url: String, targetPx: Int, cb: (Bitmap?) -> Unit) {
@@ -63,7 +90,10 @@ object ImageLoader {
             val bmp = runCatching { load(key, url, targetPx) }.getOrNull()
             if (bmp != null) {
                 memory.put(key, bmp)
-                if (!url.startsWith("file:")) extractColor(url, bmp)
+                // Extract each song palette once per artwork URL, whatever size was requested.
+                synchronized(paletteLock) {
+                    if (palettes[url] == null) runCatching { extractPalette(url, bmp) }
+                }
             }
             val callbacks: List<(Bitmap?) -> Unit>
             synchronized(lock) { callbacks = inFlight.remove(key) ?: emptyList() }
@@ -71,30 +101,175 @@ object ImageLoader {
         }
     }
 
-    fun accentFor(track: Track): Int {
-        Ui_Color.parse(track.colorHex)?.let { return Ui_Color.normalize(it) }
-        if (track.artUrl.isNotEmpty()) colors[track.artUrl]?.let { return Ui_Color.normalize(it) }
-        return Ui_Color.fromSeed(track.id.ifEmpty { track.title })
+    /** Saved palette for this song, or the neutral palette when its art URL is known but empty? */
+    fun paletteFor(track: Track): SongPalette? {
+        val url = track.artUrl
+        if (url.isEmpty()) return SongPalette.NEUTRAL
+        palettes[url]?.let { return it }
+        val p = prefs ?: return null
+        val raw = p.getString(hashKey(url), null) ?: return null
+        val parts = raw.split(',')
+        if (parts.size != 3) return null
+        val vals = parts.map { it.toLongOrNull() ?: return null }
+        if (vals.any { it !in 0..0xFFFFFFFFL }) return null
+        val pal = SongPalette(vals[0].toInt(), vals[1].toInt(), vals[2].toInt())
+        palettes[url] = pal
+        return pal
     }
 
-    private fun extractColor(url: String, bmp: Bitmap) {
+    /** Palette extraction entry for a playing song. Calls back on the main thread. */
+    fun warmPalette(track: Track, cb: (SongPalette?) -> Unit) {
+        paletteFor(track)?.let { cb(it); return }
+        val url = track.artUrl
+        if (url.isEmpty()) {
+            cb(SongPalette.NEUTRAL)
+            return
+        }
+        // get() extracts and stores the palette from the decoded bitmap; no second analysis here.
+        get(url, 128) { _ -> cb(paletteFor(track)) }
+    }
+
+    /** Main accent for the playing song. Never invents green for an artwork. */
+    fun accentFor(track: Track): Int {
+        paletteFor(track)?.let { return it.dominant }
+        // Palette not extracted yet: use a neutral tone, never green, so the wash
+        // switches to the real palette as soon as the artwork is read.
+        return SongPalette.NEUTRAL.dominant
+    }
+
+    private fun hashKey(url: String): String =
+        MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+
+    private fun savePalette(url: String, pal: SongPalette) {
+        palettes[url] = pal
+        val p = prefs ?: return
         runCatching {
-            val small = Bitmap.createScaledBitmap(bmp, 10, 10, true)
-            var r = 0.0; var g = 0.0; var b = 0.0; var weight = 0.0
-            val hsv = FloatArray(3)
-            for (y in 0 until small.height) for (x in 0 until small.width) {
-                val c = small.getPixel(x, y)
-                Color.colorToHSV(c, hsv)
-                val w = 0.15 + hsv[1] * 1.2 + hsv[2] * 0.4
-                r += Color.red(c) * w; g += Color.green(c) * w; b += Color.blue(c) * w; weight += w
-            }
-            if (small != bmp) small.recycle()
-            if (weight > 0) {
-                val c = Color.rgb((r / weight).toInt().coerceIn(0, 255), (g / weight).toInt().coerceIn(0, 255), (b / weight).toInt().coerceIn(0, 255))
-                if (colors.size > 256) colors.clear()
-                colors[url] = c
+            if (p.all.size > 400) p.edit().clear().apply()
+            p.edit().putString(hashKey(url), "${pal.dominant},${pal.accent},${pal.base}").apply()
+        }
+    }
+
+    /** Extracts dominant, second accent and dark base colours from one small bitmap. */
+    private fun extractPalette(url: String, bmp: Bitmap): SongPalette {
+        val size = 40
+        val small = Bitmap.createScaledBitmap(bmp, size, size, true)
+        val pixels = IntArray(size * size)
+        small.getPixels(pixels, 0, size, 0, 0, size, size)
+        if (small !== bmp) small.recycle()
+
+        val bins = 18
+        val hueW = DoubleArray(bins)
+        val hueR = DoubleArray(bins)
+        val hueG = DoubleArray(bins)
+        val hueB = DoubleArray(bins)
+        val hueCount = IntArray(bins)
+        var sumR = 0.0; var sumG = 0.0; var sumB = 0.0
+        var lumSum = 0.0; var satSum = 0.0; var valSum = 0.0
+        var colorfulPixels = 0
+        val hsv = FloatArray(3)
+        for (c in pixels) {
+            if (Color.alpha(c) < 128) continue
+            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
+            sumR += r; sumG += g; sumB += b
+            Color.colorToHSV(c, hsv)
+            val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+            lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+            satSum += s; valSum += v
+            if (s >= 0.16f && v >= 0.08f) {
+                colorfulPixels++
+                val bin = ((h / 20f).toInt().coerceIn(0, bins - 1))
+                val w = s * (0.30f + v * 0.70f)
+                hueW[bin] += w.toDouble()
+                hueR[bin] += r * w
+                hueG[bin] += g * w
+                hueB[bin] += b * w
+                hueCount[bin]++
             }
         }
+        val count = pixels.size.coerceAtLeast(1)
+        val avgR = (sumR / count).toInt().coerceIn(0, 255)
+        val avgG = (sumG / count).toInt().coerceIn(0, 255)
+        val avgB = (sumB / count).toInt().coerceIn(0, 255)
+        val avgColor = Color.rgb(avgR, avgG, avgB)
+        val avgLum = lumSum / count
+        val avgSat = satSum / count
+        val avgVal = valSum / count
+        val darkArt = avgLum < 0.15 || avgVal < 0.24f
+
+        // Rank hue bins by weight.
+        val order = (0 until bins).sortedByDescending { hueW[it] }
+        val best = order.firstOrNull { hueW[it] > 0.0 }
+
+        val dominant: Int
+        var accent: Int
+        if (best != null && colorfulPixels >= (pixels.size * 0.06).toInt() && hueW[best] > 0.4) {
+            dominant = binColor(hueR[best] / hueW[best], hueG[best] / hueW[best], hueB[best] / hueW[best], darkArt)
+            // Second accent: another hue far enough from the first.
+            var second: Int? = null
+            for (b in order) {
+                if (b == best || hueW[b] <= 0.0) continue
+                val dist = Math.abs(b - best)
+                val hueDist = Math.min(dist, bins - dist) * 20
+                if (hueDist >= 30 && hueCount[b] >= 3) {
+                    second = binColor(hueR[b] / hueW[b], hueG[b] / hueW[b], hueB[b] / hueW[b], false)
+                    break
+                }
+            }
+            accent = second ?: vary(dominant, 28f, if (darkArt) 1.55f else 1.18f, 1.15f)
+        } else {
+            // Monochrome / dark artwork: keep its own feel instead of forcing a colour.
+            dominant = shadeNeutral(avgColor, avgSat.toFloat(), darkArt)
+            accent = vary(dominant, 18f, 1.28f, 1.05f)
+        }
+        if (darkArt) accent = lightenForAccent(accent)
+        val base = darkBase(dominant, darkArt)
+        val pal = SongPalette(dominant, accent, base)
+        savePalette(url, pal)
+        return pal
+    }
+
+    private fun binColor(r: Double, g: Double, b: Double, darkArt: Boolean): Int {
+        val c = Color.rgb(r.toInt().coerceIn(0, 255), g.toInt().coerceIn(0, 255), b.toInt().coerceIn(0, 255))
+        if (!darkArt) return c
+        val hsv = FloatArray(3)
+        Color.colorToHSV(c, hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.65f)
+        hsv[2] = hsv[2].coerceIn(0.28f, 0.48f)
+        return Color.HSVToColor(hsv)
+    }
+
+    private fun shadeNeutral(avg: Int, avgSat: Float, darkArt: Boolean): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(avg, hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.30f)
+        hsv[2] = if (darkArt) hsv[2].coerceIn(0.16f, 0.32f) else hsv[2].coerceIn(0.42f, 0.88f)
+        return Color.HSVToColor(hsv)
+    }
+
+    private fun vary(color: Int, hueShift: Float, valueMul: Float, satMul: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[0] = (hsv[0] + hueShift + 360f) % 360f
+        hsv[1] = (hsv[1] * satMul).coerceIn(0f, 0.85f)
+        hsv[2] = (hsv[2] * valueMul).coerceIn(0f, 0.95f)
+        return Color.HSVToColor(hsv)
+    }
+
+    private fun lightenForAccent(color: Int): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = hsv[1].coerceAtLeast(0.35f).coerceAtMost(0.78f)
+        hsv[2] = hsv[2].coerceIn(0.62f, 0.88f)
+        return Color.HSVToColor(hsv)
+    }
+
+    private fun darkBase(dominant: Int, darkArt: Boolean): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(dominant, hsv)
+        // Dark smoky base: keeps the artwork's hue so pink stays pink and dark stays charcoal.
+        hsv[1] = (hsv[1] * 0.50f).coerceIn(0f, 0.55f)
+        hsv[2] = if (darkArt) 0.055f else 0.105f
+        return Color.HSVToColor(hsv)
     }
 
     private fun load(key: String, url: String, targetPx: Int): Bitmap? {
@@ -114,7 +289,6 @@ object ImageLoader {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         // Pick the smallest power-of-two sample that still covers the display size.
-        // A 54dp thumbnail decodes near 160px instead of a full 640px bitmap.
         var sample = 1
         if (targetPx > 0) {
             val longest = maxOf(bounds.outWidth, bounds.outHeight)
@@ -129,7 +303,7 @@ object ImageLoader {
 
     private fun diskFile(url: String): File? {
         val dir = cacheDir ?: return null
-        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+        val digest = hashKey(url)
         return File(dir, digest)
     }
 
@@ -205,25 +379,9 @@ object ImageLoader {
     private const val MAX_DISK_BYTES = 48L * 1024 * 1024
 }
 
-/** Color helpers shared by the loader and the UI (no Android View imports). */
-object Ui_Color {
-    fun parse(hex: String?): Int? {
-        if (hex == null || !hex.startsWith("#")) return null
-        return runCatching { Color.parseColor(hex) }.getOrNull()
-    }
-
-    fun normalize(color: Int): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(color, hsv)
-        hsv[1] = hsv[1].coerceAtLeast(0.48f)
-        hsv[2] = hsv[2].coerceIn(0.62f, 0.96f)
-        return Color.HSVToColor(hsv)
-    }
-
-    fun fromSeed(seed: String): Int {
-        var h = 0
-        for (c in seed) h = h * 31 + c.code
-        val hue = ((h % 360) + 360) % 360
-        return Color.HSVToColor(floatArrayOf(hue.toFloat(), 0.62f, 0.86f))
+/** Palette of the playing song: dominant colour, second accent and dark base. */
+data class SongPalette(val dominant: Int, val accent: Int, val base: Int) {
+    companion object {
+        val NEUTRAL = SongPalette(0xFF3A3F47.toInt(), 0xFF8C93A0.toInt(), 0xFF101216.toInt())
     }
 }

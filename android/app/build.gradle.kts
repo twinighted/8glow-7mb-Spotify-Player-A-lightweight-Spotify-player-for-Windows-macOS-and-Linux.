@@ -15,7 +15,9 @@ android {
         targetSdk = 36
         versionCode = 20600
         versionName = "0.2.6"
-        resourceConfigurations += listOf("en")
+        androidResources {
+            localeFilters += listOf("en")
+        }
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -63,7 +65,7 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
-        freeCompilerArgs.add("-Xjvm-default=all")
+        freeCompilerArgs.add("-jvm-default=no-compatibility")
     }
 }
 

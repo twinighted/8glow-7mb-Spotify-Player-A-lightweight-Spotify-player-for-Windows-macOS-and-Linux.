@@ -92,9 +92,6 @@ object Native {
     external fun nativeTranslateLyrics(linesJson: String): String
 
     @JvmStatic
-    external fun nativeSmartShuffle(itemsJson: String): String
-
-    @JvmStatic
     external fun nativePlayerPlayContext(tracksJson: String, start: Int, label: String, contextUri: String): String
 
     @JvmStatic
@@ -122,6 +119,9 @@ object Native {
     external fun nativePlayerSetAutoAdvance(on: Boolean): String
 
     @JvmStatic
+    external fun nativePlayerMoveUpcoming(from: Int, to: Int): String
+
+    @JvmStatic
     external fun nativePlayerState(): String
 
     @JvmStatic
@@ -131,7 +131,7 @@ object Native {
     external fun nativeRemoveDownload(uri: String): String
 
     @JvmStatic
-    external fun nativeCanvasUrl(uri: String): String
+    external fun nativeClearCache(): String
 }
 
 data class ApiResult(
@@ -227,8 +227,6 @@ object Core {
     fun translateLyrics(lines: JSONArray): JSONObject =
         call { Native.nativeTranslateLyrics(lines.toString()) }
 
-    fun smartShuffle(itemsJson: String): JSONObject = call { Native.nativeSmartShuffle(itemsJson) }
-
     fun playerPlayContext(tracksJson: String, start: Int, label: String, contextUri: String): JSONObject =
         call { Native.nativePlayerPlayContext(tracksJson, start, label, contextUri) }
 
@@ -248,11 +246,13 @@ object Core {
 
     fun playerSetAutoAdvance(on: Boolean): JSONObject = call { Native.nativePlayerSetAutoAdvance(on) }
 
+    fun playerMoveUpcoming(from: Int, to: Int): JSONObject = call { Native.nativePlayerMoveUpcoming(from, to) }
+
     fun playerState(): JSONObject = call { Native.nativePlayerState() }
 
     fun downloadTrack(uri: String): JSONObject = call { Native.nativeDownloadTrack(uri) }
 
     fun removeDownload(uri: String): JSONObject = call { Native.nativeRemoveDownload(uri) }
 
-    fun canvasUrl(uri: String): JSONObject = call { Native.nativeCanvasUrl(uri) }
+    fun clearCache(): JSONObject = call { Native.nativeClearCache() }
 }

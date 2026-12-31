@@ -14,7 +14,6 @@ use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -31,6 +30,8 @@ mod data_format;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
+const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
+const LYRICS_OVH_BASE: &str = "https://api.lyrics.ovh/v1";
 const TRANSLATE_URL: &str = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t";
 const CRASH_LIMIT: usize = 64 * 1024;
 const WATCHDOG_STALL_MS: u64 = 12_000;
@@ -155,96 +156,63 @@ pub(crate) fn clear_api_cooldown() {
 #[serde(default)]
 pub struct Settings {
     pub amoled_idle: bool,
-    pub pulse_mode: String,
-    pub custom_color: String,
+    /// Glass and animated-overlay transparency (0 clear .. 0.8 solid).
     pub glass_opacity: f32,
-    pub outline_opacity: f32,
-    pub smart_shuffle: bool,
     pub auto_advance: bool,
-    pub canvas: bool,
-    pub custom_css: String,
-    pub proxy_type: String,
-    pub proxy_host: String,
-    pub proxy_port: u16,
-    pub download_quality: String,
     pub transparent_glass: bool,
     pub translate_lyrics: bool,
     pub bpm_pulse: bool,
+    /// Button and screen animation master switch.
+    pub animations: bool,
+    pub anim_play: bool,
+    pub anim_skip: bool,
+    pub anim_press: bool,
+    pub anim_ripple: bool,
+    pub anim_transitions: bool,
+    pub anim_wash: bool,
+    /// Animation speed, 0.5x to 2x.
+    pub anim_speed: f32,
+    /// Streaming cache limit in MB (downloads are kept separately).
+    pub cache_limit_mb: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             amoled_idle: true,
-            pulse_mode: "song".into(),
-            custom_color: "#FF5FA2".into(),
             glass_opacity: 0.22,
-            outline_opacity: 0.55,
-            smart_shuffle: true,
             auto_advance: true,
-            canvas: true,
-            custom_css: String::new(),
-            proxy_type: "none".into(),
-            proxy_host: String::new(),
-            proxy_port: 8080,
-            download_quality: "auto".into(),
             transparent_glass: false,
             translate_lyrics: true,
             bpm_pulse: true,
+            animations: true,
+            anim_play: true,
+            anim_skip: true,
+            anim_press: true,
+            anim_ripple: true,
+            anim_transitions: true,
+            anim_wash: true,
+            anim_speed: 1.0,
+            cache_limit_mb: 512,
         }
     }
 }
 
 impl Settings {
     fn sanitize(&mut self) {
-        if self.pulse_mode != "song" && self.pulse_mode != "custom" {
-            self.pulse_mode = "song".into();
-        }
-        if !is_hex_color(&self.custom_color) {
-            self.custom_color = "#FF5FA2".into();
-        }
         if !self.glass_opacity.is_finite() {
             self.glass_opacity = 0.22;
         }
         self.glass_opacity = self.glass_opacity.clamp(0.0, 0.8);
-        if !self.outline_opacity.is_finite() {
-            self.outline_opacity = 0.55;
+        if !self.anim_speed.is_finite() {
+            self.anim_speed = 1.0;
         }
-        self.outline_opacity = self.outline_opacity.clamp(0.0, 1.0);
-        if self.proxy_type != "none" && self.proxy_type != "http" {
-            self.proxy_type = "none".into();
+        self.anim_speed = self.anim_speed.clamp(0.5, 2.0);
+        if self.cache_limit_mb == 0 {
+            self.cache_limit_mb = 512;
         }
-        self.proxy_host = self.proxy_host.trim().to_string();
-        if self.proxy_host.len() > 255 || !self.proxy_host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:_[]".contains(&b)) {
-            self.proxy_host.clear();
-        }
-        if self.proxy_host.is_empty() {
-            self.proxy_type = "none".into();
-        }
-        if self.proxy_port == 0 {
-            self.proxy_port = 8080;
-        }
-        if !["auto", "320", "160", "96"].contains(&self.download_quality.as_str()) {
-            self.download_quality = "auto".into();
-        }
-        self.custom_css = self.custom_css.replace('\0', "");
-        if self.custom_css.chars().count() > 4096 {
-            self.custom_css = self.custom_css.chars().take(4096).collect();
-        }
+        self.cache_limit_mb = self.cache_limit_mb.clamp(128, 4096);
     }
-
-    fn proxy_key(&self) -> String {
-        if self.proxy_type == "http" && !self.proxy_host.is_empty() {
-            format!("http://{}:{}", self.proxy_host, self.proxy_port)
-        } else {
-            String::new()
-        }
-    }
-}
-
-fn is_hex_color(s: &str) -> bool {
-    let hex = s.strip_prefix('#').unwrap_or("");
-    (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // ---------------------------------------------------------------------------
@@ -260,16 +228,12 @@ struct Core {
 impl Core {
     fn new(files: PathBuf) -> Self {
         let settings = load_settings(&files);
-        let agent = make_agent(&settings);
+        let agent = make_agent_with(Duration::from_secs(10), Duration::from_secs(25));
         Self {
             files_dir: files,
             settings,
             agent,
         }
-    }
-
-    fn rebuild_agent(&mut self) {
-        self.agent = make_agent(&self.settings);
     }
 }
 
@@ -298,21 +262,12 @@ fn err(msg: &str) -> String {
     json!({ "ok": false, "error": msg }).to_string()
 }
 
-fn make_agent_with(proxy_key: &str, connect: Duration, total: Duration) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
+fn make_agent_with(connect: Duration, total: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
         .timeout_connect(connect)
         .timeout(total)
-        .user_agent(&format!("RustifyMobile/{VERSION} (Android)"));
-    if !proxy_key.is_empty() {
-        if let Ok(proxy) = ureq::Proxy::new(proxy_key) {
-            builder = builder.proxy(proxy);
-        }
-    }
-    builder.build()
-}
-
-fn make_agent(settings: &Settings) -> ureq::Agent {
-    make_agent_with(&settings.proxy_key(), Duration::from_secs(10), Duration::from_secs(25))
+        .user_agent(&format!("RustifyMobile/{VERSION} (Android)"))
+        .build()
 }
 
 // ---------------------------------------------------------------------------
@@ -329,54 +284,6 @@ fn now_ms() -> u64 {
 fn timestamp_utc() -> String {
     let secs = now_ms() / 1000;
     format!("unix:{secs}Z")
-}
-
-fn random_bytes(len: usize) -> Vec<u8> {
-    let mut buf = vec![0u8; len];
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut buf).is_ok() {
-            return buf;
-        }
-    }
-    // Fallback: time-seeded SplitMix64 (only used when /dev/urandom is unavailable).
-    let mut state = now_ms() ^ (len as u64).rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
-    for b in buf.iter_mut() {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        *b = (z ^ (z >> 31)) as u8;
-    }
-    buf
-}
-
-fn random_u64() -> u64 {
-    let b = random_bytes(8);
-    let mut a = [0u8; 8];
-    a.copy_from_slice(&b);
-    u64::from_le_bytes(a)
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn new() -> Self {
-        Self(random_u64() | 1)
-    }
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            (self.next() % n as u64) as usize
-        }
-    }
 }
 
 fn url_encode(s: &str) -> String {
@@ -827,12 +734,74 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
 // Lyrics
 // ---------------------------------------------------------------------------
 
+const LYRICS_NETWORK_ERROR: &str = "Couldn't load lyrics. Check your connection and try again.";
+const LYRICS_NONE_ERROR: &str = "No lyrics found for this song.";
+
+fn lyrics_reply(synced: &str, plain: &str, instrumental: bool, source: &str) -> String {
+    json!({
+        "ok": true,
+        "synced": synced,
+        "plain": plain,
+        "instrumental": instrumental,
+        "source": source,
+    })
+    .to_string()
+}
+
+/// Pulls a usable result out of one LRCLIB record. Returns the synced text,
+/// the plain text and whether the track is instrumental.
+fn lrclib_record(v: &Value) -> Option<(String, String, bool)> {
+    let synced = v.get("syncedLyrics").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let plain = v.get("plainLyrics").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let instrumental = v.get("instrumental").and_then(|x| x.as_bool()).unwrap_or(false);
+    if synced.is_empty() && plain.is_empty() && !instrumental {
+        return None;
+    }
+    Some((synced, plain, instrumental))
+}
+
+/// Turns plain lyrics text from a second source into clean lines: drops
+/// bracketed credit tags and empty lines, and trims extra spaces.
+fn clean_plain_lyrics(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.replace("\r\n", "\n").replace('\r', "\n").lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !out.is_empty() && out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        let tag = trimmed.starts_with('[') && trimmed.ends_with(']');
+        if tag {
+            continue;
+        }
+        let cleaned: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned == "..." || cleaned.eq_ignore_ascii_case("paroles de la chanson") {
+            continue;
+        }
+        out.push(cleaned);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
 fn fetch_lyrics(artist: &str, title: &str, album: &str, duration_ms: i64) -> String {
     let artist = artist.trim();
     let title = title.trim();
     if title.is_empty() {
-        return err("Lyrics unavailable");
+        return json!({ "ok": false, "status": 400, "error": LYRICS_NONE_ERROR }).to_string();
     }
+    let Some(lock) = core() else {
+        return err("Core is not initialized");
+    };
+    let agent = lock.lock().unwrap_or_else(|e| e.into_inner()).agent.clone();
+    let mut network_error = false;
+    let headers = [("Accept", "application/json")];
+
+    // 1. LRCLIB exact lookup.
     let mut url = format!("{LYRICS_URL}?track_name={}", url_encode(title));
     if !artist.is_empty() {
         url.push_str(&format!("&artist_name={}", url_encode(artist)));
@@ -843,28 +812,97 @@ fn fetch_lyrics(artist: &str, title: &str, album: &str, duration_ms: i64) -> Str
     if duration_ms > 0 {
         url.push_str(&format!("&duration={}", duration_ms / 1000));
     }
-    let Some(lock) = core() else {
-        return err("Core is not initialized");
-    };
-    let agent = lock.lock().unwrap_or_else(|e| e.into_inner()).agent.clone();
-    let reply = match https_request(&agent, "GET", &url, &[("Accept", "application/json")], None) {
-        Ok(r) => r,
-        Err(e) => return err(&e),
-    };
-    if reply.status == 404 {
-        return json!({ "ok": false, "status": 404, "error": "Lyrics unavailable" }).to_string();
+    match https_request(&agent, "GET", &url, &headers, None) {
+        Ok(reply) if reply.status == 200 => {
+            if let Ok(v) = serde_json::from_str::<Value>(&reply.body) {
+                if let Some((synced, plain, instrumental)) = lrclib_record(&v) {
+                    return lyrics_reply(&synced, &plain, instrumental, "LRCLIB");
+                }
+            }
+        }
+        Ok(reply) if reply.status == 404 => {}
+        Ok(reply) if reply.status == 429 || reply.status >= 500 => {
+            network_error = true;
+        }
+        Ok(_) => {}
+        Err(_) => {
+            network_error = true;
+        }
     }
-    if reply.status != 200 {
-        return json!({ "ok": false, "status": reply.status, "error": "Lyrics unavailable" }).to_string();
+
+    // 2. LRCLIB search: the exact lookup requires a duration within 2 s, so a
+    // different master, an intro or a live version misses it. Search picks
+    // the closest of the returned records instead.
+    if !artist.is_empty() {
+        let search_url = format!(
+            "{LYRICS_SEARCH_URL}?track_name={}&artist_name={}",
+            url_encode(title),
+            url_encode(artist)
+        );
+        match https_request(&agent, "GET", &search_url, &headers, None) {
+            Ok(reply) if reply.status == 200 => {
+                if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&reply.body) {
+                    let mut best: Option<(u64, String, String, bool)> = None;
+                    for item in &items {
+                        let Some((synced, plain, instrumental)) = lrclib_record(item) else {
+                            continue;
+                        };
+                        let diff = if duration_ms > 0 {
+                            let d = item.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                            let want = duration_ms as f64 / 1000.0;
+                            if d > 0.0 { (d - want).abs().round() as u64 } else { u64::MAX / 2 }
+                        } else {
+                            0
+                        };
+                        // Prefer a synced result when durations are equally close.
+                        let rank = diff.saturating_mul(2) + if synced.is_empty() && !instrumental { 1 } else { 0 };
+                        if best.as_ref().map_or(true, |(r, ..)| rank < *r) {
+                            best = Some((rank, synced, plain, instrumental));
+                        }
+                    }
+                    if let Some((_, synced, plain, instrumental)) = best {
+                        return lyrics_reply(&synced, &plain, instrumental, "LRCLIB");
+                    }
+                }
+            }
+            Ok(reply) if reply.status == 429 || reply.status >= 500 => {
+                network_error = true;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                network_error = true;
+            }
+        }
     }
-    let v: Value = match serde_json::from_str(&reply.body) {
-        Ok(v) => v,
-        Err(_) => return err("Lyrics unavailable"),
-    };
-    let synced = v.get("syncedLyrics").and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let plain = v.get("plainLyrics").and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let instrumental = v.get("instrumental").and_then(|x| x.as_bool()).unwrap_or(false);
-    json!({ "ok": true, "synced": synced, "plain": plain, "instrumental": instrumental }).to_string()
+
+    // 3. Second free source: Lyrics.ovh (plain text only).
+    if !artist.is_empty() {
+        let ovh_url = format!("{LYRICS_OVH_BASE}/{}/{}", url_encode(artist), url_encode(title));
+        match https_request(&agent, "GET", &ovh_url, &headers, None) {
+            Ok(reply) if reply.status == 200 => {
+                if let Ok(v) = serde_json::from_str::<Value>(&reply.body) {
+                    let raw = v.get("lyrics").and_then(|x| x.as_str()).unwrap_or("");
+                    let plain = clean_plain_lyrics(raw);
+                    if !plain.is_empty() {
+                        return lyrics_reply("", &plain, false, "Lyrics.ovh");
+                    }
+                }
+            }
+            Ok(reply) if reply.status == 429 || reply.status >= 500 => {
+                network_error = true;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                network_error = true;
+            }
+        }
+    }
+
+    if network_error {
+        json!({ "ok": false, "status": 0, "error": LYRICS_NETWORK_ERROR }).to_string()
+    } else {
+        json!({ "ok": false, "status": 404, "error": LYRICS_NONE_ERROR }).to_string()
+    }
 }
 
 /// Parses a Google Translate gtx JSON reply: returns the detected source
@@ -912,8 +950,7 @@ fn translate_lines(lines_json: &str) -> String {
         return err("Core is not initialized");
     }
     // A short-timeout agent keeps a dead translation endpoint from holding the request long.
-    let proxy = settings_snapshot().map(|s| s.proxy_key()).unwrap_or_default();
-    let agent = make_agent_with(&proxy, Duration::from_secs(4), Duration::from_secs(12));
+    let agent = make_agent_with(Duration::from_secs(4), Duration::from_secs(12));
     let mut out: Vec<String> = vec![String::new(); lines.len()];
     let mut language = String::new();
     let mut any = false;
@@ -981,75 +1018,6 @@ fn translate_lines(lines_json: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Smart shuffle
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct ShuffleItem {
-    #[serde(rename = "u")]
-    uri: String,
-    #[serde(rename = "a", default)]
-    artist: String,
-}
-
-fn smart_shuffle(items_json: &str) -> String {
-    let mut items: Vec<ShuffleItem> = match serde_json::from_str(items_json) {
-        Ok(v) => v,
-        Err(_) => return err("Bad shuffle input"),
-    };
-    if items.len() > 2000 {
-        items.truncate(2000);
-    }
-    let mut rng = Rng::new();
-    let n = items.len();
-    for i in (1..n).rev() {
-        let j = rng.below(i + 1);
-        items.swap(i, j);
-    }
-    // Bucket by artist (case-insensitive). Songs without an artist never clash.
-    let mut buckets: Vec<(String, Vec<ShuffleItem>)> = Vec::new();
-    for (idx, item) in items.into_iter().enumerate() {
-        let key = if item.artist.trim().is_empty() {
-            format!("\u{0}solo{idx}")
-        } else {
-            item.artist.trim().to_lowercase()
-        };
-        match buckets.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, list)) => list.push(item),
-            None => buckets.push((key, vec![item])),
-        }
-    }
-    // Greedy pick from the largest bucket that is not the previous artist, so the same
-    // artist repeats only when no other song is left.
-    let mut ordered: Vec<ShuffleItem> = Vec::with_capacity(n);
-    let mut last = String::new();
-    for _ in 0..n {
-        let mut best: Option<usize> = None;
-        for (bi, (key, list)) in buckets.iter().enumerate() {
-            if list.is_empty() || *key == last {
-                continue;
-            }
-            if best.map_or(true, |b| list.len() > buckets[b].1.len()) {
-                best = Some(bi);
-            }
-        }
-        let bi = match best {
-            Some(b) => b,
-            None => match buckets.iter().position(|(_, list)| !list.is_empty()) {
-                Some(b) => b,
-                None => break,
-            },
-        };
-        last = buckets[bi].0.clone();
-        if let Some(item) = buckets[bi].1.pop() {
-            ordered.push(item);
-        }
-    }
-    let uris: Vec<&str> = ordered.iter().map(|i| i.uri.as_str()).collect();
-    json!({ "ok": true, "uris": uris }).to_string()
-}
-
-// ---------------------------------------------------------------------------
 // Settings entry points
 // ---------------------------------------------------------------------------
 
@@ -1074,11 +1042,7 @@ fn settings_set(patch_json: &str) -> String {
             Err(_) => return err("Invalid settings value"),
         };
         next.sanitize();
-        let changed = next.proxy_key() != c.settings.proxy_key();
         c.settings = next;
-        if changed {
-            c.rebuild_agent();
-        }
         #[cfg(feature = "engine")]
         engine::configure(&c.settings);
         if let Err(e) = write_atomic(&c.files_dir.join("settings.json"), &serde_json::to_string_pretty(&c.settings).unwrap_or_default()) {
@@ -1218,8 +1182,22 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
                         std::mem::forget(global);
                         raw
                     });
+                let playback_class_ptr = env
+                    .find_class("io/github/twinighted/rustifymobile/core/PlaybackBridge")
+                    .ok()
+                    .and_then(|class| env.new_global_ref(&class).ok())
+                    .map(|global| {
+                        let raw = global.as_obj().as_raw() as *mut c_void;
+                        std::mem::forget(global);
+                        raw
+                    });
                 if let (Some(vm_ptr), Some(context_ptr)) = (vm_ptr, context_ptr) {
-                    engine::init_android(vm_ptr, context_ptr, token_class_ptr.unwrap_or(std::ptr::null_mut()));
+                    engine::init_android(
+                        vm_ptr,
+                        context_ptr,
+                        token_class_ptr.unwrap_or(std::ptr::null_mut()),
+                        playback_class_ptr.unwrap_or(std::ptr::null_mut()),
+                    );
                 }
             }
         }
@@ -1628,24 +1606,39 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeCanvasUrl<'l>(
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerMoveUpcoming<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
-    uri: JString<'l>,
+    from: jint,
+    to: jint,
 ) -> jstring {
-    ffi(&mut env, |env| {
-        let uri = jstring_arg(env, &uri);
-        engine_json(|| {
-            #[cfg(feature = "engine")]
-            {
-                engine::canvas_url(&uri)
-            }
-            #[cfg(not(feature = "engine"))]
-            {
-                err("Playback engine is not built in this build")
-            }
-        })
-    })
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::move_upcoming(i64::from(from), i64::from(to))
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeClearCache<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::clear_cache()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
 }
 
 #[no_mangle]
@@ -1690,18 +1683,6 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     ffi(&mut env, |env| translate_lines(&jstring_arg(env, &lines_json)))
 }
 
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeSmartShuffle<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-    items: JString<'l>,
-) -> jstring {
-    ffi(&mut env, |env| {
-        let items = jstring_arg(env, &items);
-        smart_shuffle(&items)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1729,32 +1710,43 @@ mod tests {
     #[test]
     fn settings_defaults_are_safe() {
         let mut s = Settings::default();
-        s.pulse_mode = "neon".into();
-        s.custom_color = "not-a-colour".into();
         s.glass_opacity = 9.0;
-        s.outline_opacity = -3.0;
-        s.proxy_type = "socks".into();
-        s.proxy_host = "bad host!!".into();
-        s.download_quality = "999".into();
-        s.custom_css = "x".repeat(10_000);
+        s.anim_speed = 99.0;
+        s.cache_limit_mb = 0;
         s.sanitize();
-        assert_eq!(s.pulse_mode, "song");
-        assert_eq!(s.custom_color, "#FF5FA2");
         assert!(s.glass_opacity <= 0.8);
-        assert!(s.outline_opacity >= 0.0);
-        assert_eq!(s.proxy_type, "none");
-        assert!(s.proxy_host.is_empty());
-        assert_eq!(s.download_quality, "auto");
-        assert!(s.custom_css.len() <= 4096);
+        assert_eq!(s.anim_speed, 2.0);
+        assert_eq!(s.cache_limit_mb, 512);
+        s.anim_speed = 0.01;
+        s.cache_limit_mb = 999_999;
+        s.sanitize();
+        assert_eq!(s.anim_speed, 0.5);
+        assert_eq!(s.cache_limit_mb, 4096);
+        let d = Settings::default();
+        assert!(d.animations && d.anim_play && d.anim_skip && d.anim_press && d.anim_ripple && d.anim_transitions && d.anim_wash);
+        assert_eq!(d.cache_limit_mb, 512);
+        // Removed settings from older builds load without failing.
+        let old: Settings = serde_json::from_str(r##"{"pulse_mode":"custom","proxy_type":"http","smart_shuffle":true,"download_quality":"320","canvas":true}"##).unwrap();
+        assert!(old.auto_advance);
     }
 
     #[test]
-    fn hex_colour_check() {
-        assert!(is_hex_color("#1ED760"));
-        assert!(is_hex_color("#80FF1ED7"));
-        assert!(!is_hex_color("1ED760"));
-        assert!(!is_hex_color("#12345"));
-        assert!(!is_hex_color("#GGGGGG"));
+    fn old_settings_are_ignored_when_loading() {
+        let s: Result<Settings, _> = serde_json::from_str(r##"{"amoled_idle":false,"custom_css":"body{}","outline_opacity":0.2}"##);
+        let s = s.unwrap();
+        assert!(!s.amoled_idle);
+    }
+
+    #[test]
+    fn lyrics_plain_text_is_cleaned() {
+        let raw = "[Verse 1]\r\nHello   there\r\n\r\n[Chorus]\r\nSing  it\r\n\r\n";
+        assert_eq!(clean_plain_lyrics(raw), "Hello there\n\nSing it");
+        let rec = json!({"syncedLyrics": null, "plainLyrics": "  ", "instrumental": false});
+        assert!(lrclib_record(&rec).is_none());
+        let inst = json!({"instrumental": true});
+        assert_eq!(lrclib_record(&inst), Some((String::new(), String::new(), true)));
+        let synced = json!({"syncedLyrics": "[00:01.00] Hi\n", "plainLyrics": "Hi"});
+        assert_eq!(lrclib_record(&synced).unwrap().0, "[00:01.00] Hi");
     }
 
     #[test]
@@ -1816,11 +1808,12 @@ mod tests {
     #[test]
     fn settings_round_trip_clamps_values() {
         init_test_core();
-        let res: Value = serde_json::from_str(&settings_set(r##"{"glass_opacity":5.0,"pulse_mode":"custom","custom_color":"#3DA5FF","amoled_idle":false}"##)).unwrap();
+        let res: Value = serde_json::from_str(&settings_set(r##"{"glass_opacity":5.0,"amoled_idle":false,"animations":false,"anim_speed":0.75,"cache_limit_mb":1024}"##)).unwrap();
         assert_eq!(res["ok"], true);
         let s = &res["settings"];
-        assert_eq!(s["pulse_mode"], "custom");
-        assert_eq!(s["custom_color"], "#3DA5FF");
+        assert_eq!(s["animations"], false);
+        assert_eq!(s["cache_limit_mb"], 1024);
+        assert!((s["anim_speed"].as_f64().unwrap() - 0.75).abs() < 0.001);
         assert_eq!(s["amoled_idle"], false);
         assert!(s["glass_opacity"].as_f64().unwrap() <= 0.81);
         let bad: Value = serde_json::from_str(&settings_set("not json")).unwrap();
@@ -1864,57 +1857,6 @@ mod tests {
     }
 
     #[test]
-    fn smart_shuffle_keeps_every_song_and_spreads_artists() {
-        let input = r#"[
-            {"u":"u1","a":"A"},{"u":"u2","a":"A"},{"u":"u3","a":"A"},
-            {"u":"u4","a":"B"},{"u":"u5","a":"B"},
-            {"u":"u6","a":"C"},{"u":"u7","a":"C"},
-            {"u":"u8","a":"D"}
-        ]"#;
-        for _ in 0..40 {
-            let res: Value = serde_json::from_str(&smart_shuffle(input)).unwrap();
-            assert_eq!(res["ok"], true);
-            let uris: Vec<String> = res["uris"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
-            assert_eq!(uris.len(), 8);
-            let mut sorted = uris.clone();
-            sorted.sort();
-            assert_eq!(sorted, vec!["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8"]);
-            // Count same-artist neighbours. With 3 A's among 8 items, at most one AA pair is unavoidable.
-            let artist = |u: &str| match u {
-                "u1" | "u2" | "u3" => 'A',
-                "u4" | "u5" => 'B',
-                "u6" | "u7" => 'C',
-                _ => 'D',
-            };
-            let mut adjacent_same = 0;
-            for w in uris.windows(2) {
-                if artist(&w[0]) == artist(&w[1]) {
-                    adjacent_same += 1;
-                }
-            }
-            assert!(adjacent_same <= 1, "too many same-artist neighbours: {:?}", uris);
-        }
-        let bad: Value = serde_json::from_str(&smart_shuffle("nope")).unwrap();
-        assert_eq!(bad["ok"], false);
-    }
-
-    #[test]
-    fn custom_css_truncates_on_char_boundaries() {
-        let mut s = Settings::default();
-        s.custom_css = "é".repeat(5000);
-        s.sanitize();
-        assert_eq!(s.custom_css.chars().count(), 4096);
-        let mut s2 = Settings::default();
-        let mut css = "a".repeat(4095);
-        css.push('é');
-        css.push_str("tail");
-        s2.custom_css = css;
-        s2.sanitize();
-        assert_eq!(s2.custom_css.chars().count(), 4096);
-        assert!(s2.custom_css.ends_with('é'));
-    }
-
-    #[test]
     fn signed_out_session_has_no_tokens() {
         init_test_core();
         let _: Value = serde_json::from_str(&clear_tokens()).unwrap();
@@ -1931,7 +1873,7 @@ mod tests {
         init_test_core();
         let snap = settings_snapshot().expect("settings");
         assert!(snap.auto_advance);
-        assert_eq!(snap.download_quality, "auto");
+        assert!((128..=4096).contains(&snap.cache_limit_mb));
     }
 
     #[test]

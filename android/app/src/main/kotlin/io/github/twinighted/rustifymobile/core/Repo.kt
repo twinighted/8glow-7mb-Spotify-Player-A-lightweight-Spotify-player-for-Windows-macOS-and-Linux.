@@ -3,11 +3,12 @@ import io.github.twinighted.rustifymobile.RustifyApp
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
-import java.util.Calendar
 import java.util.concurrent.Executors
 
 data class SearchResults(
@@ -26,7 +27,6 @@ data class DetailData(
     val artUrl: String,
     val description: String,
     val colorHex: String?,
-    val demo: Boolean,
     val tracks: List<Track> = emptyList(),
     val albums: List<Album> = emptyList(),
     val warning: String? = null
@@ -48,7 +48,7 @@ data class PlayerSnapshot(
     val endSerial: Long = 0L
 )
 
-/** Data layer: routes calls to the Rust core (Spotify Web API) or the offline preview catalog. */
+/** Data layer: every call goes to the Rust core (Spotify desktop catalog/engine). */
 object Repo {
     private const val TAG = "RustifyRepo"
     private val main = Handler(Looper.getMainLooper())
@@ -59,16 +59,22 @@ object Repo {
     private val downloadingIds = HashSet<String>()
     @Volatile
     private var downloadEpoch = 0L
-    private val canvasCache = HashMap<String, String?>()
     private val lyricCache = android.util.LruCache<String, Lyrics>(24)
     private val translationMiss = android.util.LruCache<String, Boolean>(24)
     private val lyricsSeq = java.util.concurrent.atomic.AtomicLong()
+    private data class HomeRequest(val onResult: ((Result<HomeData>) -> Unit)?)
+    private val homeFetchLock = Any()
+    /** Bumped on sign out / cache clear so an old in-flight Home request is dropped. */
+    private var homeEpoch = 0
+    /** Epoch of the active Home request, or -1 when no request is running. */
+    private var homeFetchingEpoch = -1
+    private val homeWaiters = ArrayList<HomeRequest>()
+    private var lastHomeResult: Result<HomeData>? = null
+    private var lastHomeAt = 0L
 
     lateinit var app: RustifyApp
+    fun appReady(): Boolean = ::app.isInitialized
     private val store: Store get() = app.store
-
-    /** Demo preview is only possible while signed out. A signed-in session never uses it. */
-    val isDemo: Boolean get() = store.demoMode && !AppState.signedIn
 
     /** Short, user-facing text for a failed Web API call. */
     fun apiError(res: ApiResult, fallback: String = "Couldn't reach Spotify. Check your connection."): String {
@@ -87,7 +93,6 @@ object Repo {
     }
 
     fun api(method: String, path: String, body: String = ""): ApiResult {
-        if (isDemo) return DemoCatalog.handle(method, path, body)
         val res = Core.api(method, path, body)
         // The Rust core may have refreshed the access token; mirror it into encrypted storage.
         syncSessionToStore()
@@ -112,8 +117,6 @@ object Repo {
             app.tokenStore.clear()
         }
         main.post {
-            // Session flags belong to the main thread, like every other UI read.
-            store.demoMode = false
             AppState.signedIn = false
             AppState.profileName = ""
             // Also stop the player and foreground service when no activity is alive.
@@ -153,9 +156,9 @@ object Repo {
     private fun get(path: String): ApiResult = api("GET", path)
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    // ---- Browsing ----
+    // ---- Home with a small on-disk cache for instant startup ----
 
-    fun loadHome(cb: (Result<HomeData>) -> Unit) = bgResult({
+    private fun fetchHome(): HomeData {
         val recentRes = get("/me/player/recently-played?limit=12")
         val topRes = get("/me/top/tracks?limit=12&time_range=short_term")
         val plRes = get("/me/playlists?limit=20")
@@ -170,8 +173,157 @@ object Repo {
             throw IllegalStateException(apiError(failed[0], "Couldn't reach Spotify."))
         }
         val warning = failed.firstOrNull()?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
-        HomeData(recent = recent, topTracks = top, playlists = playlists, warning = warning)
-    }, cb)
+        return HomeData(recent = recent, topTracks = top, playlists = playlists, warning = warning)
+    }
+
+    private fun trackCacheJson(t: Track): JSONObject = JSONObject()
+        .put("id", t.id).put("uri", t.uri).put("title", t.title).put("artist", t.artist)
+        .put("artistId", t.artistId).put("album", t.album).put("albumId", t.albumId)
+        .put("artUrl", t.artUrl).put("durationMs", t.durationMs).put("explicit", t.explicit)
+
+    private fun trackFromCache(o: JSONObject): Track? {
+        val title = o.optString("title")
+        if (title.isEmpty()) return null
+        return Track(
+            id = o.optString("id"), uri = o.optString("uri"), title = title,
+            artist = o.optString("artist").ifEmpty { "Unknown artist" },
+            artistId = o.optString("artistId"), album = o.optString("album"),
+            albumId = o.optString("albumId"), artUrl = o.optString("artUrl"),
+            durationMs = o.optLong("durationMs"), explicit = o.optBoolean("explicit")
+        )
+    }
+
+    private fun playlistCacheJson(p: Playlist): JSONObject = JSONObject()
+        .put("id", p.id).put("uri", p.uri).put("name", p.name).put("owner", p.owner)
+        .put("artUrl", p.artUrl).put("trackCount", p.trackCount).put("description", p.description)
+
+    private fun playlistFromCache(o: JSONObject): Playlist? {
+        val name = o.optString("name")
+        if (name.isEmpty()) return null
+        return Playlist(
+            id = o.optString("id"), uri = o.optString("uri"), name = name,
+            owner = o.optString("owner"), artUrl = o.optString("artUrl"),
+            trackCount = o.optInt("trackCount"), description = o.optString("description")
+        )
+    }
+
+    private fun saveHomeCache(data: HomeData) {
+        if (!::app.isInitialized) return
+        runCatching {
+            val root = JSONObject()
+            root.put("recent", JSONArray().apply { data.recent.forEach { put(trackCacheJson(it)) } })
+            root.put("top", JSONArray().apply { data.topTracks.forEach { put(trackCacheJson(it)) } })
+            root.put("playlists", JSONArray().apply { data.playlists.forEach { put(playlistCacheJson(it)) } })
+            val text = root.toString()
+            if (text.length > 400_000) return
+            val file = store.homeCacheFile()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) tmp.delete()
+            }
+        }
+    }
+
+    /** Last loaded Home (art, recently played, playlists) saved on disk, or null. */
+    fun cachedHome(): HomeData? {
+        if (!::app.isInitialized) return null
+        return runCatching {
+            val file = store.homeCacheFile()
+            if (!file.exists() || file.length() <= 0 || file.length() > 500_000) return null
+            val root = JSONObject(file.readText())
+            fun tracks(key: String): List<Track> {
+                val arr = root.optJSONArray(key) ?: return emptyList()
+                val out = ArrayList<Track>()
+                for (i in 0 until arr.length()) trackFromCache(arr.optJSONObject(i) ?: continue)?.let { out.add(it) }
+                return out
+            }
+            fun playlists(): List<Playlist> {
+                val arr = root.optJSONArray("playlists") ?: return emptyList()
+                val out = ArrayList<Playlist>()
+                for (i in 0 until arr.length()) playlistFromCache(arr.optJSONObject(i) ?: continue)?.let { out.add(it) }
+                return out
+            }
+            // An empty account still has a valid cached Home (written only after a successful load).
+            HomeData(recent = tracks("recent"), topTracks = tracks("top"), playlists = playlists())
+        }.getOrNull()
+    }
+
+    private fun clearHomeCache() {
+        synchronized(homeFetchLock) {
+            homeEpoch++
+            lastHomeResult = null
+            lastHomeAt = 0L
+            homeWaiters.clear()
+            // Delete under the same lock as cache writes so a new-epoch fetch cannot be
+            // saved between the epoch bump and the delete.
+            if (::app.isInitialized) runCatching { store.homeCacheFile().delete() }
+        }
+    }
+
+    /**
+     * The single Home request owner. Splash prefetch and on-demand refresh share one
+     * in-flight request and its waiters, so Home never fetches twice at the same time.
+     * `reuseRecent` lets the splash prefetch hand its fresh result to Home without a
+     * second request when the prefetch finished just before Home joined. Callbacks run
+     * on the main thread.
+     */
+    private fun requestHome(onResult: ((Result<HomeData>) -> Unit)?, reuseRecent: Boolean) {
+        if (!AppState.signedIn) {
+            onResult?.let { cb -> main.post { cb(Result.failure(IllegalStateException("Sign in with Spotify to load Home."))) } }
+            return
+        }
+        var reused: Result<HomeData>? = null
+        val epoch: Int
+        synchronized(homeFetchLock) {
+            epoch = homeEpoch
+            if (reuseRecent) {
+                val last = lastHomeResult
+                if (homeFetchingEpoch != epoch && last != null && SystemClock.elapsedRealtime() - lastHomeAt < 15_000L) reused = last
+            }
+            if (reused == null) {
+                homeWaiters.add(HomeRequest(onResult))
+                if (homeFetchingEpoch == epoch) return
+                homeFetchingEpoch = epoch
+            }
+        }
+        val done = reused
+        if (done != null) {
+            onResult?.let { cb -> main.post { cb(done) } }
+            return
+        }
+        bg {
+            val res = runCatching { fetchHome() }
+            val waiters = synchronized(homeFetchLock) {
+                if (homeEpoch != epoch) {
+                    // Signed out or cache cleared while fetching: drop this result and its waiters.
+                    emptyList()
+                } else {
+                    if (res.isSuccess) saveHomeCache(res.getOrThrow())
+                    lastHomeResult = res
+                    lastHomeAt = SystemClock.elapsedRealtime()
+                    if (homeFetchingEpoch == epoch) homeFetchingEpoch = -1
+                    val copy = homeWaiters.toList()
+                    homeWaiters.clear()
+                    copy
+                }
+            }
+            main.post { for (w in waiters) w.onResult?.let { cb -> runCatching { cb(res) } } }
+        }
+    }
+
+    /** Starts or joins the splash Home request; a recent finished prefetch is handed over directly. */
+    fun prefetchHome(onDone: ((Result<HomeData>) -> Unit)? = null) = requestHome(onDone, true)
+
+    fun loadHome(cb: (Result<HomeData>) -> Unit) = requestHome(cb, false)
+
+    /** Fresh Home fetched during this start (for example by the splash), or null. */
+    fun recentHome(): HomeData? = synchronized(homeFetchLock) {
+        val epoch = homeEpoch
+        val last = lastHomeResult
+        if (homeFetchingEpoch != epoch && last != null && SystemClock.elapsedRealtime() - lastHomeAt < 15_000L) last.getOrNull() else null
+    }
 
     fun search(query: String, cb: (Result<SearchResults>) -> Unit) = bgResult({
         val res = get("/search?q=${enc(query)}&type=track,artist,album,playlist&limit=12")
@@ -195,7 +347,7 @@ object Repo {
 
     fun loadLibrary(kind: String, cb: (Result<LibraryData>) -> Unit) = bgResult({
         when (kind) {
-            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks().filter { isDemo || !it.demo })
+            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks())
             "liked" -> {
                 val res = get("/me/tracks?limit=50")
                 if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
@@ -239,7 +391,7 @@ object Repo {
                 if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this playlist."))
                 val pl = Json.parsePlaylist(root) ?: throw IllegalStateException("Couldn't load this playlist.")
                 val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
-                DetailData(kind, id, pl.uri, pl.name, "Playlist · ${pl.owner.ifEmpty { "Spotify" }} · ${tracks.size} songs", pl.artUrl, pl.description, pl.colorHex, pl.demo, tracks = tracks)
+                DetailData(kind, id, pl.uri, pl.name, "Playlist · ${pl.owner.ifEmpty { "Spotify" }} · ${tracks.size} songs", pl.artUrl, pl.description, pl.colorHex, tracks = tracks)
             }
             "album" -> {
                 val res = get("/albums/$id?market=from_token")
@@ -249,7 +401,7 @@ object Repo {
                 val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
                     .map { it.copy(album = al.name, albumId = al.id, artUrl = it.artUrl.ifEmpty { al.artUrl }, colorHex = it.colorHex ?: al.colorHex) }
                 val year = al.releaseDate.take(4)
-                DetailData(kind, id, al.uri, al.name, "Album · ${al.artist}${if (year.isNotEmpty()) " · $year" else ""}", al.artUrl, "", al.colorHex, al.demo, tracks = tracks)
+                DetailData(kind, id, al.uri, al.name, "Album · ${al.artist}${if (year.isNotEmpty()) " · $year" else ""}", al.artUrl, "", al.colorHex, tracks = tracks)
             }
             "artist" -> {
                 val res = get("/artists/$id")
@@ -269,25 +421,64 @@ object Repo {
                 val failed = listOf(topRes, albumsRes).firstOrNull { !it.ok }
                 val warning = failed?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
                 val followers = if (ar.followers > 0) " · ${"%,d".format(ar.followers)} listeners" else ""
-                DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, ar.demo, tracks = tracks, albums = albums, warning = warning)
+                DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, tracks = tracks, albums = albums, warning = warning)
             }
             else -> throw IllegalStateException("Unknown item")
         }
     }, cb)
 
+    // ---- Playlist editing (create, add, remove, reorder) ----
+
+    fun createPlaylist(name: String, description: String, cb: (Result<Playlist>) -> Unit) = bgResult({
+        val body = JSONObject().put("name", name.trim()).put("description", description.trim()).toString()
+        val res = api("POST", "/me/playlists", body)
+        val root = res.asObject()
+        if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't create the playlist."))
+        val uri = root.optString("uri")
+        val id = root.optString("id").ifEmpty { uri.removePrefix("spotify:playlist:") }
+        if (id.isEmpty()) throw IllegalStateException("Couldn't create the playlist.")
+        Playlist(
+            id = id, uri = uri.ifEmpty { "spotify:playlist:$id" },
+            name = root.optString("name").ifEmpty { name.trim() },
+            owner = AppState.profileName, description = root.optString("description"),
+            artUrl = "", trackCount = 0
+        )
+    }, cb)
+
+    fun addToPlaylist(playlistId: String, track: Track, cb: (Result<Unit>) -> Unit) = bgResult({
+        if (!track.uri.startsWith("spotify:track:")) throw IllegalStateException("This song cannot be added to a playlist.")
+        val body = JSONObject().put("uri", track.uri).toString()
+        val res = api("POST", "/playlists/$playlistId/tracks", body)
+        if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't add this song to the playlist."))
+    }, cb)
+
+    fun removeFromPlaylist(playlistId: String, track: Track, cb: (Result<Unit>) -> Unit) = bgResult({
+        val path = if (track.uid.isNotEmpty()) {
+            "/playlists/$playlistId/tracks?uid=${enc(track.uid)}"
+        } else {
+            "/playlists/$playlistId/tracks?uri=${enc(track.uri)}"
+        }
+        val res = api("DELETE", path)
+        if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't remove this song from the playlist."))
+    }, cb)
+
+    /** Moves a playlist row to its new final position (0-based). Needs the row `uid`. */
+    fun reorderPlaylistTrack(playlistId: String, uid: String, to: Int, cb: (Result<Unit>) -> Unit) = bgResult({
+        if (uid.isEmpty()) throw IllegalStateException("This playlist row cannot be moved. Refresh and try again.")
+        val body = JSONObject().put("uid", uid).put("to", to.coerceAtLeast(0)).toString()
+        val res = api("PUT", "/playlists/$playlistId/tracks/reorder", body)
+        if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't move this song in the playlist."))
+    }, cb)
+
     // ---- On-device playback (native Rust engine) ----
 
-    private fun trackJson(t: Track): JSONObject {
-        val o = JSONObject()
-            .put("id", t.id).put("uri", t.uri).put("title", t.title)
-            .put("artist", t.artist).put("artistId", t.artistId)
-            .put("album", t.album).put("albumId", t.albumId)
-            .put("artUrl", t.artUrl).put("durationMs", t.durationMs)
-            .put("explicit", t.explicit).put("demo", t.demo)
-        if (t.colorHex != null) o.put("colorHex", t.colorHex)
-        if (t.canvasUrl != null) o.put("canvasUrl", t.canvasUrl)
-        return o
-    }
+    private fun trackJson(t: Track): JSONObject = JSONObject()
+        .put("id", t.id).put("uri", t.uri).put("title", t.title)
+        .put("artist", t.artist).put("artistId", t.artistId)
+        .put("album", t.album).put("albumId", t.albumId)
+        .put("artUrl", t.artUrl).put("durationMs", t.durationMs)
+        .put("explicit", t.explicit)
+        .also { o -> if (t.colorHex != null) o.put("colorHex", t.colorHex) }
 
     fun playerSnapshot(cb: (Result<PlayerSnapshot>) -> Unit) = playerResult({
         val res = Core.playerState()
@@ -306,8 +497,7 @@ object Repo {
             bpm = res.optDouble("bpm", 0.0).toFloat(),
             shuffle = res.optBoolean("shuffle", false),
             repeatMode = repeat,
-            contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") },
-            demo = false
+            contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") }
         )
         val upcoming = ArrayList<Track>()
         res.optJSONArray("upcoming")?.let { arr ->
@@ -339,28 +529,8 @@ object Repo {
     fun playerSetVolume(volume: Float, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetVolume(volume.coerceIn(0f, 1f)) }, cb)
     fun playerSetShuffle(on: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetShuffle(on) }, cb)
     fun playerSetRepeat(mode: String, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetRepeat(mode) }, cb)
-
-    /** Looks up the real Canvas loop URL for a track; results are cached per track. */
-    fun canvasUrl(track: Track, cb: (String?) -> Unit) = bgResult({
-        if (track.demo || !track.uri.startsWith("spotify:track:")) {
-            null
-        } else {
-            synchronized(canvasCache) {
-                if (canvasCache.containsKey(track.id)) return@bgResult canvasCache[track.id]
-            }
-            val res = Core.canvasUrl(track.uri)
-            if (!res.optBoolean("ok", false)) {
-                // Do not cache failures: a later attempt in the same session can retry.
-                throw IllegalStateException(res.optString("error", "Canvas lookup failed."))
-            }
-            val url = res.optString("url").takeIf { it.startsWith("https://") }
-            synchronized(canvasCache) {
-                if (canvasCache.size > 256) canvasCache.clear()
-                canvasCache[track.id] = url
-            }
-            url
-        }
-    }, { result -> cb(result.getOrNull()) })
+    fun playerMoveUpcoming(from: Int, to: Int, cb: ((Result<Unit>) -> Unit)? = null) =
+        playerCommand({ Core.playerMoveUpcoming(from, to) }, cb)
 
     // ---- Likes ----
 
@@ -371,17 +541,9 @@ object Repo {
         likedMemory[id] = value
     }
 
-    fun liked(track: Track): Boolean = likedMemory[track.id]
-        ?: (if (track.demo) track.id in store.demoLikedIds else track.id in store.likedIds)
+    fun liked(track: Track): Boolean = likedMemory[track.id] ?: (track.id in store.likedIds)
 
     fun refreshLiked(track: Track, cb: ((Boolean) -> Unit)? = null) {
-        if (isDemo || track.demo) {
-            val v = track.id in store.demoLikedIds
-            rememberLiked(track.id, v)
-            DemoCatalog.likedIds = store.demoLikedIds
-            cb?.invoke(v)
-            return
-        }
         bg {
             val res = get("/me/tracks/contains?ids=${enc(track.id)}")
             val arr = res.data as? JSONArray
@@ -397,27 +559,17 @@ object Repo {
     }
 
     fun toggleLike(track: Track, cb: (Result<Boolean>) -> Unit) = bgResult({
-        val now = liked(track)
-        val next = !now
-        if (isDemo || track.demo) {
-            val ids = store.demoLikedIds
-            if (next) ids.add(track.id) else ids.remove(track.id)
-            store.demoLikedIds = ids
-            DemoCatalog.likedIds = ids
-            rememberLiked(track.id, next)
-            next
-        } else {
-            val res = api(if (next) "PUT" else "DELETE", "/me/tracks?ids=${enc(track.id)}")
-            if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't update Liked Songs."))
-            rememberLiked(track.id, next)
-            val ids = store.likedIds
-            if (next) ids.add(track.id) else ids.remove(track.id)
-            store.likedIds = ids
-            next
-        }
+        val next = !liked(track)
+        val res = api(if (next) "PUT" else "DELETE", "/me/tracks?ids=${enc(track.id)}")
+        if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't update Liked Songs."))
+        rememberLiked(track.id, next)
+        val ids = store.likedIds
+        if (next) ids.add(track.id) else ids.remove(track.id)
+        store.likedIds = ids
+        next
     }, cb)
 
-    private fun saveArt(bytes: ByteArray, file: java.io.File, maxDim: Int) {
+    private fun saveArt(bytes: ByteArray, file: File, maxDim: Int) {
         val scaled = runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -450,18 +602,27 @@ object Repo {
 
     // ---- Lyrics ----
 
-    private fun networkLyrics(track: Track): Lyrics? {
+    /** Network lookup; a failed lookup carries a clean, readable reason instead of a URL. */
+    private fun networkLyrics(track: Track): Lyrics {
         val artist = track.artist.substringBefore(",").trim()
         val res = Core.lyrics(artist, track.title, track.album, track.durationMs)
-        if (!res.optBoolean("ok", false)) return null
+        if (!res.optBoolean("ok", false)) {
+            val msg = res.optString("error").trim().ifEmpty { "No lyrics found for this song." }
+            return Lyrics(error = msg)
+        }
         val synced = Json.parseLrc(res.optString("synced"))
         val plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() }
-        return Lyrics(synced = synced, plain = plain, instrumental = res.optBoolean("instrumental", false))
+        return Lyrics(
+            synced = synced,
+            plain = plain,
+            instrumental = res.optBoolean("instrumental", false),
+            source = res.optString("source")
+        )
     }
 
     /** Adds real English translations from the translation service, never invented text. */
     private fun addTranslation(base: Lyrics, translate: Boolean): Lyrics {
-        if (!translate || base.instrumental || base.isEmpty) return base
+        if (!translate || base.instrumental || base.isEmpty || base.error != null) return base
         val texts = ArrayList<String>()
         val targets = ArrayList<Pair<Boolean, Int>>()
         if (base.synced.isNotEmpty()) {
@@ -527,20 +688,17 @@ object Repo {
             if (translate && translationMiss.get(track.id) == true) {
                 cachedBase?.let { return@lyricsResult it }
             }
-            val base: Lyrics = when {
-                track.demo -> DemoCatalog.lyricsFor(track)
-                cachedBase != null -> cachedBase
-                else -> {
-                    if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
-                    val fetched = networkLyrics(track)
-                    if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
-                    fetched ?: return@lyricsResult (saved ?: Lyrics(error = "Lyrics unavailable"))
-                }
+            val base: Lyrics = cachedBase ?: run {
+                if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+                val fetched = networkLyrics(track)
+                if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
+                if (fetched.error != null) return@lyricsResult (saved ?: fetched)
+                fetched
             }
             if (base.error != null) return@lyricsResult (saved ?: base)
             if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
-            val result = if (track.demo) base else addTranslation(base, translate)
-            if (track.demo || !translate) {
+            val result = addTranslation(base, translate)
+            if (!translate) {
                 lyricCache.put(track.id, base)
             } else if (result.hasTranslation) {
                 lyricCache.put(track.id, base)
@@ -557,7 +715,7 @@ object Repo {
             }
             if (token != lyricsSeq.get()) return@lyricsResult Lyrics()
             result
-        }, { res -> cb(res.getOrElse { Lyrics(error = "Lyrics unavailable") }) })
+        }, { res -> cb(res.getOrElse { Lyrics(error = "No lyrics found for this song.") }) })
     }
 
     // ---- Downloads (real decrypted audio plus info, artwork and lyrics) ----
@@ -565,7 +723,7 @@ object Repo {
     fun toggleDownload(track: Track, cb: (Result<Boolean>) -> Unit) {
         if (track.id in store.downloadIds) {
             store.removeDownload(track.id)
-            if (!track.demo && !isDemo) Core.removeDownload(track.uri)
+            Core.removeDownload(track.uri)
             cb(Result.success(false))
             return
         }
@@ -577,32 +735,27 @@ object Repo {
         }
         val epoch = downloadEpoch
         downloadIo.execute {
-            val demoOnly = isDemo || track.demo
             var pinned = false
             val result = runCatching {
-                if (!demoOnly) {
-                    val audio = Core.downloadTrack(track.uri)
-                    if (!audio.optBoolean("ok", false)) {
-                        throw IllegalStateException(audio.optString("error", "Couldn't download this song."))
-                    }
-                    pinned = true
+                val audio = Core.downloadTrack(track.uri)
+                if (!audio.optBoolean("ok", false)) {
+                    throw IllegalStateException(audio.optString("error", "Couldn't download this song."))
                 }
+                pinned = true
                 if (epoch != downloadEpoch) {
-                    // Downloads were cleared while this one ran: drop it without saving.
                     if (pinned) Core.removeDownload(track.uri)
                     return@runCatching false
                 }
                 var lyrics: Lyrics? = lyricCache.get(track.id + "|tr") ?: lyricCache.get(track.id)
-                if (lyrics == null && demoOnly) lyrics = DemoCatalog.lyricsFor(track)
-                if (lyrics != null && !demoOnly && !lyrics.hasTranslation && AppState.settings.translateLyrics) {
+                if (lyrics != null && !lyrics.hasTranslation && AppState.settings.translateLyrics && lyrics.error == null) {
                     lyrics = addTranslation(lyrics, true)
                 }
                 if (lyrics == null) {
                     val base = networkLyrics(track)
-                    if (base != null) lyrics = addTranslation(base, AppState.settings.translateLyrics)
+                    if (base.error == null) lyrics = addTranslation(base, AppState.settings.translateLyrics)
                 }
                 val artFile = store.artFileFor(track.id)
-                if (track.artUrl.isNotEmpty()) {
+                if (track.artUrl.isNotEmpty() && !track.artUrl.startsWith("file://")) {
                     ImageLoader.downloadBytes(track.artUrl)?.let { bytes -> saveArt(bytes, artFile, 512) }
                 }
                 if (epoch != downloadEpoch) {
@@ -633,27 +786,37 @@ object Repo {
         downloadEpoch++
         downloadIo.execute {
             val tracks = store.downloadedTracks()
-            for (t in tracks) {
-                if (!t.demo) Core.removeDownload(t.uri)
-            }
+            for (t in tracks) Core.removeDownload(t.uri)
             store.clearDownloads()
             cb?.let { main.post(it) }
         }
     }
 
-    // ---- DJ mix and smart shuffle ----
+    /** Clears streamed audio cache, cached artwork and memory lyrics. Downloads are kept. */
+    fun clearCache(cb: (Result<Long>) -> Unit) = bgResult({
+        val res = Core.clearCache()
+        if (!res.optBoolean("ok", true)) throw IllegalStateException(res.optString("error", "Could not clear the cache."))
+        val audioFreed = res.optLong("freedBytes", 0L)
+        val artFreed = ImageLoader.clearCache()
+        lyricCache.evictAll()
+        translationMiss.evictAll()
+        audioFreed + artFreed
+    }, cb)
 
-    fun smartShuffleOrder(tracks: List<Track>): List<Track> {
+    // ---- DJ mix and normal shuffle ----
+
+    private fun shuffled(tracks: List<Track>): List<Track> {
         if (tracks.size < 2) return tracks
-        val items = JSONArray()
-        tracks.forEach { items.put(JSONObject().put("u", it.uri).put("a", it.artist)) }
-        val res = Core.smartShuffle(items.toString())
-        val uris = res.optJSONArray("uris") ?: return tracks
-        val byUri = tracks.associateBy { it.uri }
-        val out = ArrayList<Track>(tracks.size)
-        for (i in 0 until uris.length()) byUri[uris.optString(i)]?.let { out.add(it) }
-        return if (out.size == tracks.size) out else tracks
+        val out = tracks.toMutableList()
+        val rnd = java.util.Random()
+        for (i in out.size - 1 downTo 1) {
+            val j = rnd.nextInt(i + 1)
+            val tmp = out[i]; out[i] = out[j]; out[j] = tmp
+        }
+        return out
     }
+
+    fun shuffleOrder(tracks: List<Track>): List<Track> = shuffled(tracks)
 
     fun buildDjMix(cb: (Result<List<Track>>) -> Unit) = bgResult({
         val pool = LinkedHashMap<String, Track>()
@@ -668,7 +831,7 @@ object Repo {
             if (failed != null) throw IllegalStateException(apiError(failed, "Couldn't reach Spotify."))
             throw IllegalStateException("DJ found no playable tracks.")
         }
-        smartShuffleOrder(pool.values.toList()).take(20)
+        shuffled(pool.values.toList()).take(20)
     }, cb)
 
     // ---- Login (Spotify device pairing in the browser) ----
@@ -742,7 +905,6 @@ object Repo {
         }
         signedOut = false
         sessionExpiryNotified = false
-        store.demoMode = false
         if (username.isNotBlank()) AppState.profileName = username
         if (accountChanged) clearAccountCaches()
         return true
@@ -770,19 +932,6 @@ object Repo {
     }
 
     fun restoreSession(): Boolean {
-        // Sessions from the old PKCE login (user's developer app) cannot play audio here.
-        if (store.clientId.isNotEmpty()) {
-            store.clientId = ""
-            store.redirectUri = ""
-            Core.clearTokens()
-            synchronized(tokenLock) {
-                signedOut = true
-                savedTokenStamp = ""
-                savedTokenSeq = -1L
-                app.tokenStore.clear()
-            }
-            return false
-        }
         val saved = app.tokenStore.load() ?: return false
         if (saved.access.isEmpty() && saved.refresh.isEmpty()) return false
         val res = Core.setSession(saved.access, saved.refresh, saved.expiresAtMs, "")
@@ -795,18 +944,15 @@ object Repo {
             signedOut = false
             sessionExpiryNotified = false
         }
-        // A restored real session always ends demo preview.
-        store.demoMode = false
         return true
     }
 
     private fun clearAccountCaches() {
         store.likedIds = HashSet()
-        store.demoLikedIds = HashSet()
         likedMemory.clear()
         lyricCache.evictAll()
         translationMiss.evictAll()
-        synchronized(canvasCache) { canvasCache.clear() }
+        clearHomeCache()
     }
 
     fun signOut() {
@@ -818,7 +964,6 @@ object Repo {
             app.tokenStore.clear()
         }
         sessionExpiryNotified = false
-        store.demoMode = false
         clearAccountCaches()
     }
 }

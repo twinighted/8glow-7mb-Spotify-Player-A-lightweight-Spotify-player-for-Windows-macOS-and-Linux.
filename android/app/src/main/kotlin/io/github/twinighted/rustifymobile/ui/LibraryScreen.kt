@@ -1,0 +1,216 @@
+package io.github.twinighted.rustifymobile.ui
+
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Color
+import android.view.View
+import android.widget.LinearLayout
+import io.github.twinighted.rustifymobile.MainActivity
+import io.github.twinighted.rustifymobile.core.Album
+import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.Artist
+import io.github.twinighted.rustifymobile.core.LibraryData
+import io.github.twinighted.rustifymobile.core.Playlist
+import io.github.twinighted.rustifymobile.core.Repo
+
+class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, activity) {
+    private val kinds = listOf("playlists" to "Playlists", "albums" to "Albums", "artists" to "Artists", "liked" to "Liked", "downloads" to "Downloads")
+    private val chips = ArrayList<GlassButton>()
+    private var kind = "playlists"
+    private val listColumn = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private var data: LibraryData? = null
+    private var loading = false
+    private var error: String? = null
+    private var requestSeq = 0
+    private val newPlaylistBtn = GlassButton(context)
+
+    init {
+        content.addView(Ui.label(context, "Your Library", 27f, Color.WHITE))
+        val row = ArrayList<GlassButton>()
+        for ((key, label) in kinds) {
+            val c = chipButton(label, key == kind) { selectKind(key) }
+            chips.add(c)
+            row.add(c)
+        }
+        val lpChips = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpChips.topMargin = (10f * dm).toInt()
+        content.addView(chipRow(row), lpChips)
+        newPlaylistBtn.configure("note", "New playlist", 44f, true, accent, 18f)
+        newPlaylistBtn.textSp = 13.5f
+        newPlaylistBtn.contentDescription = "Create a new playlist"
+        newPlaylistBtn.action = { showCreatePlaylistDialog() }
+        val lpNew = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpNew.topMargin = (8f * dm).toInt()
+        content.addView(newPlaylistBtn, lpNew)
+        content.addView(listColumn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun showCreatePlaylistDialog() {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (18f * dm).toInt()
+            setPadding(p, (8f * dm).toInt(), p, 0)
+        }
+        val nameInput = Ui.glassInput(context, "Playlist name")
+        val descInput = Ui.glassInput(context, "Description (optional)")
+        col.addView(nameInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+        val lpDesc = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt())
+        lpDesc.topMargin = (8f * dm).toInt()
+        col.addView(descInput, lpDesc)
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("New playlist")
+            .setView(col)
+            .setPositiveButton("Create", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val name = nameInput.text?.toString().orEmpty().trim()
+                if (name.isEmpty()) {
+                    activity.toast("Enter a playlist name.")
+                    return@setOnClickListener
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+                Repo.createPlaylist(name, descInput.text?.toString().orEmpty()) { result ->
+                    result.onSuccess {
+                        dialog.dismiss()
+                        activity.toast("Playlist created")
+                        selectKind("playlists")
+                    }.onFailure {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                        activity.toast(it.message ?: "Couldn't create the playlist.")
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    override fun onShown() {
+        isVisible = true
+        if (dirty) {
+            dirty = false
+            restyle = false
+            data = null
+            error = null
+        }
+        if (restyle) {
+            restyle = false
+            render()
+        }
+        load()
+    }
+
+    override fun refresh() {
+        data = null
+        error = null
+        load()
+    }
+
+    protected override fun onAccentChanged() {
+        for (b in chips) b.setAccentColor(accent)
+        newPlaylistBtn.setAccentColor(accent)
+        if (isVisible) {
+            if (data != null) render()
+        } else restyle = true
+    }
+
+    private fun selectKind(key: String) {
+        kind = key
+        newPlaylistBtn.visibility = if (kind == "playlists") View.VISIBLE else View.GONE
+        for ((i, b) in chips.withIndex()) {
+            val on = kinds[i].first == kind
+            b.filled = on
+            b.active = on
+            b.invalidate()
+        }
+        load()
+    }
+
+    private fun load() {
+        newPlaylistBtn.visibility = if (kind == "playlists") View.VISIBLE else View.GONE
+        if (!AppState.signedIn) {
+            requestSeq++
+            loading = false
+            error = null
+            data = null
+            render()
+            return
+        }
+        val seq = ++requestSeq
+        loading = true
+        error = null
+        if (data?.kind != kind) data = null
+        render()
+        Repo.loadLibrary(kind) { result ->
+            if (seq != requestSeq) return@loadLibrary
+            loading = false
+            result.onSuccess {
+                data = it
+                error = null
+            }.onFailure {
+                data = null
+                error = it.message ?: "Couldn't load your library. Check your connection."
+            }
+            if (isVisible) render()
+        }
+    }
+
+    private fun render() {
+        applyInsets()
+        listColumn.removeAllViews()
+        if (!AppState.signedIn) {
+            listColumn.addView(errorCard("Sign in with Spotify to see your library.", "Sign in") { activity.openLogin() })
+            return
+        }
+        if (loading && data == null) {
+            listColumn.addView(messageCard("Loading…"))
+            return
+        }
+        val err = error
+        if (err != null && data == null) {
+            listColumn.addView(errorCard(err) { load() })
+            return
+        }
+        val d = data ?: return
+        var shown = 0
+        if (d.tracks.isNotEmpty()) {
+            val list = d.tracks
+            if (kind == "downloads") {
+                listColumn.addView(smallTitle("${list.size} SAVED FOR OFFLINE LISTENING"))
+            }
+            for ((i, t) in list.withIndex()) {
+                listColumn.addView(trackRow(t, accent) { activity.playTracks(list, i) })
+                shown++
+            }
+        }
+        if (d.albums.isNotEmpty()) {
+            for (a in d.albums) {
+                listColumn.addView(simpleRow(a.name, "Album · ${a.artist}", a.artUrl, a.colorHex, accent) { activity.openDetail("album", a.id) })
+                shown++
+            }
+        }
+        if (d.artists.isNotEmpty()) {
+            for (a in d.artists) {
+                listColumn.addView(simpleRow(a.name, "Artist", a.artUrl, a.colorHex, accent) { activity.openDetail("artist", a.id) })
+                shown++
+            }
+        }
+        if (d.playlists.isNotEmpty()) {
+            for (p in d.playlists) {
+                listColumn.addView(simpleRow(p.name, "Playlist · ${p.owner.ifEmpty { "Spotify" }}", p.artUrl, p.colorHex, accent) { activity.openDetail("playlist", p.id) })
+                shown++
+            }
+        }
+        if (shown == 0) {
+            val msg = when (kind) {
+                "liked" -> "Songs you like appear here."
+                "downloads" -> "Nothing saved yet. Tap the download button in the player to keep a song's info, art and lyrics offline."
+                "artists" -> "Artists you follow appear here."
+                "albums" -> "Albums you save appear here."
+                else -> "Playlists you own or follow appear here."
+            }
+            listColumn.addView(messageCard(msg))
+        }
+    }
+}

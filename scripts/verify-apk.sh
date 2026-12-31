@@ -65,7 +65,9 @@ if grep -rnE "android\.webkit|WebView|GLSurfaceView" "$ROOT/android/app/src/main
   echo "WebView or GLSurfaceView found in the Kotlin shell." >&2
   exit 1
 fi
-if grep -rnE "MediaSession|onKeyDown|onKeyUp|dispatchKeyEvent" "$ROOT/android/app/src/main/kotlin" >/dev/null; then
+# Hardware key handling stays forbidden (touch only). The platform MediaSession is allowed:
+# it drives the system media panel, lock screen and HyperOS island, and listens to no hardware keys.
+if grep -rnE "onKeyDown|onKeyUp|dispatchKeyEvent|KEYCODE_" "$ROOT/android/app/src/main/kotlin" >/dev/null; then
   echo "Keyboard or media key handling found; touch only." >&2
   exit 1
 fi

@@ -120,6 +120,8 @@ pub enum UpcomingSource {
 pub struct UpcomingItem {
     pub source: UpcomingSource,
     pub track: Track,
+    /// True when moving/reordering this row is refused (current song, wrapped repeat rows).
+    pub move_locked: bool,
 }
 
 #[derive(Clone)]
@@ -1118,6 +1120,7 @@ impl QueueModel {
             out.push(UpcomingItem {
                 source: UpcomingSource::UserQueue(i),
                 track: t.clone(),
+                move_locked: false,
             });
         }
         let len = self.context_tracks.len();
@@ -1133,6 +1136,7 @@ impl QueueModel {
                         out.push(UpcomingItem {
                             source: UpcomingSource::Context(idx),
                             track: t.clone(),
+                            move_locked: false,
                         });
                     }
                 }
@@ -1147,6 +1151,8 @@ impl QueueModel {
                             out.push(UpcomingItem {
                                 source: UpcomingSource::Context(idx),
                                 track: t.clone(),
+                                // Wrapped second pass of shuffle-repeat stays fixed for queue reorder.
+                                move_locked: true,
                             });
                         }
                     }
@@ -1167,6 +1173,7 @@ impl QueueModel {
                 out.push(UpcomingItem {
                     source: UpcomingSource::Context(idx),
                     track: self.context_tracks[idx].clone(),
+                    move_locked: idx == self.context_index,
                 });
             }
             if self.repeat == RepeatMode::Context {
@@ -1181,6 +1188,7 @@ impl QueueModel {
                         out.push(UpcomingItem {
                             source: UpcomingSource::Context(idx),
                             track: t.clone(),
+                            move_locked: idx == self.context_index,
                         });
                     }
                 }
@@ -1194,6 +1202,7 @@ impl QueueModel {
                         out.push(UpcomingItem {
                             source: UpcomingSource::Autoplay(idx),
                             track: t.clone(),
+                            move_locked: self.autoplay_current == Some(idx),
                         });
                     }
                 }
@@ -1213,6 +1222,9 @@ impl QueueModel {
         let (Some(a), Some(b)) = (items.get(from), items.get(to)) else {
             return false;
         };
+        if a.move_locked || b.move_locked {
+            return false;
+        }
         match (a.source, b.source) {
             (UpcomingSource::UserQueue(fi), UpcomingSource::UserQueue(ti)) => {
                 if fi >= self.up_next.len() || ti >= self.up_next.len() {

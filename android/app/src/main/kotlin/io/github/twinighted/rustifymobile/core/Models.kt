@@ -15,8 +15,12 @@ data class Track(
     val durationMs: Long,
     val explicit: Boolean = false,
     val colorHex: String? = null,
-    val demo: Boolean = false,
-    val canvasUrl: String? = null
+    /** Playlist row id (GraphQL uid) used to remove or move this row. */
+    val uid: String = "",
+    /** Upcoming queue source group (user, context or autoplay); empty outside the queue. */
+    val queueGroup: String = "",
+    /** True when the player pins this upcoming row (repeat-context current song). */
+    val queueFixed: Boolean = false
 )
 
 data class Artist(
@@ -26,8 +30,7 @@ data class Artist(
     val artUrl: String,
     val followers: Long = 0,
     val genres: List<String> = emptyList(),
-    val colorHex: String? = null,
-    val demo: Boolean = false
+    val colorHex: String? = null
 )
 
 data class Album(
@@ -38,8 +41,7 @@ data class Album(
     val artUrl: String,
     val releaseDate: String = "",
     val totalTracks: Int = 0,
-    val colorHex: String? = null,
-    val demo: Boolean = false
+    val colorHex: String? = null
 )
 
 data class Playlist(
@@ -50,8 +52,7 @@ data class Playlist(
     val artUrl: String = "",
     val trackCount: Int = 0,
     val description: String = "",
-    val colorHex: String? = null,
-    val demo: Boolean = false
+    val colorHex: String? = null
 )
 
 data class PlaybackState(
@@ -64,8 +65,7 @@ data class PlaybackState(
     val bpm: Float = 0f,
     val shuffle: Boolean = false,
     val repeatMode: String = "off",
-    val contextUri: String? = null,
-    val demo: Boolean = false
+    val contextUri: String? = null
 )
 
 data class LyricLine(val timeMs: Long, val text: String, val translation: String = "")
@@ -76,7 +76,8 @@ data class Lyrics(
     val instrumental: Boolean = false,
     val error: String? = null,
     val plainTranslations: List<String> = emptyList(),
-    val language: String = ""
+    val language: String = "",
+    val source: String = ""
 ) {
     val isEmpty: Boolean get() = synced.isEmpty() && plain.isEmpty() && !instrumental
     val hasTranslation: Boolean
@@ -102,22 +103,25 @@ data class Lyrics(
 
 data class Settings(
     val amoledIdle: Boolean = true,
-    val pulseMode: String = "song",
-    val customColor: String = "#FF5FA2",
+    /** Glass and animated-overlay transparency: 0 is clear, 0.8 is solid. */
     val glassOpacity: Float = 0.22f,
-    val outlineOpacity: Float = 0.55f,
-    val smartShuffle: Boolean = true,
     val autoAdvance: Boolean = true,
-    val canvas: Boolean = true,
-    val customCss: String = "",
-    val proxyType: String = "none",
-    val proxyHost: String = "",
-    val proxyPort: Int = 8080,
-    val downloadQuality: String = "auto",
     val transparentGlass: Boolean = false,
     val translateLyrics: Boolean = true,
-    val bpmPulse: Boolean = true
-)
+    val bpmPulse: Boolean = true,
+    val animations: Boolean = true,
+    val animPlay: Boolean = true,
+    val animSkip: Boolean = true,
+    val animPress: Boolean = true,
+    val animRipple: Boolean = true,
+    val animTransitions: Boolean = true,
+    val animWash: Boolean = true,
+    val animSpeed: Float = 1.0f,
+    val cacheLimitMb: Int = 512
+) {
+    /** Derived rim strength: no separate setting, it follows the transparency value. */
+    val outlineOpacity: Float get() = (0.35f + glassOpacity * 0.55f).coerceIn(0f, 0.9f)
+}
 
 data class SavedTokens(val access: String, val refresh: String, val expiresAtMs: Long)
 
@@ -158,8 +162,10 @@ object Json {
     fun parseTrack(o: JSONObject?, fallbackAlbum: String = "", fallbackAlbumId: String = "", fallbackArt: String = ""): Track? {
         if (o == null) return null
         if (o.has("track") && o.opt("track") is JSONObject) {
-            // Playlist item wrapper.
-            return parseTrack(o.optJSONObject("track"), fallbackAlbum, fallbackAlbumId, fallbackArt)
+            // Playlist item wrapper: the row uid sits on the wrapper.
+            val inner = parseTrack(o.optJSONObject("track"), fallbackAlbum, fallbackAlbumId, fallbackArt) ?: return null
+            val uid = optStringOrNull(o, "uid").orEmpty()
+            return if (uid.isNotEmpty() && inner.uid.isEmpty()) inner.copy(uid = uid) else inner
         }
         val type = o.optString("type", "track")
         if (type == "episode") return null
@@ -194,8 +200,7 @@ object Json {
             durationMs = o.optLong("duration_ms", 0L),
             explicit = o.optBoolean("explicit", false),
             colorHex = Json.optStringOrNull(o, "color"),
-            demo = o.optBoolean("demo", false),
-            canvasUrl = Json.optStringOrNull(o, "canvas_url")
+            uid = optStringOrNull(o, "uid").orEmpty()
         )
     }
 
@@ -212,8 +217,7 @@ object Json {
             artUrl = firstImage(o.optJSONArray("images")),
             followers = followers,
             genres = strings(o, "genres"),
-            colorHex = Json.optStringOrNull(o, "color"),
-            demo = o.optBoolean("demo", false)
+            colorHex = Json.optStringOrNull(o, "color")
         )
     }
 
@@ -238,8 +242,7 @@ object Json {
             artUrl = firstImage(o.optJSONArray("images")),
             releaseDate = o.optString("release_date"),
             totalTracks = o.optInt("total_tracks", 0),
-            colorHex = Json.optStringOrNull(o, "color"),
-            demo = o.optBoolean("demo", false)
+            colorHex = Json.optStringOrNull(o, "color")
         )
     }
 
@@ -256,26 +259,7 @@ object Json {
             artUrl = firstImage(o.optJSONArray("images")),
             trackCount = o.optJSONObject("tracks")?.optInt("total", 0) ?: o.optInt("total_tracks", 0),
             description = o.optString("description"),
-            colorHex = Json.optStringOrNull(o, "color"),
-            demo = o.optBoolean("demo", false)
-        )
-    }
-
-    fun parsePlayback(o: JSONObject?): PlaybackState {
-        if (o == null || o == JSONObject.NULL) return PlaybackState()
-        val device = o.optJSONObject("device")
-        val item = o.optJSONObject("item")
-        return PlaybackState(
-            isPlaying = o.optBoolean("is_playing", false),
-            track = parseTrack(item),
-            deviceId = device?.let { Json.optStringOrNull(it, "id") },
-            deviceName = device?.let { Json.optStringOrNull(it, "name") },
-            progressMs = o.optLong("progress_ms", 0L),
-            shuffle = o.optBoolean("shuffle_state", false),
-            repeatMode = o.optString("repeat_state", "off").ifEmpty { "off" },
-            contextUri = Json.optStringOrNull(o, "context")?.let { ctx ->
-                runCatching { JSONObject(ctx).optString("uri") }.getOrNull()?.takeIf { it.isNotEmpty() }
-            }
+            colorHex = Json.optStringOrNull(o, "color")
         )
     }
 
@@ -299,8 +283,9 @@ object Json {
             durationMs = o.optLong("durationMs", 0L),
             explicit = o.optBoolean("explicit", false),
             colorHex = optStringOrNull(o, "colorHex"),
-            demo = o.optBoolean("demo", false),
-            canvasUrl = optStringOrNull(o, "canvasUrl")
+            uid = optStringOrNull(o, "uid").orEmpty(),
+            queueGroup = str("queueGroup"),
+            queueFixed = o.optBoolean("queueFixed", false)
         )
     }
 
@@ -309,7 +294,7 @@ object Json {
         val out = ArrayList<Track>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            val t = if (item.has("track")) parseTrack(item.optJSONObject("track")) else parseTrack(item)
+            val t = if (item.has("track")) parseTrack(item) else parseTrack(item)
             if (t != null) out.add(t)
         }
         return out

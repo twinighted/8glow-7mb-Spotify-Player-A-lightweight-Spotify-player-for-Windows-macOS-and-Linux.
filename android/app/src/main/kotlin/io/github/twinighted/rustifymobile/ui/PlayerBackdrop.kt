@@ -16,14 +16,17 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
+import io.github.twinighted.rustifymobile.core.SongPalette
 import io.github.twinighted.rustifymobile.core.Track
 
 /**
- * Full-screen player wash: the song colours in a quiet misty gradient, with a
- * large blurred copy of the album art bleeding into it from the top. The blur
- * node and gradients are cached and rebuilt only on size, track or accent
- * change, so scrolling and BPM pulses never blur anything.
+ * Full-screen player wash: the playing song's palette (dominant colour, second
+ * accent, dark smoky base) in a quiet misty gradient, with a large blurred copy
+ * of the album art bleeding into it from the top. On a song change the colours
+ * animate softly from the old palette to the new one. Gradients and the blur
+ * node are cached and rebuilt only on size, palette or opacity change.
  */
 class PlayerWashView(context: Context) : View(context) {
     private val dm = resources.displayMetrics.density
@@ -37,7 +40,10 @@ class PlayerWashView(context: Context) : View(context) {
     private var requestedPx = 0
     private var cachedW = 0
     private var cachedH = 0
-    private var cachedAccent = 0
+    private var cachedDom = 0
+    private var cachedSec = 0
+    private var cachedBase = 0
+    private var cachedGlass = -1f
     private var base: LinearGradient? = null
     private var mist: LinearGradient? = null
     private var glowTop: RadialGradient? = null
@@ -49,11 +55,11 @@ class PlayerWashView(context: Context) : View(context) {
     private var idle = false
     private var idleAnimator: ValueAnimator? = null
 
+    // Shared animated palette wash state.
+    private val wash = PaletteWash()
+
     fun setTrack(track: Track?, accentColor: Int) {
-        if (accent != accentColor) {
-            accent = accentColor
-            base = null
-        }
+        if (accent != accentColor) accent = accentColor
         val nextUrl = track?.artUrl.orEmpty()
         if (nextUrl != url) {
             url = nextUrl
@@ -63,6 +69,33 @@ class PlayerWashView(context: Context) : View(context) {
             requestedPx = 0
             if (nextUrl.isNotEmpty() && width > 0) loadArt(nextUrl)
         }
+        val saved = if (track != null) ImageLoader.paletteFor(track) else null
+        if (track != null) {
+            applyPalette(saved, accentColor, animate = saved != null)
+            if (saved == null && nextUrl.isNotEmpty()) {
+                val key = nextUrl
+                ImageLoader.warmPalette(track) { pal ->
+                    if (url == key && pal != null) {
+                        applyPalette(pal, accentColor, animate = true)
+                    }
+                }
+            }
+        } else {
+            applyPalette(null, accentColor, animate = false)
+        }
+        invalidate()
+    }
+
+    private fun applyPalette(palette: SongPalette?, fallback: Int, animate: Boolean) {
+        wash.apply(palette, fallback, animate && isShown) { rebuild() }
+    }
+
+    private fun rebuild() {
+        base = null
+        mist = null
+        glowTop = null
+        glowBottom = null
+        fadeShader = null
         invalidate()
     }
 
@@ -71,7 +104,7 @@ class PlayerWashView(context: Context) : View(context) {
         if (idle == isIdle) return
         idle = isIdle
         val target = if (isIdle) 1f else 0f
-        if (!animate) {
+        if (!animate || !GlassMotion.enabled()) {
             idleAnimator?.cancel()
             idleT = target
             invalidate()
@@ -79,7 +112,7 @@ class PlayerWashView(context: Context) : View(context) {
         }
         idleAnimator?.cancel()
         idleAnimator = ValueAnimator.ofFloat(idleT, target).apply {
-            duration = 320L
+            duration = GlassMotion.duration(320L)
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 idleT = it.animatedValue as Float
@@ -89,21 +122,28 @@ class PlayerWashView(context: Context) : View(context) {
         }
     }
 
-    /** Cancels a running dim fade when the window becomes hidden (no timer runs in the background). */
+    /** Cancels wash and dim animators when hidden (no timer runs in the background). */
     fun stopAnimations() {
         idleAnimator?.cancel()
         idleAnimator = null
         idleT = if (idle) 1f else 0f
+        wash.stop { rebuild() }
     }
 
     fun release() {
         idleAnimator?.cancel()
         idleAnimator = null
         idleT = if (idle) 1f else 0f
+        wash.reset()
         blurNode = null
         bitmap = null
         url = null
         requestedPx = 0
+        base = null
+        mist = null
+        glowTop = null
+        glowBottom = null
+        fadeShader = null
     }
 
     private fun loadArt(nextUrl: String) {
@@ -129,42 +169,60 @@ class PlayerWashView(context: Context) : View(context) {
     }
 
     private fun buildShaders(w: Int, h: Int) {
-        val a = accent
+        val glass = AppState.settings.glassOpacity.coerceIn(0f, 0.8f)
+        val strength = (0.42f + glass * 0.62f).coerceIn(0.38f, 0.92f)
+        val dom = wash.dom
+        val sec = wash.sec
+        val b = wash.base
+        val top = Ui.mix(b, dom, (0.34f * strength).coerceIn(0f, 0.55f))
+        val upper = Ui.mix(b, Color.BLACK, 0.24f)
+        val lower = Ui.mix(b, Color.BLACK, 0.62f)
         base = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
-            intArrayOf(
-                Ui.mix(Color.BLACK, a, 0.38f),
-                Ui.darken(a, 0.58f),
-                Ui.darken(a, 0.82f),
-                Color.BLACK
-            ),
+            intArrayOf(top, upper, lower, Color.BLACK),
             floatArrayOf(0f, 0.34f, 0.72f, 1f), Shader.TileMode.CLAMP
         )
         mist = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
-                Ui.withAlpha(Ui.lighten(a, 0.35f), 0.18f),
+                Ui.withAlpha(Ui.lighten(dom, 0.32f), (0.18f * strength).coerceIn(0f, 0.24f)),
                 Color.TRANSPARENT,
-                Ui.withAlpha(Ui.rotateHue(a, 34f), 0.16f),
+                Ui.withAlpha(sec, (0.16f * strength).coerceIn(0f, 0.22f)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.38f, 0.72f, 1f), Shader.TileMode.CLAMP
         )
-        glowTop = RadialGradient(w * 0.15f, h * 0.05f, w * 1.20f, intArrayOf(Ui.withAlpha(Ui.lighten(a, 0.30f), 0.42f), Ui.withAlpha(a, 0.10f), Color.TRANSPARENT), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
-        glowBottom = RadialGradient(w * 0.92f, h * 0.88f, w * 1.10f, intArrayOf(Ui.withAlpha(Ui.rotateHue(a, 38f), 0.28f), Ui.withAlpha(a, 0.04f), Color.TRANSPARENT), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        glowTop = RadialGradient(
+            w * 0.15f, h * 0.05f, w * 1.20f,
+            intArrayOf(
+                Ui.withAlpha(Ui.lighten(dom, 0.26f), (0.42f * strength).coerceIn(0f, 0.55f)),
+                Ui.withAlpha(dom, (0.10f * strength).coerceIn(0f, 0.18f)),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
+        )
+        glowBottom = RadialGradient(
+            w * 0.92f, h * 0.88f, w * 1.10f,
+            intArrayOf(
+                Ui.withAlpha(sec, (0.28f * strength).coerceIn(0f, 0.38f)),
+                Ui.withAlpha(sec, (0.04f * strength).coerceIn(0f, 0.08f)),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+        )
         // This overlay melts the blurred art into the misty song-colour wash.
         fadeShader = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
             intArrayOf(
-                Ui.withAlpha(Ui.darken(a, 0.45f), 0.10f),
-                Ui.withAlpha(Ui.darken(a, 0.55f), 0.28f),
-                Ui.withAlpha(Ui.darken(a, 0.64f), 0.70f),
-                Ui.withAlpha(Ui.darken(a, 0.78f), 0.94f),
+                Ui.withAlpha(Ui.mix(b, dom, 0.12f), 0.10f),
+                Ui.withAlpha(Ui.darken(dom, 0.55f), (0.26f * strength).coerceIn(0.10f, 0.34f)),
+                Ui.withAlpha(Ui.darken(dom, 0.66f), (0.68f * strength).coerceIn(0.30f, 0.80f)),
+                Ui.withAlpha(Ui.darken(dom, 0.80f), 0.93f),
                 Ui.withAlpha(Color.BLACK, 0.98f)
             ),
             floatArrayOf(0f, 0.22f, 0.42f, 0.62f, 1f), Shader.TileMode.CLAMP
         )
-        cachedW = w; cachedH = h; cachedAccent = a
+        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass
     }
 
     private fun buildBlurNode(w: Int, h: Int) {
@@ -190,7 +248,10 @@ class PlayerWashView(context: Context) : View(context) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        if (base == null || cachedW != w || cachedH != h || cachedAccent != accent) buildShaders(w, h)
+        val glass = AppState.settings.glassOpacity
+        if (base == null || cachedW != w || cachedH != h || cachedDom != wash.dom || cachedSec != wash.sec || cachedBase != wash.base || cachedGlass != glass) {
+            buildShaders(w, h)
+        }
         canvas.drawColor(Color.BLACK)
         // 1) Misty song-colour wash base and soft glows.
         paint.shader = base
@@ -231,9 +292,15 @@ class PlayerWashView(context: Context) : View(context) {
         }
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) stopAnimations()
+    }
+
     override fun onDetachedFromWindow() {
         idleAnimator?.cancel()
         idleAnimator = null
+        wash.cancel()
         blurNode = null
         super.onDetachedFromWindow()
     }
@@ -254,26 +321,51 @@ class PlayerHeroArtView(context: Context) : View(context) {
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dst = RectF()
     private var accent = Ui.GREEN
+    private var placeholderDom = Ui.GREEN
+    private var placeholderBase = fallbackBase(Ui.GREEN)
     private var url: String? = null
     private var bitmap: Bitmap? = null
     private var requestedPx = 0
     private var cachedW = 0
     private var cachedH = 0
-    private var cachedAccent = 0
+    private var cachedDom = 0
+    private var cachedBase = 0
     private var cachedTopInset = -1
     private var bgShader: LinearGradient? = null
     private var topScrim: LinearGradient? = null
     private var fadeShader: LinearGradient? = null
     var topInsetPx: Int = 0
 
+    private fun fallbackBase(color: Int): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = (hsv[1] * 0.5f).coerceIn(0f, 0.55f)
+        hsv[2] = 0.10f
+        return Color.HSVToColor(hsv)
+    }
+
     fun setTrack(track: Track?, accentColor: Int) {
         accent = accentColor
+        val pal = if (track != null) ImageLoader.paletteFor(track) else null
+        placeholderDom = pal?.dominant ?: accentColor
+        placeholderBase = pal?.base ?: fallbackBase(accentColor)
         val nextUrl = track?.artUrl.orEmpty()
         if (nextUrl != url) {
             url = nextUrl
             bitmap = null
             requestedPx = 0
             if (nextUrl.isNotEmpty() && width > 0 && height > 0) loadArt(nextUrl)
+        }
+        if (track != null && pal == null && track.artUrl.isNotEmpty()) {
+            val key = track.artUrl
+            ImageLoader.warmPalette(track) { p ->
+                if (url == key && p != null) {
+                    placeholderDom = p.dominant
+                    placeholderBase = p.base
+                    bgShader = null
+                    invalidate()
+                }
+            }
         }
         invalidate()
     }
@@ -305,10 +397,15 @@ class PlayerHeroArtView(context: Context) : View(context) {
     }
 
     private fun buildShaders(w: Int, h: Int) {
-        val a = accent
+        val dom = placeholderDom
+        val b = placeholderBase
         bgShader = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
-            intArrayOf(Ui.lighten(a, 0.24f), Ui.darken(a, 0.42f), Ui.darken(a, 0.72f)),
+            intArrayOf(
+                Ui.mix(b, Ui.lighten(dom, 0.20f), 0.55f),
+                Ui.mix(b, dom, 0.32f),
+                Ui.mix(b, Color.BLACK, 0.45f)
+            ),
             floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
         )
         fadeShader = LinearGradient(
@@ -322,14 +419,16 @@ class PlayerHeroArtView(context: Context) : View(context) {
             intArrayOf(Color.argb(120, 0, 0, 0), Color.TRANSPARENT),
             null, Shader.TileMode.CLAMP
         )
-        cachedW = w; cachedH = h; cachedAccent = a; cachedTopInset = topInsetPx
+        cachedW = w; cachedH = h; cachedDom = dom; cachedBase = b; cachedTopInset = topInsetPx
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        if (bgShader == null || fadeShader == null || cachedW != w || cachedH != h || cachedAccent != accent || cachedTopInset != topInsetPx) buildShaders(w, h)
+        if (bgShader == null || fadeShader == null || cachedW != w || cachedH != h || cachedDom != placeholderDom || cachedBase != placeholderBase || cachedTopInset != topInsetPx) {
+            buildShaders(w, h)
+        }
         val bmp = bitmap
         if (bmp != null) {
             val save = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)

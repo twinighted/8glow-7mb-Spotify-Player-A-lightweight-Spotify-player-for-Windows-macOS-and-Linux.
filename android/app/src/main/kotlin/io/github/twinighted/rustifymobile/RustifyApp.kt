@@ -50,15 +50,12 @@ class RustifyApp : Application() {
         val init = Core.init(this, files, cache, external, device)
         nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
         AppState.loadFromCore()
-        ImageLoader.init(cacheDir)
+        ImageLoader.init(this, cacheDir)
 
-        // Demo preview is never restored across starts. If encrypted tokens exist,
-        // the real session wins; otherwise the app starts signed out.
-        store.demoMode = false
         if (nativeReady) {
-            val restored = Repo.restoreSession()
-            if (restored) store.demoMode = false
-            AppState.signedIn = restored
+            // Home prefetch starts only from the foreground splash in MainActivity,
+            // never from widget, tile or alarm receiver starts in the background.
+            AppState.signedIn = Repo.restoreSession()
         }
     }
 

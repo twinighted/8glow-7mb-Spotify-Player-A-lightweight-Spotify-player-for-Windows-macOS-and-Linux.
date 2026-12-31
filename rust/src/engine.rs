@@ -17,10 +17,9 @@ use rustify_core::auth::login_rejected;
 use rustify_core::catalog::{AlbumRef, ArtistRef, ImageSet, ImageSource, Track};
 use rustify_core::client::ApiClient;
 use rustify_core::login::{self, DevicePoll};
-use rustify_core::proxy::{self, ProxyMode, ProxySettings};
 use rustify_core::spclient::{self, AudioQuality};
-use rustify_core::{canvas, downloads, AuthSession, AudioCache, Pathfinder, SpClient};
-use rustify_player::{Player, PlayerCommand, RepeatMode};
+use rustify_core::{downloads, AuthSession, AudioCache, SpClient};
+use rustify_player::{Player, PlayerCommand, RepeatMode, UpcomingSource};
 
 /// First-party desktop client id used by the Rustify fork for the device login
 /// flow and the audio endpoints.
@@ -66,6 +65,8 @@ static LOGIN: Mutex<Option<LoginFlow>> = Mutex::new(None);
 
 /// Cached JavaVM and TokenBridge class references for the token rotation hook.
 static PERSIST_JNI: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// Cached JavaVM and PlaybackBridge class references for transport-change wakes.
+static PLAYBACK_JNI: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -78,41 +79,20 @@ fn lock_inner(engine: &Engine) -> std::sync::MutexGuard<'_, Inner> {
     engine.inner.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn quality_for(setting: &str) -> AudioQuality {
-    match setting {
-        "320" => AudioQuality::VeryHigh,
-        "160" => AudioQuality::High,
-        "96" => AudioQuality::Normal,
-        _ => AudioQuality::Auto,
-    }
-}
-
-/// Applies our proxy, audio quality and auto-advance settings to the engine.
+/// Applies the fixed 160 kbps audio quality, cache limit and auto-advance
+/// settings to the engine.
 pub fn configure(settings: &Settings) {
-    let proxy_settings = if settings.proxy_type == "http" && !settings.proxy_host.is_empty() {
-        ProxySettings {
-            mode: ProxyMode::Http,
-            host: settings.proxy_host.clone(),
-            port: settings.proxy_port,
-            username: String::new(),
-            password: String::new(),
-        }
-    } else {
-        ProxySettings {
-            mode: ProxyMode::Off,
-            host: String::new(),
-            port: 0,
-            username: String::new(),
-            password: String::new(),
-        }
-    };
-    let _ = proxy::set(proxy_settings);
-    spclient::set_audio_quality(quality_for(&settings.download_quality));
+    spclient::set_audio_quality(AudioQuality::High);
     if let Some(engine) = ENGINE.get() {
+        let limit = u64::from(settings.cache_limit_mb) * 1024 * 1024;
+        let cache = engine.cache.clone();
         let inner = lock_inner(engine);
         if let Some(player) = inner.player.as_ref() {
             player.set_auto_advance(settings.auto_advance);
         }
+        drop(inner);
+        // Pruning walks the cache directory, so it runs outside the player lock.
+        cache.set_max_bytes(limit);
     }
 }
 
@@ -152,9 +132,14 @@ pub fn init(files_dir: &std::path::Path, settings: &Settings) -> Result<(), Stri
 }
 
 /// Hands cpal's Android AAudio backend the JavaVM, the application Context and
-/// the Kotlin `TokenBridge` class. Only called from JNI on Android.
+/// the Kotlin `TokenBridge` / `PlaybackBridge` classes. Only called from JNI on Android.
 #[cfg(target_os = "android")]
-pub fn init_android(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void, token_class: *mut std::ffi::c_void) {
+pub fn init_android(
+    vm: *mut std::ffi::c_void,
+    context: *mut std::ffi::c_void,
+    token_class: *mut std::ffi::c_void,
+    playback_class: *mut std::ffi::c_void,
+) {
     if !vm.is_null() && !context.is_null() {
         unsafe { ndk_context::initialize_android_context(vm, context) };
     }
@@ -164,6 +149,28 @@ pub fn init_android(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void, t
         } else {
             Some((vm as usize, token_class as usize))
         };
+    }
+    if let Ok(mut slot) = PLAYBACK_JNI.lock() {
+        *slot = if vm.is_null() || playback_class.is_null() {
+            None
+        } else {
+            Some((vm as usize, playback_class as usize))
+        };
+    }
+}
+
+/// Tells the Kotlin shell that the native player changed transport (song,
+/// play, pause, seek). Runs on the player thread; Kotlin only posts a refresh.
+fn notify_playback_changed() {
+    let entry = PLAYBACK_JNI.lock().ok().and_then(|slot| *slot);
+    let Some((vm, class)) = entry else { return };
+    let vm = unsafe { jni::JavaVM::from_raw(vm as *mut jni::sys::JavaVM) };
+    let Ok(vm) = vm else { return };
+    let Ok(mut guard) = vm.attach_current_thread() else { return };
+    let env = &mut *guard;
+    let class = unsafe { JClass::from_raw(class as jclass) };
+    if env.call_static_method(class, "onPlaybackChanged", "()V", &[]).is_err() {
+        let _ = env.exception_clear();
     }
 }
 
@@ -615,8 +622,8 @@ fn ensure_player(engine: &Engine) -> Result<(), String> {
     }
     let session = inner.session.clone().ok_or_else(|| "Sign in with Spotify first.".to_string())?;
     let player = Player::spawn_with(session, engine.cache.clone());
+    player.on_playback_change(notify_playback_changed);
     player.set_autoplay(false);
-    player.set_smart_shuffle(false);
     player.set_shuffle(false);
     player.set_foreground(inner.foreground);
     inner.player = Some(player);
@@ -722,8 +729,6 @@ fn track_json(track: &Track, originals: &HashMap<String, Value>) -> Value {
         "durationMs": track.duration_ms,
         "explicit": track.explicit,
         "colorHex": Value::Null,
-        "demo": false,
-        "canvasUrl": Value::Null,
     })
 }
 
@@ -862,6 +867,9 @@ pub fn state() -> String {
     let Some(player) = inner.player.as_ref() else {
         return json!({ "ok": true, "active": false }).to_string();
     };
+    // Acknowledge before reading the newest snapshot so changes racing with
+    // this read wake the listener again.
+    player.acknowledge_playback_change();
     let snap = player.snapshot();
     let duration_ms = if snap.duration_ms > 0 {
         snap.duration_ms
@@ -873,7 +881,21 @@ pub fn state() -> String {
         .upcoming
         .iter()
         .take(MAX_UPCOMING)
-        .map(|item| track_json(&item.track, &inner.originals))
+        .map(|item| {
+            let mut v = track_json(&item.track, &inner.originals);
+            if let Some(obj) = v.as_object_mut() {
+                // Queue rows can move only inside one source (user queue, context or autoplay).
+                let group = match &item.source {
+                    UpcomingSource::UserQueue(_) => "user",
+                    UpcomingSource::Context(_) => "context",
+                    UpcomingSource::Autoplay(_) => "autoplay",
+                };
+                obj.insert("queueGroup".into(), Value::String(group.into()));
+                // Locked rows (repeat-context current song, wrapped repeat rows) never move.
+                obj.insert("queueFixed".into(), Value::Bool(item.move_locked));
+            }
+            v
+        })
         .collect();
     let error = snap.error.as_deref().map(crate::playback_error_info);
     json!({
@@ -887,7 +909,6 @@ pub fn state() -> String {
         "durationMs": duration_ms,
         "volume": snap.volume,
         "shuffle": snap.shuffle,
-        "smartShuffle": snap.smart_shuffle,
         "repeat": repeat_name(snap.repeat),
         "contextUri": snap.context_uri,
         "contextLabel": snap.context_label,
@@ -963,26 +984,49 @@ pub fn remove_download(uri: &str) -> String {
     json!({ "ok": true }).to_string()
 }
 
-/// Looks up the real Canvas loop URL for a track through Spotify's web-player
-/// GraphQL query. Returns an empty URL when Spotify has no Canvas for it.
-pub fn canvas_url(uri: &str) -> String {
+/// Moves one row of the published upcoming queue (context, user queue or
+/// autoplay tail) to a new position.
+pub fn move_upcoming(from: i64, to: i64) -> String {
+    if from < 0 || to < 0 || from > 2000 || to > 2000 {
+        return crate::err("Queue position is out of range.");
+    }
+    with_player(|p| {
+        if from == to {
+            return Err("This song can't move there in the current queue.".to_string());
+        }
+        // Player commands are queued asynchronously, so check the same rules against the
+        // published snapshot before sending: only rows in the same source group can swap,
+        // and the current song pinned by repeat-context never moves.
+        let snap = p.snapshot();
+        let (Some(a), Some(b)) = (snap.upcoming.get(from as usize), snap.upcoming.get(to as usize)) else {
+            return Err("Queue position is out of range.".to_string());
+        };
+        if a.move_locked || b.move_locked {
+            return Err("This song can't move there in the current queue.".to_string());
+        }
+        let same_source = matches!(
+            (&a.source, &b.source),
+            (UpcomingSource::UserQueue(_), UpcomingSource::UserQueue(_))
+                | (UpcomingSource::Context(_), UpcomingSource::Context(_))
+                | (UpcomingSource::Autoplay(_), UpcomingSource::Autoplay(_))
+        );
+        if !same_source {
+            return Err("This song can't move there in the current queue.".to_string());
+        }
+        p.move_upcoming(from as usize, to as usize);
+        Ok(())
+    })
+}
+
+/// Clears the streamed audio cache (and its format notes) while keeping
+/// pinned offline downloads. Returns how many bytes were freed.
+pub fn clear_cache() -> String {
     let Some(engine) = ENGINE.get() else {
-        return crate::err("Playback engine is not ready");
+        return json!({ "ok": true, "freedBytes": 0 }).to_string();
     };
-    let uri = match valid_uri_arg(uri) {
-        Ok(u) => u,
-        Err(e) => return crate::err(&e),
-    };
-    let Some((session, _)) = engine_session(engine) else {
-        return json!({ "ok": true, "url": "" }).to_string();
-    };
-    let result = engine.rt.block_on(async {
-        let pf = Pathfinder::new(ApiClient::from_session(&session));
-        canvas::load_canvas(&pf, uri).await
-    });
-    match result {
-        Ok(Some(info)) => json!({ "ok": true, "url": info.url.unwrap_or_default() }).to_string(),
-        Ok(None) => json!({ "ok": true, "url": "" }).to_string(),
-        Err(e) => crate::err(&friendly_error(&e)),
+    let cache = engine.cache.clone();
+    match cache.clear_streaming() {
+        Ok(freed) => json!({ "ok": true, "freedBytes": freed }).to_string(),
+        Err(_) => crate::err("Could not clear the cache. Try again."),
     }
 }

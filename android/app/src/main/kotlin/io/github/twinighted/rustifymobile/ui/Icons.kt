@@ -107,10 +107,6 @@ object Icons {
                 }
                 canvas.drawPath(a, paint)
             }
-            "canvas" -> {
-                r.set(3f, 5f, 21f, 19f); canvas.drawRoundRect(r, 3.4f, 3.4f, paint)
-                p.moveTo(10f, 9f); p.lineTo(16f, 12f); p.lineTo(10f, 15f); p.close(); canvas.drawPath(p, f)
-            }
             "dj" -> {
                 canvas.drawCircle(9.6f, 13.6f, 6.2f, paint)
                 canvas.drawCircle(9.6f, 13.6f, 1.5f, f)

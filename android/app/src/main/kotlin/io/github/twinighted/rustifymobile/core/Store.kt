@@ -7,34 +7,17 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Plain on-device UI state (not secrets): demo flag, login settings, likes,
- * downloads metadata, recent searches, sleep timer and the last tab.
+ * Plain on-device UI state (not secrets): likes, downloads metadata, recent
+ * searches, sleep timer, last tab and the widget/tile media snapshot.
  */
 class Store(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences("rustify_store", Context.MODE_PRIVATE)
 
-    // Demo preview is a signed-out-only browsing mode. It lives in memory only,
-    // so a stale flag can never survive a restart or override a real sign-in.
-    @Volatile
-    private var demo = false
-
-    var demoMode: Boolean
-        get() = demo
-        set(value) { demo = value }
-
     init {
-        // Drop the old persisted demo flag from earlier versions.
-        if (prefs.contains("demo")) prefs.edit().remove("demo").apply()
+        // Drop old demo and removed-feature flags from earlier versions.
+        prefs.edit().remove("demo").remove("demo_liked_ids").apply()
     }
-
-    var clientId: String
-        get() = prefs.getString("client_id", "") ?: ""
-        set(value) = prefs.edit().putString("client_id", value).apply()
-
-    var redirectUri: String
-        get() = prefs.getString("redirect_uri", DEFAULT_REDIRECT) ?: DEFAULT_REDIRECT
-        set(value) = prefs.edit().putString("redirect_uri", value).apply()
 
     var lastTab: Int
         get() = prefs.getInt("last_tab", 0)
@@ -48,13 +31,14 @@ class Store(context: Context) {
         get() = prefs.getInt("sleep_minutes", 0)
         set(value) = prefs.edit().putInt("sleep_minutes", value).apply()
 
+    /** Volume before the sleep fade, restored after stopping so the next song is audible. */
+    var sleepSavedVolume: Float
+        get() = prefs.getFloat("sleep_volume", 0.8f)
+        set(value) = prefs.edit().putFloat("sleep_volume", value).apply()
+
     var likedIds: MutableSet<String>
         get() = HashSet(prefs.getStringSet("liked_ids", emptySet()) ?: emptySet())
         set(value) = prefs.edit().putStringSet("liked_ids", HashSet(value)).apply()
-
-    var demoLikedIds: MutableSet<String>
-        get() = HashSet(prefs.getStringSet("demo_liked_ids", emptySet()) ?: emptySet())
-        set(value) = prefs.edit().putStringSet("demo_liked_ids", HashSet(value)).apply()
 
     var downloadIds: MutableSet<String>
         get() = HashSet(prefs.getStringSet("download_ids", emptySet()) ?: emptySet())
@@ -70,6 +54,21 @@ class Store(context: Context) {
         recentSearches = (listOf(query) + recentSearches.filter { !it.equals(query, true) }).take(8)
     }
 
+    // ---- Widget / quick settings tile snapshot (written on real playback changes only) ----
+
+    fun writeMediaSnapshot(title: String, artist: String, artUrl: String, playing: Boolean, accent: Int, hasTrack: Boolean) {
+        val o = JSONObject()
+            .put("title", title)
+            .put("artist", artist)
+            .put("artUrl", artUrl)
+            .put("playing", playing)
+            .put("accent", accent)
+            .put("hasTrack", hasTrack)
+        prefs.edit().putString("media_snapshot", o.toString()).apply()
+    }
+
+    fun readMediaSnapshot(): JSONObject? = runCatching { JSONObject(prefs.getString("media_snapshot", "") ?: "") }.getOrNull()
+
     // ---- Downloads (pinned audio in files/audio/pinned plus track metadata, artwork and lyrics) ----
 
     fun downloadsDir(): File = File(appContext.filesDir, "downloads").apply { mkdirs() }
@@ -84,7 +83,6 @@ class Store(context: Context) {
                 .put("album", track.album).put("albumId", track.albumId)
                 .put("artUrl", track.artUrl).put("durationMs", track.durationMs)
                 .put("explicit", track.explicit).put("colorHex", track.colorHex ?: "")
-                .put("demo", track.demo)
                 .put("artFile", artFile?.absolutePath ?: "")
                 .put("savedAt", System.currentTimeMillis())
             if (lyrics != null) {
@@ -147,8 +145,7 @@ class Store(context: Context) {
                         album = o.optString("album"), albumId = o.optString("albumId"),
                         artUrl = art, durationMs = o.optLong("durationMs"),
                         explicit = o.optBoolean("explicit"),
-                        colorHex = o.optString("colorHex").takeIf { it.isNotEmpty() },
-                        demo = o.optBoolean("demo")
+                        colorHex = o.optString("colorHex").takeIf { it.isNotEmpty() }
                     )
                 )
             }
@@ -182,6 +179,9 @@ class Store(context: Context) {
         runCatching { downloadsDir().listFiles()?.forEach { it.delete() } }
         downloadIds = HashSet()
     }
+
+    /** Home cache file lives in filesDir and is small (recent, top, playlists only). */
+    fun homeCacheFile(): File = File(appContext.filesDir, "home-cache.json")
 
     companion object {
         const val DEFAULT_REDIRECT = "rustifymobile://callback"

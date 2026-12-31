@@ -1,0 +1,115 @@
+package io.github.twinighted.rustifymobile.ui
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import io.github.twinighted.rustifymobile.core.AppState
+
+class GlassCard(context: Context) : android.widget.FrameLayout(context) {
+    var accent: Int = Ui.GREEN
+    var cornerDp: Float = 24f
+    var glowStrength: Float = 0.5f
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rect = RectF()
+    private var cachedW = 0
+    private var cachedH = 0
+    private var cachedAccent = 0
+    private var cachedGlass = -1f
+    private var cachedOutline = -1f
+    private var cachedClear = false
+    private var bodyShader: LinearGradient? = null
+    private var highlightShader: LinearGradient? = null
+    private var rimShader: LinearGradient? = null
+
+    init {
+        setWillNotDraw(false)
+    }
+
+    fun applyAccent(color: Int) {
+        if (accent != color) {
+            accent = color
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val dm = resources.displayMetrics.density
+        val r = cornerDp * dm
+        rect.set(0f, 0f, width.toFloat(), height.toFloat())
+        val glass = AppState.settings.glassOpacity
+        val outline = AppState.settings.outlineOpacity
+        val clear = AppState.settings.transparentGlass
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+            if (clear) {
+                val topAlpha = (0.025f + glass * glowStrength * 0.30f).coerceIn(0.02f, 0.28f)
+                val botAlpha = (0.012f + glass * 0.14f).coerceIn(0.01f, 0.16f)
+                bodyShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, topAlpha),
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.04f), botAlpha)
+                    ),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, 0f, 0f, height * 0.46f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f + glass * 0.16f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.90f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.22f * outline),
+                        Ui.withAlpha(Color.WHITE, 0.72f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            } else {
+                val topAlpha = (0.06f + glass * glowStrength * 0.9f).coerceIn(0.06f, 0.62f)
+                val botAlpha = (0.05f + glass * 0.55f).coerceIn(0.04f, 0.42f)
+                bodyShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.25f), topAlpha),
+                        Ui.withAlpha(Ui.mix(Color.BLACK, accent, 0.25f), botAlpha)
+                    ),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                )
+                highlightShader = LinearGradient(
+                    0f, 0f, 0f, height * 0.42f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.10f + glass * 0.18f), Ui.withAlpha(Color.WHITE, 0f)),
+                    null, Shader.TileMode.CLAMP
+                )
+                rimShader = LinearGradient(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.80f * outline),
+                        Ui.withAlpha(Ui.lighten(accent, 0.3f), 0.18f * outline),
+                        Ui.withAlpha(Ui.lighten(accent, 0.55f), 0.62f * outline)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            }
+        }
+        fill.shader = bodyShader
+        canvas.drawRoundRect(rect, r, r, fill)
+        // Top highlight.
+        rect.set(2f * dm, 1.5f * dm, width - 2f * dm, height * 0.42f)
+        fill.shader = highlightShader
+        canvas.drawRoundRect(rect, r, r, fill)
+        fill.shader = null
+        rect.set(0f, 0f, width.toFloat(), height.toFloat())
+        rim.strokeWidth = 1.4f * dm
+        rim.shader = rimShader
+        canvas.drawRoundRect(rect, r, r, rim)
+        rim.shader = null
+    }
+}

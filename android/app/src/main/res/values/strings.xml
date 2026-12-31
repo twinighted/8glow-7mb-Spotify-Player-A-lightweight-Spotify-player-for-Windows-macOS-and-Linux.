@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Rustify Mobile</string>
+    <string name="widget_desc">Song, artwork, play/pause and next for Rustify Mobile</string>
+    <string name="widget_art">Album art</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_next">Next song</string>
 </resources>

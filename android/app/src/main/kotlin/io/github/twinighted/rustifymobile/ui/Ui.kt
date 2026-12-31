@@ -2,11 +2,17 @@ package io.github.twinighted.rustifymobile.ui
 import kotlin.math.pow
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.Gravity
 import android.widget.TextView
+import io.github.twinighted.rustifymobile.core.AppState
 
 /** Shared look-and-feel tokens: Fredoka One, True Black, song colours and glass math. */
 object Ui {
@@ -81,7 +87,7 @@ object Ui {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
 
-    /** Translucent input field used by Search, DJ, Custom CSS and Login. */
+    /** Translucent input field used by Search, DJ, playlist creation and Login. */
     fun glassInput(context: Context, hint: String): android.widget.EditText =
         android.widget.EditText(context).apply {
             typeface = font(context)
@@ -91,35 +97,138 @@ object Ui {
             this.hint = hint
             isSingleLine = true
             includeFontPadding = false
+            val s = AppState.settings
+            val clear = s.transparentGlass
+            val glass = s.glassOpacity
+            val fillAlpha = if (clear) (0.03f + glass * 0.16f).coerceIn(0.02f, 0.20f) else (0.06f + glass * 0.36f).coerceIn(0.05f, 0.34f)
+            val rimAlpha = (0.24f + s.outlineOpacity * 0.42f).coerceIn(0.20f, 0.70f)
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = dp(context, 22f)
-                setColor(withAlpha(mix(WHITE, GREEN, 0.12f), 0.14f))
-                setStroke(dp(context, 1.3f).toInt(), withAlpha(WHITE, 0.42f))
+                setColor(withAlpha(mix(Color.WHITE, Color.BLACK, 0.2f), fillAlpha))
+                setStroke(dp(context, 1.3f).toInt(), withAlpha(WHITE, rimAlpha))
             }
             val px = dp(context, 18f).toInt()
             val py = dp(context, 12f).toInt()
             setPadding(px, py, px, py)
         }
 
-    /** Small glass pill label (badges, tags). */
+    /** Small glass pill label (badges, tags) with a subtle idle sheen and rim breathing. */
     fun pill(context: Context, text: CharSequence, accent: Int, textSizeSp: Float = 11.5f): TextView =
-        TextView(context).apply {
+        PillTextView(context, accent).apply {
             this.text = text
             typeface = font(context)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
-            setTextColor(withAlpha(WHITE, 0.92f))
+            setTextColor(withAlpha(WHITE, 0.94f))
             letterSpacing = 0.08f
             includeFontPadding = false
             gravity = Gravity.CENTER
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(context, 20f)
-                setColor(withAlpha(mix(accent, WHITE, 0.10f), 0.26f))
-                setStroke(dp(context, 1.2f).toInt(), withAlpha(WHITE, 0.55f))
-            }
+            setShadowLayer(4f, 0f, 1f, 0x55000000)
             val px = dp(context, 14f).toInt()
             val py = dp(context, 6f).toInt()
             setPadding(px, py, px, py)
         }
+}
+
+/** Glass pill background with slow idle sheen; text is drawn by TextView on top. */
+private class PillTextView(context: Context, var accent: Int) : TextView(context) {
+    private val dm = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private var shader: LinearGradient? = null
+    private var cachedW = 0
+    private var cachedH = 0
+    private var cachedAccent = 0
+    private var cachedGlass = -1f
+    private var cachedClear = false
+
+    init {
+        setWillNotDraw(false)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) {
+            super.onDraw(canvas)
+            return
+        }
+        val s = AppState.settings
+        val r = h / 2f
+        val glass = s.glassOpacity
+        val outline = s.outlineOpacity
+        val clear = s.transparentGlass
+        val time = GlassMotion.timeSec
+        val idleOn = GlassMotion.enabled()
+        val breath = if (idleOn && GlassMotion.press()) 0.5f + 0.5f * kotlin.math.sin(time * 1.5f + (accent % 17).toFloat()) else 0f
+        rect.set(0f, 0f, w.toFloat(), h.toFloat())
+        if (shader == null || cachedW != w || cachedH != h || cachedAccent != accent || cachedGlass != glass || cachedClear != clear) {
+            cachedW = w; cachedH = h; cachedAccent = accent; cachedGlass = glass; cachedClear = clear
+            val top = if (clear) Color.WHITE else Ui.mix(accent, Color.WHITE, 0.14f)
+            val bottom = if (clear) Color.WHITE else Ui.mix(accent, Color.BLACK, 0.20f)
+            val a = if (clear) (0.06f + glass * 0.30f).coerceIn(0.03f, 0.30f) else (0.20f + glass * 0.70f).coerceIn(0.14f, 0.68f)
+            shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(Ui.withAlpha(top, a), Ui.withAlpha(bottom, a * 0.82f)), null, Shader.TileMode.CLAMP)
+        }
+        // Gentle breathing glow behind the pill while idle.
+        if (breath > 0.005f) {
+            val grow = (1.5f + 2f * breath) * dm
+            rect.set(-grow, -grow, w + grow, h + grow)
+            glow.color = Ui.withAlpha(accent, (0.10f * breath * (0.4f + glass)).coerceIn(0f, 0.22f))
+            canvas.drawRoundRect(rect, r + grow, r + grow, glow)
+            rect.set(0f, 0f, w.toFloat(), h.toFloat())
+        }
+        fill.shader = shader
+        canvas.drawRoundRect(rect, r, r, fill)
+        fill.shader = null
+        // Slow sheen moving across the glass (clipped to the pill).
+        if (idleOn && GlassMotion.ripple()) {
+            val save = canvas.save()
+            val clip = android.graphics.Path()
+            clip.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
+            canvas.clipPath(clip)
+            val period = 6f
+            val phase = (time % period) / period
+            val x = -h + (w + 2f * h) * phase
+            val band = 9f * dm
+            canvas.save()
+            canvas.rotate(-16f, w / 2f, h / 2f)
+            fill.color = Ui.withAlpha(Color.WHITE, (0.08f + glass * 0.10f).coerceIn(0f, 0.20f))
+            canvas.drawRect(x - band, -h.toFloat(), x, h * 2f, fill)
+            fill.color = Ui.withAlpha(Color.WHITE, (0.03f + glass * 0.05f).coerceIn(0f, 0.10f))
+            canvas.drawRect(x - band * 2f, -h.toFloat(), x - band, h * 2f, fill)
+            canvas.restore()
+            canvas.restoreToCount(save)
+        }
+        // Rim with soft idle shimmer.
+        rim.strokeWidth = 1.2f * dm
+        rim.color = Ui.withAlpha(Color.WHITE, (outline * (0.72f + 0.16f * breath)).coerceIn(0f, 0.9f))
+        canvas.drawRoundRect(rect, r, r, rim)
+        if (idleOn && GlassMotion.ripple()) {
+            val shimmer = (0.20f + 0.18f * breath) * (0.45f + glass * 0.7f)
+            val start = (((time * 30f) % 360f) / 360f - 0.10f + 1f) % 1f
+            val end = (start + 0.22f).coerceAtMost(1f)
+            val sweep = android.graphics.SweepGradient(
+                w / 2f, h / 2f,
+                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer.coerceIn(0f, 0.42f)), Color.TRANSPARENT),
+                floatArrayOf(start.coerceIn(0f, 0.99f), ((start + end) / 2f).coerceIn(0.01f, 0.995f), end.coerceIn(0.02f, 1f))
+            )
+            rim.shader = sweep
+            rim.strokeWidth = 1.6f * dm
+            canvas.drawRoundRect(rect, r, r, rim)
+            rim.shader = null
+        }
+        super.onDraw(canvas)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        GlassMotion.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        GlassMotion.unregister(this)
+        super.onDetachedFromWindow()
+    }
 }

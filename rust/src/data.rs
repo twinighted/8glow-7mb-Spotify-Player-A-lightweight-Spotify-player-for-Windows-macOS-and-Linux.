@@ -53,10 +53,20 @@ pub fn request(method: &str, path: &str, body: &str) -> Option<String> {
             | ("GET", "/me/tracks/contains")
             | ("PUT", "/me/tracks")
             | ("DELETE", "/me/tracks")
-    ) || (method == "GET"
-        && (route.starts_with("/playlists/")
-            || route.starts_with("/albums/")
-            || route.starts_with("/artists/")));
+            | ("POST", "/me/playlists")
+    ) || (method == "POST"
+        && route.starts_with("/playlists/")
+        && route.ends_with("/tracks"))
+        || (method == "DELETE"
+            && route.starts_with("/playlists/")
+            && route.ends_with("/tracks"))
+        || (method == "PUT"
+            && route.starts_with("/playlists/")
+            && route.ends_with("/tracks/reorder"))
+        || (method == "GET"
+            && (route.starts_with("/playlists/")
+                || route.starts_with("/albums/")
+                || route.starts_with("/artists/")));
     if !known {
         return None;
     }
@@ -65,14 +75,13 @@ pub fn request(method: &str, path: &str, body: &str) -> Option<String> {
             json!({ "ok": false, "status": 401, "error": "Sign in with Spotify first." }).to_string(),
         );
     };
-    let _ = body;
-    let out = ctx.handle.clone().block_on(serve(ctx, &method, route, query));
+    let out = ctx.handle.clone().block_on(serve(ctx, &method, route, query, body));
     Some(out)
 }
 
-async fn serve(ctx: DataContext, method: &str, route: &str, query: &str) -> String {
+async fn serve(ctx: DataContext, method: &str, route: &str, query: &str, body: &str) -> String {
     let generation = ctx.generation;
-    match tokio::time::timeout(DATA_TIMEOUT, serve_data(ctx, method, route, query)).await {
+    match tokio::time::timeout(DATA_TIMEOUT, serve_data(ctx, method, route, query, body)).await {
         Ok(Ok(data)) => json!({ "ok": true, "status": 200, "data": data }).to_string(),
         Ok(Err(e)) => fail(generation, &e),
         Err(_) => fail(
@@ -87,6 +96,7 @@ async fn serve_data(
     method: &str,
     route: &str,
     query: &str,
+    body: &str,
 ) -> Result<Value, SpotifyError> {
     let api = ApiClient::from_session(&ctx.session);
     let sp = SpClient::new(api.clone());
@@ -214,8 +224,141 @@ async fn serve_data(
             actions::unlike_tracks(&api, &uris).await?;
             Ok(json!({}))
         }
+        ("POST", "/me/playlists") => {
+            let v: Value = serde_json::from_str(body).map_err(|_| bad_request("Invalid playlist details."))?;
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            if name.is_empty() || name.chars().count() > 100 {
+                return Err(bad_request("Enter a playlist name (1 to 100 characters)."));
+            }
+            let desc: String = v
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(300)
+                .collect();
+            let Some(user) = viewer else {
+                return Err(SpotifyError::Status { status: 401, body: "Sign in with Spotify first.".into() });
+            };
+            let uri = actions::create_playlist(&api, user, name, actions::RootlistPosition::Bottom).await?;
+            if !desc.is_empty() {
+                actions::update_playlist_metadata(
+                    &api,
+                    &uri,
+                    actions::PlaylistMetadataUpdate {
+                        name: None,
+                        description: Some(&desc),
+                        clear_description: false,
+                    },
+                )
+                .await?;
+            }
+            Ok(json!({
+                "uri": uri,
+                "id": id_from_uri(&uri, "spotify:playlist:"),
+                "name": name,
+                "description": desc,
+            }))
+        }
+        ("POST", r) if r.starts_with("/playlists/") && r.ends_with("/tracks") => {
+            let id = playlist_id_for(route, "/tracks").ok_or_else(|| bad_request("Invalid playlist."))?;
+            let playlist_uri = format!("spotify:playlist:{id}");
+            let v: Value = serde_json::from_str(body).map_err(|_| bad_request("Pick a song to add."))?;
+            let mut uris: Vec<String> = Vec::new();
+            if let Some(uri) = v.get("uri").and_then(Value::as_str) {
+                uris.push(track_uri(uri));
+            }
+            if let Some(list) = v.get("uris").and_then(Value::as_array) {
+                for item in list.iter().take(100) {
+                    if let Some(uri) = item.as_str() {
+                        uris.push(track_uri(uri));
+                    }
+                }
+            }
+            uris.retain(|u| valid_spotify_track_uri(u));
+            uris.dedup();
+            if uris.is_empty() {
+                return Err(bad_request("Pick a song to add."));
+            }
+            actions::add_to_playlist(&api, &playlist_uri, &uris, actions::PlaylistPosition::Bottom, None).await?;
+            Ok(json!({ "added": uris.len() }))
+        }
+        ("DELETE", r) if r.starts_with("/playlists/") && r.ends_with("/tracks") => {
+            let id = playlist_id_for(route, "/tracks").ok_or_else(|| bad_request("Invalid playlist."))?;
+            let playlist_uri = format!("spotify:playlist:{id}");
+            let uid = query_param(query, "uid").unwrap_or_default();
+            if valid_uid(&uid) {
+                actions::remove_from_playlist(&api, &playlist_uri, &[uid]).await?;
+                return Ok(json!({ "removed": 1 }));
+            }
+            let target = query_param(query, "uri").map(|u| track_uri(&u)).unwrap_or_default();
+            if !valid_spotify_track_uri(&target) {
+                return Err(bad_request("Pick a song to remove."));
+            }
+            let removed = actions::remove_track_from_playlist(&api, &playlist_uri, &target).await?;
+            Ok(json!({ "removed": removed }))
+        }
+        ("PUT", r) if r.starts_with("/playlists/") && r.ends_with("/tracks/reorder") => {
+            let id = playlist_id_for(route, "/tracks/reorder").ok_or_else(|| bad_request("Invalid playlist."))?;
+            let playlist_uri = format!("spotify:playlist:{id}");
+            let v: Value = serde_json::from_str(body).map_err(|_| bad_request("Invalid playlist order."))?;
+            let uid = v.get("uid").and_then(Value::as_str).unwrap_or("");
+            if !valid_uid(uid) {
+                let to = v.get("to").and_then(Value::as_u64).unwrap_or(0);
+                return Err(bad_request(&format!("This song has no row id to move (target {to}).")));
+            }
+            let to = v.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let page = catalog::load_playlist_for(&sp, &api, &playlist_uri, viewer).await?;
+            let Some(from) = page.uids.iter().position(|u| u == uid) else {
+                return Err(bad_request("That song is no longer in this playlist. Refresh and try again."));
+            };
+            let len = page.uids.len();
+            if len < 2 {
+                return Ok(json!({ "moved": false }));
+            }
+            let to = to.min(len - 1);
+            if from == to {
+                return Ok(json!({ "moved": false }));
+            }
+            let mut remaining: Vec<String> = page.uids.iter().filter(|u| u.as_str() != uid).cloned().collect();
+            let insert_at = to.min(remaining.len());
+            let position = if insert_at == 0 {
+                actions::PlaylistPosition::Top
+            } else if insert_at >= remaining.len() {
+                actions::PlaylistPosition::Bottom
+            } else {
+                actions::PlaylistPosition::BeforeUid(remaining[insert_at].clone())
+            };
+            remaining.clear();
+            actions::move_playlist_items(&api, &playlist_uri, &[uid.to_string()], position).await?;
+            Ok(json!({ "moved": true }))
+        }
         _ => handle_detail(&pf, &sp, &api, viewer, route, limit).await,
     }
+}
+
+fn bad_request(msg: &str) -> SpotifyError {
+    SpotifyError::Status { status: 400, body: msg.into() }
+}
+
+fn playlist_id_for<'a>(route: &'a str, suffix: &str) -> Option<&'a str> {
+    let id = route.strip_prefix("/playlists/")?.strip_suffix(suffix)?;
+    if id.is_empty() || id.len() > 64 {
+        return None;
+    }
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        .then_some(id)
+}
+
+fn valid_uid(uid: &str) -> bool {
+    !uid.is_empty() && uid.len() <= 512 && uid.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
+}
+
+fn valid_spotify_track_uri(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix("spotify:track:") else { return false };
+    !rest.is_empty() && uri.len() <= 96 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 async fn handle_detail(
@@ -559,7 +702,6 @@ fn track_json(track: &Track) -> Value {
         },
         "duration_ms": track.duration_ms,
         "explicit": track.explicit,
-        "demo": false,
     });
     if let Some(c) = track.color {
         o["color"] = color_json(Some(c));
@@ -596,7 +738,6 @@ fn recent_track_json(item: &RecentItem) -> Value {
         "album": { "id": "", "uri": "", "name": "", "images": images_json(&item.art) },
         "duration_ms": 0,
         "explicit": false,
-        "demo": false,
     });
     if let Some(c) = item.color {
         o["color"] = color_json(Some(c));
@@ -606,6 +747,21 @@ fn recent_track_json(item: &RecentItem) -> Value {
 
 fn playlist_page_json(page: &PlaylistPage, limit: usize) -> Value {
     let id = id_from_uri(&page.uri, "spotify:playlist:");
+    let items: Vec<Value> = page
+        .tracks
+        .iter()
+        .take(limit)
+        .enumerate()
+        .map(|(i, track)| {
+            let mut o = track_json(track);
+            if let Some(uid) = page.uids.get(i) {
+                if !uid.is_empty() {
+                    o["uid"] = json!(uid);
+                }
+            }
+            o
+        })
+        .collect();
     json!({
         "type": "playlist",
         "id": id,
@@ -617,9 +773,8 @@ fn playlist_page_json(page: &PlaylistPage, limit: usize) -> Value {
         "color": color_json(page.color),
         "tracks": {
             "total": page.total_tracks.max(page.tracks.len() as u64),
-            "items": page.tracks.iter().take(limit).map(track_json).collect::<Vec<_>>(),
+            "items": items,
         },
-        "demo": false,
     })
 }
 
@@ -641,7 +796,6 @@ fn album_page_json(page: &AlbumPage) -> Value {
         "total_tracks": page.tracks.len(),
         "color": color_json(page.color),
         "tracks": { "items": page.tracks.iter().map(track_json).collect::<Vec<_>>() },
-        "demo": false,
     })
 }
 
@@ -658,7 +812,6 @@ fn artist_page_json(page: &ArtistPage) -> Value {
         "followers": { "total": followers },
         "genres": [],
         "color": color_json(page.color),
-        "demo": false,
     })
 }
 
@@ -690,8 +843,7 @@ fn artist_albums_json(page: &ArtistPage) -> Vec<Value> {
             "release_date": release,
             "total_tracks": facts.and_then(|f| f.songs).unwrap_or(0),
             "color": color_json(card.color),
-            "demo": false,
-        }));
+            }));
     }
     out
 }
@@ -706,7 +858,6 @@ fn card_artist_json(card: &Card) -> Value {
         "followers": { "total": 0 },
         "genres": [],
         "color": color_json(card.color),
-        "demo": false,
     })
 }
 
@@ -721,7 +872,6 @@ fn card_album_json(card: &Card) -> Value {
         "release_date": "",
         "total_tracks": 0,
         "color": color_json(card.color),
-        "demo": false,
     })
 }
 
@@ -736,7 +886,6 @@ fn card_playlist_json(card: &Card) -> Value {
         "description": "",
         "tracks": { "total": 0 },
         "color": color_json(card.color),
-        "demo": false,
     })
 }
 
@@ -751,7 +900,6 @@ fn library_playlist_json(item: &LibraryItem) -> Value {
         "description": "",
         "tracks": { "total": item.count.unwrap_or(0) },
         "color": color_json(item.color),
-        "demo": false,
     })
 }
 
@@ -766,7 +914,6 @@ fn library_album_json(item: &LibraryItem) -> Value {
         "release_date": item.year.map(|y| y.to_string()).unwrap_or_default(),
         "total_tracks": 0,
         "color": color_json(item.color),
-        "demo": false,
     })
 }
 
@@ -780,7 +927,6 @@ fn library_artist_json(item: &LibraryItem) -> Value {
         "followers": { "total": 0 },
         "genres": [],
         "color": color_json(item.color),
-        "demo": false,
     })
 }
 
@@ -823,6 +969,13 @@ fn fail(generation: u64, e: &SpotifyError) -> String {
     }
     if raw_status == 404 {
         return json!({ "ok": false, "status": 404, "error": "Spotify could not find this item." }).to_string();
+    }
+    if raw_status == 400 {
+        let msg = match e {
+            SpotifyError::Status { body, .. } if !body.trim().is_empty() => body.trim(),
+            _ => "Spotify could not do that right now. Try again.",
+        };
+        return json!({ "ok": false, "status": 400, "error": msg }).to_string();
     }
     // GraphQL errors and empty pages arrive as `Status { status: 200 }`; report
     // them as transient failures instead of a fake HTTP 200 error.

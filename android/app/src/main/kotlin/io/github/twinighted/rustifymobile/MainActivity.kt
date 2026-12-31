@@ -1,9 +1,12 @@
 package io.github.twinighted.rustifymobile
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,20 +21,20 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Core
+import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Track
-import io.github.twinighted.rustifymobile.core.Ui_Color
 import io.github.twinighted.rustifymobile.ui.BpmPulse
 import io.github.twinighted.rustifymobile.ui.DetailScreen
 import io.github.twinighted.rustifymobile.ui.FullPlayer
 import io.github.twinighted.rustifymobile.ui.GlassButton
 import io.github.twinighted.rustifymobile.ui.GlassCard
+import io.github.twinighted.rustifymobile.ui.GlassMotion
 import io.github.twinighted.rustifymobile.ui.GlassTabBar
 import io.github.twinighted.rustifymobile.ui.HomeScreen
 import io.github.twinighted.rustifymobile.ui.LibraryScreen
 import io.github.twinighted.rustifymobile.ui.LoginScreen
-import io.github.twinighted.rustifymobile.ui.MiniPlayer
 import io.github.twinighted.rustifymobile.ui.Screen
 import io.github.twinighted.rustifymobile.ui.SearchScreen
 import io.github.twinighted.rustifymobile.ui.SettingsScreen
@@ -51,7 +54,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private lateinit var screens: Array<Screen>
     private lateinit var home: HomeScreen
     private lateinit var detail: DetailScreen
-    private lateinit var mini: MiniPlayer
     private lateinit var tabBar: GlassTabBar
     private lateinit var player: FullPlayer
     private lateinit var login: LoginScreen
@@ -69,6 +71,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var lastSnackMessage = ""
     private var playbackDialog: FrameLayout? = null
     private var playbackDialogMessage: TextView? = null
+    private var pendingOpenPlayer = false
 
     private val settingsListener: () -> Unit = { applyLook() }
 
@@ -83,20 +86,28 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onCreate(savedInstanceState)
         app = application as RustifyApp
         Repo.app = app
-        DemoCatalogBridge.sync(app)
         setupWindow()
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
         AppState.addListener(settingsListener)
         buildUi()
         controller.addListener(this)
         app.onSessionExpired = { onExpiredSession() }
+        // Create the splash first so it starts the shared Home request and HomeScreen joins
+        // that same request during the intro, whatever tab was open last.
+        val freshStart = app.consumeFreshStart()
+        if (savedInstanceState == null && freshStart) showSplash()
         selectTab(app.store.lastTab, animate = false)
         applyLook()
         refreshProfileIfNeeded()
         showStartupLogsIfAny()
-        val freshStart = app.consumeFreshStart()
-        if (savedInstanceState == null && freshStart) showSplash()
         registerBackCallback()
+        requestNotificationPermission()
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 206) }
+        }
     }
 
     // These window colour calls are deprecated on Android 15+ where edge-to-edge is the default,
@@ -144,11 +155,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         detail.visibility = View.GONE
         contentHost.addView(detail, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        mini = MiniPlayer(this, controller) { openPlayer() }
-        root.addView(mini, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.BOTTOM
-        })
-
         tabBar = GlassTabBar(this).apply {
             snapshotProvider = { w, h -> captureStrip(w, h) }
             onSelect = { index -> selectTab(index, animate = true) }
@@ -184,20 +190,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         tabBar.bottomInsetPx = bottomInset
         tabBar.requestLayout()
         val tabBarPx = (78f * dm).toInt()
-        val miniPx = (66f * dm).toInt()
-        val gapPx = (8f * dm).toInt()
-        // The mini player sits above the tab bar with a real gap, and only exists when a song is loaded.
-        val miniShown = chromeVisible && controller.state.track != null
-        (mini.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.setMargins((12f * dm).toInt(), 0, (12f * dm).toInt(), bottomInset + tabBarPx + gapPx)
-            mini.layoutParams = lp
-        }
-        // Screens clip their rows at this bottom padding, so no row draws under the mini player
-        // or the tab bar. Without a playing song the mini player space is not reserved.
-        val chromeBase = bottomInset + tabBarPx + if (miniShown) gapPx + miniPx else 0
-        // Never shrink it when an IME inset is reported: some ROMs report a small bottom
-        // IME inset for gesture navigation, which used to cut the last rows.
-        val chromeBottom = maxOf(chromeBase, imeBottom + (8f * dm).toInt())
+        // Screens and detail pages clip their rows at this bottom padding, so no row draws under
+        // the tab bar. Never shrink it when an IME inset is reported: some ROMs report a small
+        // bottom IME inset for gesture navigation, which used to cut the last rows.
+        val chromeBottom = maxOf(bottomInset + tabBarPx, imeBottom + (8f * dm).toInt())
         for (s in screens) s.setInsets(topInset, chromeBottom)
         detail.setInsets(topInset, chromeBottom)
         login.setInsets(topInset, maxOf(bottomInset, imeBottom) + (8f * dm).toInt())
@@ -251,8 +247,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Called by the login screen after the browser pairing is approved. */
     fun onSignedIn(username: String) {
-        // A real session always ends demo preview, even if a stale flag existed.
-        app.store.demoMode = false
         AppState.signedIn = true
         if (username.isNotBlank()) AppState.profileName = username
         login.cancelLogin()
@@ -277,9 +271,19 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         screens[currentTab].onShown()
     }
 
+    /** Every song tap, Play all and Shuffle comes here: playback starts and the full player opens. */
     fun playTracks(tracks: List<Track>, index: Int, contextUri: String? = null) {
+        if (tracks.isEmpty()) return
+        pendingOpenPlayer = true
         controller.playTracks(tracks, index, contextUri)
+        // The first song needs a network round trip; onTrackChanged opens the player when it arrives.
+        if (controller.state.track != null) {
+            pendingOpenPlayer = false
+            openPlayer()
+        }
     }
+
+    internal fun isSplashActive(): Boolean = splash != null
 
     fun openPlayer() {
         if (controller.state.track == null) return
@@ -290,7 +294,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     private fun onPlayerMinimized() {
         setChromeVisible(true)
-        mini.bind()
     }
 
     /** Full-player notices stay visible: inline when no sheet is open, snackbar above an open sheet. */
@@ -305,31 +308,16 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val chrome = if (visible) View.VISIBLE else View.INVISIBLE
         tabBar.visibility = chrome
         contentHost.visibility = chrome
-        mini.visibility = if (!visible) View.INVISIBLE else if (controller.state.track != null) View.VISIBLE else View.GONE
         applyInsets()
         updateBpmPulse()
     }
 
     // ---- Session actions ----
 
-    fun enterDemo() {
-        // Full sign-out first: clears core tokens, the encrypted TokenStore and caches.
-        Repo.signOut()
-        app.store.demoMode = true
-        AppState.signedIn = false
-        AppState.profileName = ""
-        DemoCatalogBridge.sync(app)
-        controller.resetForSession()
-        onSessionChanged()
-        showSnack("Demo preview on · no audio")
-    }
-
     fun signOut() {
         Repo.signOut()
-        app.store.demoMode = false
         AppState.signedIn = false
         AppState.profileName = ""
-        DemoCatalogBridge.clearLikes()
         controller.resetForSession()
         onSessionChanged()
         showSnack("Signed out")
@@ -343,6 +331,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun onSessionChanged() {
+        pendingOpenPlayer = false
         dismissPlaybackError()
         AppState.notifyChanged()
         home.reload()
@@ -354,7 +343,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun refreshProfileIfNeeded() {
-        if (!AppState.signedIn || Repo.isDemo || !app.nativeReady) return
+        if (!AppState.signedIn || !app.nativeReady) return
         Repo.bg {
             val res = Repo.api("GET", "/me")
             val name = res.asObject()?.optString("display_name").orEmpty()
@@ -367,35 +356,29 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     // ---- Look ----
 
+    /** Song palette accent; green only when nothing is playing. */
     private fun currentAccent(): Int {
-        val s = AppState.settings
-        if (s.pulseMode == "custom") {
-            Ui_Color.parse(s.customColor)?.let { return Ui_Color.normalize(it) }
-        }
-        val t = controller.state.track
-        return if (t != null) io.github.twinighted.rustifymobile.core.ImageLoader.accentFor(t) else Ui.GREEN
+        val t = controller.state.track ?: return Ui.GREEN
+        return ImageLoader.accentFor(t)
     }
 
     private fun applyLook() {
+        val t = controller.state.track
         val accent = currentAccent()
-        screenBg.applyAccent(accent)
+        if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.GREEN)
         tabBar.applyAccent(accent)
         for (s in screens) s.applyAccent(accent)
         detail.applyLookAccent(accent)
-        // Glass and outline opacity changes must repaint every glass view, not only the accent.
+        // Glass, outline and transparency changes must repaint every glass view, not only the accent.
         tabBar.invalidate()
         invalidateTree(contentHost)
         screenBg.invalidate()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
-        if (::mini.isInitialized) {
-            invalidateTree(mini)
-            val playerOpen = ::player.isInitialized && player.isOpen
-            if (!playerOpen && controller.state.track != null) mini.bind()
-        }
         if (::player.isInitialized && player.isOpen) {
             invalidateTree(player)
             player.bindTrack()
         }
+        GlassMotion.onSettingsChanged()
         updateBpmPulse()
     }
 
@@ -412,6 +395,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val sv = SplashView(this)
         splash = sv
         root.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Start the one shared Home request with the splash, whatever tab opens. Home joins
+        // it or reads its fresh result. Idle glass motion stays off behind the splash so
+        // only the intro draws frames.
+        if (AppState.signedIn) Repo.prefetchHome()
+        GlassMotion.setForeground(false)
+        BpmPulse.stop()
         sv.start { removeSplash() }
         root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -425,6 +414,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun removeSplash() {
         splash?.let { runCatching { root.removeView(it) } }
         splash = null
+        GlassMotion.setForeground(resumed)
+        home.onSplashFinished()
         updateBpmPulse()
     }
 
@@ -432,7 +423,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun updateBpmPulse() {
         val s = controller.state
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
-            AppState.settings.bpmPulse && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 220f
+            AppState.settings.animations && AppState.settings.bpmPulse &&
+            s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 220f
         if (on) {
             BpmPulse.start(s.bpm) { controller.positionMs() }
         } else {
@@ -452,15 +444,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         } else if (!app.nativeReady) {
             showLogOverlay(
                 "Rust core is not available",
-                "The Rust core did not load: ${Native.loadError ?: "unknown error"}.\n\nSpotify sign in needs the Rust core. You can still browse the demo preview.",
+                "The Rust core did not load: ${Native.loadError ?: "unknown error"}.\n\nSpotify sign in needs the Rust core.",
                 "Core unavailable",
-                showClear = false,
-                offerDemo = true
+                showClear = false
             )
         }
     }
 
-    private fun showLogOverlay(title: String, text: String, heading: String, showClear: Boolean, offerDemo: Boolean = false) {
+    private fun showLogOverlay(title: String, text: String, heading: String, showClear: Boolean) {
         dismissOverlay()
         val scrim = FrameLayout(this).apply { setBackgroundColor(0xCC000000.toInt()) }
         val card = GlassCard(this).apply { cornerDp = 26f; accent = Ui.GREEN }
@@ -504,20 +495,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             }
         }
         row.addView(close)
-        if (offerDemo) {
-            val demo = GlassButton(this).apply {
-                configure(null, "Demo preview", 42f, false, Ui.GREEN)
-                textSp = 13f
-                contentDescription = "Open the demo preview"
-                action = {
-                    dismissOverlay()
-                    enterDemo()
-                }
-            }
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.leftMargin = (6f * dm).toInt()
-            row.addView(demo, lp)
-        }
         val lpRow = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpRow.topMargin = (10f * dm).toInt()
         col.addView(row, lpRow)
@@ -559,7 +536,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
         val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            setMargins((20f * dm).toInt(), 0, (20f * dm).toInt(), bottomInset + (158f * dm).toInt())
+            setMargins((20f * dm).toInt(), 0, (20f * dm).toInt(), bottomInset + (128f * dm).toInt())
         }
         root.addView(tv, lp)
         snackbar = tv
@@ -610,6 +587,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onResume()
         resumed = true
         Core.setForeground(true)
+        GlassMotion.setForeground(splash == null)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, 1000L)
         updateBpmPulse()
@@ -617,7 +595,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onPause() {
         resumed = false
+        GlassMotion.setForeground(false)
         BpmPulse.stop()
+        screenBg.stopAnimations()
+        if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
         Core.setForeground(false)
         super.onPause()
@@ -625,7 +606,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onStop() {
         controller.setVisible(false)
+        GlassMotion.setForeground(false)
         BpmPulse.stop()
+        screenBg.stopAnimations()
         login.onHostPause()
         hideSnack()
         main.removeCallbacksAndMessages(null)
@@ -633,7 +616,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onDestroy() {
+        GlassMotion.setForeground(false)
         BpmPulse.stop()
+        screenBg.stopAnimations()
         controller.removeListener(this)
         AppState.removeListener(settingsListener)
         app.onSessionExpired = null
@@ -646,7 +631,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) io.github.twinighted.rustifymobile.core.ImageLoader.clearMemory()
+        if (level >= TRIM_MEMORY_RUNNING_LOW) ImageLoader.clearMemory()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -657,25 +642,27 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     // ---- PlayerController.Listener ----
 
     override fun onTrackChanged() {
-        val accent = currentAccent()
-        screenBg.applyAccent(accent)
-        tabBar.applyAccent(accent)
-        for (s in screens) s.applyAccent(accent)
-        if (!player.isOpen) mini.bind()
-        applyInsets()
+        applyLook()
         player.bindTrack()
+        applyInsets()
         updateBpmPulse()
+        if (pendingOpenPlayer && controller.state.track != null) {
+            pendingOpenPlayer = false
+            openPlayer()
+        }
+    }
+
+    override fun onAppearanceChanged() {
+        applyLook()
     }
 
     override fun onPlaybackChanged() {
-        mini.updatePlayback()
         if (player.isOpen) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
         updateBpmPulse()
     }
 
     override fun onProgress() {
-        if (mini.visibility == View.VISIBLE) mini.onProgress()
         if (player.isOpen) player.onProgress()
     }
 
@@ -688,11 +675,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onError(message: String) {
+        if (controller.state.track == null) pendingOpenPlayer = false
         showPlayerNotice(message)
     }
 
     override fun onPlaybackErrorChanged() {
         val message = controller.playbackError
+        if (message != null) pendingOpenPlayer = false
         if (message == null) dismissPlaybackError() else showPlaybackError(message)
     }
 
@@ -763,16 +752,5 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         playbackDialog?.let { runCatching { root.removeView(it) } }
         playbackDialog = null
         playbackDialogMessage = null
-    }
-}
-
-/** Keeps the demo catalog's like set in sync with on-device storage. */
-private object DemoCatalogBridge {
-    fun sync(app: RustifyApp) {
-        io.github.twinighted.rustifymobile.core.DemoCatalog.likedIds = app.store.demoLikedIds
-    }
-
-    fun clearLikes() {
-        io.github.twinighted.rustifymobile.core.DemoCatalog.likedIds = emptySet()
     }
 }

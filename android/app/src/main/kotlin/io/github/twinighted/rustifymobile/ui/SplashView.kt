@@ -11,36 +11,48 @@ import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 
 /**
- * Fresh-start shader splash (the sakura idea). A GPU-only AGSL background draws
- * a turning green/mint/pink/teal vortex, soft centre rays, caustic light lines
- * and two layers of twinkling round stars. Over it, five green notes and eight
- * pink leaves orbit fast on different rings, spin, merge in the centre, and the
- * green Spotify mark snaps in with overshoot, ripple rings and ~140 green dots.
- * Everything then fades to pure black while the calm logo waits for the UI.
+ * Fresh-start aurora burst splash (the user's pick).
  *
- * Frame callbacks run only during the intro and the short exit fade. While the
- * logo holds (UI not ready yet) or when the window is hidden/screen off, no
- * callback or timer runs.
+ * A full-screen AGSL shader paints turning green, mint, pink and teal light rays,
+ * bright caustic lines and two layers of twinkling round stars on black. Nine
+ * light streaks spiral into the centre in the first 0.72 s. Then the Spotify mark
+ * (green #1ED760 circle, three black waves) snaps in with overshoot, a green glow
+ * blooms and lets go, four white/mint/pink shock rings expand, and about 170
+ * glowing particles burst outward. The mark keeps beating in a quick pulse
+ * (1 -> 1.08 -> 0.985, settling toward 1 by 4.2 s) while its green glow pumps
+ * gently and five glowing sparks (white, mint, pink, gold) orbit it on rings of
+ * about 152, 252 and 336 px (on a 1080-wide reference screen). Everything fades
+ * to black by 4.2 s with the calm mark held until the UI is ready.
+ *
+ * The shader compiles once and has a gradient fallback. Frame callbacks run only
+ * during the intro and the short exit fade; after 4.2 s they stop while the calm
+ * logo waits, and they stop at once when the window is hidden or screen off.
  */
 class SplashView(context: Context) : View(context) {
     companion object {
-        private const val MERGE_START = 1120f
-        private const val MERGE_END = 1640f
-        private const val LOGO_START = 1540f
-        private const val LOGO_POP_MS = 520f
-        private const val RING_START = 1760f
-        private const val RING_MS = 680f
-        private const val DOT_START = 1850f
-        private const val DOT_MS = 900f
-        private const val FADE_START = 2460f
-        private const val FADE_MS = 660f
-        private const val HOLD_AT = FADE_START + FADE_MS
-        private const val EXIT_MS = 260f
-        private const val DOT_COUNT = 140
+        private const val STREAK_END = 720f
+        private const val LOGO_START = 720f
+        private const val LOGO_POP_MS = 720f
+        private const val BEAT_START = 1440f
+        private const val BEAT_PERIOD_MS = 580f
+        private const val HOLD_AT = 4200f
+        private const val FADE_START = 3200f
+        private const val RING_START = 760f
+        private const val RING_MS = 820f
+        private const val BURST_START = 790f
+        private const val BURST_MS = 1250f
+        private const val EXIT_MS = 220f
+        private const val STREAK_COUNT = 9
+        private const val PARTICLE_COUNT = 170
+        private const val SPARK_COUNT = 5
 
         val AGSL = """
             uniform float2 uRes;
@@ -55,60 +67,69 @@ class SplashView(context: Context) : View(context) {
                 float m = min(uRes.x, uRes.y);
                 float2 uv = (p - 0.5 * uRes) / m;
                 float r = length(uv) * 2.0;
-                if (r > 1.62) {
+                if (r > 1.9) {
                     return half4(0.0, 0.0, 0.0, 1.0);
                 }
                 float ang = atan(uv.y, uv.x);
-                float a = ang + uTime * 1.35 * (1.35 - 0.65 * smoothstep(0.05, 0.95, r)) + r * 2.6;
-                float swirl = 0.5 + 0.5 * sin(a * 2.0 + r * 7.0 - uTime * 2.4);
-                float swirl2 = 0.5 + 0.5 * sin(a * 3.0 - r * 5.0 + uTime * 1.8);
+                float t = uTime;
                 float3 green = float3(0.118, 0.843, 0.376);
                 float3 mint = float3(0.55, 1.0, 0.82);
                 float3 pink = float3(1.0, 0.43, 0.70);
                 float3 teal = float3(0.06, 0.86, 0.78);
-                float3 col = mix(green, teal, smoothstep(0.0, 1.0, swirl));
-                col = mix(col, pink, smoothstep(0.35, 1.0, swirl2) * smoothstep(0.12, 0.78, r) * 0.78);
-                col = mix(col, mint, exp(-r * 4.4) * 0.55);
-                float body = smoothstep(1.42, 0.12, r);
-                col *= (0.20 + 0.80 * body) * (0.58 + 0.42 * swirl);
-                // Soft rays from the centre and bright caustics, using repeated products instead of pow.
-                float ray1 = max(0.0, sin(ang * 7.0 + uTime * 1.5 + r * 4.0 * sin(uTime * 0.7)));
-                float ray1_2 = ray1 * ray1;
-                float ray1_4 = ray1_2 * ray1_2;
-                col += mix(mint, float3(1.0), 0.35) * (ray1_4 * ray1) * exp(-r * 2.6) * 0.42;
-                float ray2 = max(0.0, sin(ang * 11.0 - uTime * 1.9 + 1.3));
-                float ray2_2 = ray2 * ray2;
-                float ray2_4 = ray2_2 * ray2_2;
-                float ray2_8 = ray2_4 * ray2_4;
-                col += pink * (ray2_8 * ray2) * exp(-r * 3.4) * 0.24;
-                float c1 = sin(uv.x * 18.0 + sin(uv.y * 11.0 + uTime * 1.3) * 2.4 + uTime * 0.8);
-                float c2 = sin(uv.y * 21.0 - sin(uv.x * 13.0 - uTime * 1.1) * 2.2 - uTime * 0.6);
-                float k1 = 1.0 - abs(c1);
+                float3 col = float3(0.0);
+
+                // Turning aurora light rays from the centre.
+                float r1 = max(0.0, sin(ang * 5.0 + t * 0.9 + r * 3.0 * sin(t * 0.6)));
+                float r1_2 = r1 * r1;
+                float r1_4 = r1_2 * r1_2;
+                float3 c1col = mix(green, teal, 0.5 + 0.5 * sin(t * 0.7 + r * 2.0));
+                col += c1col * (r1_4 * r1) * exp(-r * 1.8) * 0.55;
+
+                float r2 = max(0.0, sin(ang * 8.0 - t * 1.3 + 1.7));
+                float r2_2 = r2 * r2;
+                float r2_4 = r2_2 * r2_2;
+                float3 c2col = mix(pink, mint, 0.5 + 0.5 * sin(t * 0.5 + ang));
+                col += c2col * (r2_4 * r2) * exp(-r * 2.4) * 0.38;
+
+                float r3 = max(0.0, sin(ang * 13.0 + t * 1.7 + r * 5.0 * sin(t * 0.4)));
+                float r3_2 = r3 * r3;
+                float r3_4 = r3_2 * r3_2;
+                float3 c3col = mix(teal, pink, 0.5 + 0.5 * sin(t * 0.8));
+                col += c3col * (r3_4 * r3) * exp(-r * 3.2) * 0.25;
+
+                // Bright caustic light lines.
+                float ca1 = sin(uv.x * 16.0 + sin(uv.y * 9.0 + t * 1.1) * 2.2 + t * 0.7);
+                float ca2 = sin(uv.y * 19.0 - sin(uv.x * 11.0 - t * 0.9) * 2.0 - t * 0.5);
+                float k1 = 1.0 - abs(ca1);
                 float k1_2 = k1 * k1;
                 float k1_4 = k1_2 * k1_2;
                 float k1_8 = k1_4 * k1_4;
-                float k2 = 1.0 - abs(c2);
+                float k2 = 1.0 - abs(ca2);
                 float k2_2 = k2 * k2;
                 float k2_4 = k2_2 * k2_2;
-                float k2_8 = k2_4 * k2_4;
-                float caustic = (k1_8 * k1_8) + 0.75 * (k2_8 * k2_8 * k2_2);
-                col += mix(mint, float3(1.0), 0.55) * caustic * smoothstep(1.0, 0.15, r) * 0.55;
+                float caustic = (k1_8 * k1_8) + 0.7 * (k2_4 * k2_4 * k2_2);
+                col += mix(mint, float3(1.0), 0.55) * caustic * (1.0 - smoothstep(0.12, 1.15, r)) * 0.45;
+
+                // Soft aurora haze around the centre.
+                col += mix(green, mint, 0.45) * exp(-r * 3.2) * 0.35;
+
                 // Two layers of twinkling round stars.
                 float stars = 0.0;
                 for (int layer = 0; layer < 2; layer++) {
-                    float cells = (layer == 0) ? 11.0 : 19.0;
+                    float cells = (layer == 0) ? 12.0 : 21.0;
                     float2 g = uv * cells + float2(layer * 3.7, layer * 5.1);
                     float2 cell = floor(g);
                     float2 f = fract(g) - 0.5;
                     float n = hash21(cell + float2(layer * 7.3, 1.9));
                     float2 off = (float2(fract(n * 13.7), fract(n * 7.3)) - 0.5) * 0.62;
                     float d = length(f - off);
-                    float tw = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * (2.6 + layer * 1.7) + n * 6.2831));
+                    float tw = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * (2.6 + layer * 1.7) + n * 6.2831));
                     float size = (layer == 0) ? 0.055 : 0.038;
-                    stars += smoothstep(size, 0.0, d) * tw * ((layer == 0) ? 0.75 : 0.55);
+                    stars += (1.0 - smoothstep(0.0, size, d)) * tw * ((layer == 0) ? 0.75 : 0.55);
                 }
                 col += float3(0.92, 1.0, 0.96) * stars;
-                col *= smoothstep(1.62, 0.32, r);
+
+                col *= 1.0 - smoothstep(0.35, 1.9, r);
                 col *= (1.0 - clamp(uFade, 0.0, 1.0));
                 return half4(col, 1.0);
             }
@@ -118,9 +139,13 @@ class SplashView(context: Context) : View(context) {
     private val dm = resources.displayMetrics.density
     private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val logoPop = OvershootInterpolator(2.4f)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val logoPop = OvershootInterpolator(2.2f)
     private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
 
     private var shader: RuntimeShader? = null
@@ -129,33 +154,56 @@ class SplashView(context: Context) : View(context) {
     private var fallbackW = 0
     private var fallbackH = 0
 
-    // Small sprites are drawn once. Per-frame work is only matrix placement and blips.
-    private val noteGreen = makeNoteSprite(0xFF1ED760.toInt())
-    private val noteMint = makeNoteSprite(0xFF7BFFC0.toInt())
-    private val leafPink = makeLeafSprite(0xFFFF6FB5.toInt())
-    private val leafLight = makeLeafSprite(0xFFFF9CCB.toInt())
+    // Small sprites are drawn once. Per-frame work is only matrix placement and a few blips.
     private val logoMark = makeLogoSprite()
+    private val sparkSprites: Array<Bitmap> = arrayOf(
+        makeSparkSprite(0xFFFFFFFF.toInt()),
+        makeSparkSprite(0xFF7BFFC0.toInt()),
+        makeSparkSprite(0xFFFF6FB5.toInt()),
+        makeSparkSprite(0xFFFFD36E.toInt())
+    )
+    private val particleSprites: Array<Bitmap> = arrayOf(
+        makeSparkSprite(0xFFFFFFFF.toInt()),
+        makeSparkSprite(0xFF7BFFC0.toInt()),
+        makeSparkSprite(0xFFFF6FB5.toInt()),
+        makeSparkSprite(0xFFFFD36E.toInt()),
+        makeSparkSprite(0xFF1ED760.toInt())
+    )
 
-    private val noteRings = floatArrayOf(0.19f, 0.28f, 0.36f, 0.43f, 0.24f)
-    private val noteSpeeds = floatArrayOf(7.6f, -6.4f, 8.8f, -5.8f, 9.4f)
-    private val noteSpins = floatArrayOf(4.2f, -3.6f, 5.2f, -4.6f, 3.8f)
-    private val noteStarts = floatArrayOf(0.2f, 1.5f, 2.9f, 4.3f, 5.4f)
-    private val noteSizes = floatArrayOf(42f, 36f, 44f, 34f, 38f)
-    private val noteSprites = arrayOf(noteGreen, noteGreen, noteMint, noteGreen, noteMint)
+    // 9 light streaks: start angle, start radius factor, turns, color and width.
+    private val streakStarts = FloatArray(STREAK_COUNT) { i -> (i * 2.399963f) % (Math.PI.toFloat() * 2f) }
+    private val streakRadii = floatArrayOf(0.78f, 0.64f, 0.86f, 0.70f, 0.58f, 0.82f, 0.66f, 0.90f, 0.74f)
+    private val streakTurns = floatArrayOf(1.55f, -1.25f, 1.85f, -1.45f, 1.15f, -1.75f, 1.35f, -1.60f, 1.70f)
+    private val streakColors = intArrayOf(
+        0xFF1ED760.toInt(), 0xFF7BFFC0.toInt(), 0xFFFF6FB5.toInt(),
+        0xFF22E0D0.toInt(), 0xFFDFFFF0.toInt(), 0xFFFFFFFF.toInt(),
+        0xFFFF8FCB.toInt(), 0xFF1ED760.toInt(), 0xFF7BFFC0.toInt()
+    )
+    private val streakWidths = floatArrayOf(3.4f, 2.6f, 3.0f, 2.4f, 3.6f, 2.2f, 3.2f, 2.8f, 2.5f)
 
-    private val leafRings = floatArrayOf(0.15f, 0.26f, 0.32f, 0.22f, 0.38f, 0.30f, 0.41f, 0.17f)
-    private val leafSpeeds = floatArrayOf(-7.0f, 6.6f, -8.4f, 7.8f, -6.2f, 8.9f, -5.6f, 7.2f)
-    private val leafSpins = floatArrayOf(5.6f, -4.8f, 6.4f, -5.4f, 4.6f, -6.2f, 5.0f, -4.2f)
-    private val leafStarts = floatArrayOf(0.5f, 2.1f, 3.4f, 4.6f, 5.8f, 1.1f, 2.7f, 0.0f)
-    private val leafSizes = floatArrayOf(31f, 26f, 34f, 28f, 36f, 30f, 27f, 33f)
-    private val leafSprites = arrayOf(leafPink, leafLight, leafPink, leafLight, leafPink, leafLight, leafPink, leafLight)
+    // 4 shock rings: delay, growth, colour and starting stroke width.
+    private val ringColors = intArrayOf(Color.WHITE, 0xFF7BFFC0.toInt(), 0xFFFF6FB5.toInt(), Color.WHITE)
+    private val ringDelays = floatArrayOf(0f, 120f, 240f, 360f)
+    private val ringGrowth = floatArrayOf(1.05f, 0.78f, 0.62f, 0.45f)
 
-    private val dotAngle = FloatArray(DOT_COUNT)
-    private val dotSpeed = FloatArray(DOT_COUNT)
-    private val dotSize = FloatArray(DOT_COUNT)
-    private val dotShade = IntArray(DOT_COUNT)
-    private val dotColors = intArrayOf(0xFF1ED760.toInt(), 0xFF7BFFC0.toInt(), 0xFFB6FFD9.toInt())
+    // 170 glow particles.
+    private val particleAngle = FloatArray(PARTICLE_COUNT)
+    private val particleSpeed = FloatArray(PARTICLE_COUNT)
+    private val particleSize = FloatArray(PARTICLE_COUNT)
+    private val particleSprite = IntArray(PARTICLE_COUNT)
+    private val particleSpin = FloatArray(PARTICLE_COUNT)
+
+    // 5 orbiting sparks: rings 152, 252, 336 px on a 1080 reference screen.
+    private val sparkSpritesForOrbit = intArrayOf(0, 1, 2, 3, 1)
+    private val sparkRadiiRef = floatArrayOf(152f, 252f, 336f, 152f, 252f)
+    private val sparkAngles = floatArrayOf(0.4f, 2.3f, 4.1f, 5.4f, 1.2f)
+    private val sparkSpeeds = floatArrayOf(1.55f, -1.05f, 0.78f, -1.75f, 1.25f)
+    private val sparkSizes = floatArrayOf(22f, 28f, 34f, 20f, 26f)
+
     private val scratch = RectF()
+    private var minDim = 1f
+    private var cx = 0f
+    private var cy = 0f
 
     private var startNs = 0L
     private var exitStartNs = 0L
@@ -176,17 +224,23 @@ class SplashView(context: Context) : View(context) {
     }
 
     init {
-        isClickable = false
-        var seed = 0x5EED1234L
+        // The splash covers the whole window and must swallow every touch: nothing under it
+        // (Home cards, tab bar, buttons) may react while the intro is on screen.
+        isClickable = true
+        isFocusable = true
+        contentDescription = "Rustify splash"
+        setOnTouchListener { _, _ -> true }
+        var seed = 0x5EED4201L
         fun next(): Float {
             seed = (seed * 1664525L + 1013904223L) and 0xFFFFFFFFL
-            return (seed / 4294967296f)
+            return seed / 4294967296f
         }
-        for (i in 0 until DOT_COUNT) {
-            dotAngle[i] = next() * (Math.PI.toFloat() * 2f)
-            dotSpeed[i] = 0.35f + next() * 0.95f
-            dotSize[i] = 0.55f + next() * 0.85f
-            dotShade[i] = (next() * 3f).toInt().coerceIn(0, 2)
+        for (i in 0 until PARTICLE_COUNT) {
+            particleAngle[i] = next() * (Math.PI.toFloat() * 2f) + (i % 3) * 0.13f
+            particleSpeed[i] = 0.45f + next() * 1.05f
+            particleSize[i] = 15f + next() * 21f
+            particleSprite[i] = (next() * 5f).toInt().coerceIn(0, 4)
+            particleSpin[i] = (next() - 0.5f) * 1.4f
         }
     }
 
@@ -223,7 +277,6 @@ class SplashView(context: Context) : View(context) {
 
     private fun onFrame() {
         if (finished) return
-        val elapsed = ((System.nanoTime() - startNs) / 1_000_000f)
         if (exiting) {
             val exitT = ((System.nanoTime() - exitStartNs) / 1_000_000f / EXIT_MS).coerceIn(0f, 1f)
             if (exitT >= 1f) {
@@ -234,6 +287,7 @@ class SplashView(context: Context) : View(context) {
             postFrame()
             return
         }
+        val elapsed = (System.nanoTime() - startNs) / 1_000_000f
         if (elapsed >= HOLD_AT) {
             invalidate()
             if (uiReady) {
@@ -267,6 +321,8 @@ class SplashView(context: Context) : View(context) {
         postFrame()
     }
 
+    override fun onTouchEvent(event: MotionEvent): Boolean = true
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == View.VISIBLE) {
@@ -297,14 +353,17 @@ class SplashView(context: Context) : View(context) {
         val elapsed = if (startNs != 0L) (now - startNs) / 1_000_000f else 0f
         val exitingNow = exiting
         val exitT = if (exitingNow) ((now - exitStartNs) / 1_000_000f / EXIT_MS).coerceIn(0f, 1f) else 0f
+        cx = w / 2f
+        cy = h / 2f
+        minDim = minOf(w, h).coerceAtLeast(1f)
+
         val fadeT = smoothstep(FADE_START, HOLD_AT, elapsed)
         val fadeLeft = 1f - fadeT
-        val minDim = minOf(w, h)
-        val cx = w / 2f
-        val cy = h / 2f
+        val logoSize = minDim * 0.34f
+        val logoR = logoSize / 2f
 
-        // 1) Full-screen GPU shader. Once the fade has reached black it is not drawn at all.
-        if (elapsed < HOLD_AT && fadeT < 0.999f) {
+        // 1) Full-screen GPU aurora shader. It is not drawn once it reaches black.
+        if (!exitingNow && elapsed < HOLD_AT && fadeT < 0.999f) {
             if (!shaderTried) {
                 shaderTried = true
                 shader = runCatching { RuntimeShader(AGSL) }.getOrNull()
@@ -319,11 +378,12 @@ class SplashView(context: Context) : View(context) {
                 shaderPaint.shader = null
             } else {
                 if (fallbackGradient == null || fallbackW != width || fallbackH != height) {
-                    fallbackW = width; fallbackH = height
+                    fallbackW = width
+                    fallbackH = height
                     fallbackGradient = RadialGradient(
                         cx, cy, minDim * 0.72f,
-                        intArrayOf(0xFF2DE39A.toInt(), 0xFF1ED760.toInt(), 0xFFFF6FB5.toInt(), Color.BLACK),
-                        floatArrayOf(0f, 0.35f, 0.68f, 1f), Shader.TileMode.CLAMP
+                        intArrayOf(0xFF7BFFC0.toInt(), 0xFF1ED760.toInt(), 0xFFFF6FB5.toInt(), 0xFF112A22.toInt(), Color.BLACK),
+                        floatArrayOf(0f, 0.28f, 0.58f, 0.82f, 1f), Shader.TileMode.CLAMP
                     )
                 }
                 shaderPaint.shader = fallbackGradient
@@ -334,102 +394,153 @@ class SplashView(context: Context) : View(context) {
             }
         }
 
-        // 2) Five green notes and eight pink leaves orbit, spin and merge.
-        if (elapsed < MERGE_END) {
-            val merge = smoothstep(MERGE_START, MERGE_END, elapsed)
-            val shrink = 1f - merge
-            val alpha = (1f - smoothstep(MERGE_START + 120f, MERGE_END, elapsed)).coerceIn(0f, 1f)
-            drawOrbit(canvas, noteSprites, noteRings, noteSpeeds, noteSpins, noteStarts, noteSizes, elapsed, minDim, cx, cy, shrink, alpha)
-            drawOrbit(canvas, leafSprites, leafRings, leafSpeeds, leafSpins, leafStarts, leafSizes, elapsed, minDim, cx, cy, shrink, alpha)
+        // 2) Nine light streaks spiral into the centre during the first 0.72 s.
+        if (!exitingNow && elapsed < STREAK_END) {
+            drawStreaks(canvas, elapsed, logoR)
         }
 
-        val logoSize = minDim * 0.34f
-        val logoR = logoSize / 2f
-        val popT = ((elapsed - LOGO_START) / LOGO_POP_MS).coerceIn(0f, 1f)
-
-        // 3) Expanding ripple rings from the logo snap-in.
+        // 3) Expanding shock rings from the logo snap-in.
         val ringBase = elapsed - RING_START
-        if (ringBase > 0f && ringBase < RING_MS + 260f && fadeLeft > 0.01f) {
-            for (i in 0 until 3) {
-                val rt = ((ringBase - i * 120f) / RING_MS).coerceIn(0f, 1f)
+        if (!exitingNow && ringBase > 0f && ringBase < RING_MS + 420f && fadeLeft > 0.01f) {
+            for (i in 0 until 4) {
+                val rt = ((ringBase - ringDelays[i]) / RING_MS).coerceIn(0f, 1f)
                 if (rt <= 0f || rt >= 1f) continue
-                val radius = logoR * (1.04f + (0.95f + i * 0.52f) * rt)
-                ringPaint.strokeWidth = ((4.6f - 3.1f * rt) * dm).coerceAtLeast(1f)
-                ringPaint.color = Ui.withAlpha(if (i == 1) Color.WHITE else 0xFF7BFFC0.toInt(), ((1f - rt) * (1f - rt) * 0.62f * fadeLeft))
+                val radius = logoR * (1.02f + ringGrowth[i] * 2.15f * rt)
+                val stroke = (5.2f - 3.8f * rt) * dm
+                ringPaint.strokeWidth = stroke.coerceAtLeast(1f)
+                val edge = (1f - rt)
+                ringPaint.color = Ui.withAlpha(ringColors[i], edge * edge * 0.72f * fadeLeft)
                 canvas.drawCircle(cx, cy, radius, ringPaint)
             }
         }
 
-        // 4) Burst of about 140 green dots from behind the mark.
-        val dotT = ((elapsed - DOT_START) / DOT_MS).coerceIn(0f, 1f)
-        if (elapsed >= DOT_START && dotT < 1f && fadeLeft > 0.01f) {
-            val dotAlpha = (1f - smoothstep(0.45f, 1f, dotT)) * fadeLeft
-            for (i in 0 until DOT_COUNT) {
-                val dist = logoR * (0.95f + dotT * (1.05f + dotSpeed[i] * 2.35f))
-                val x = cx + kotlin.math.cos(dotAngle[i]) * dist
-                val y = cy + kotlin.math.sin(dotAngle[i]) * dist
-                val radius = ((2.0f + dotSize[i] * 2.1f) * dm * (1f - 0.62f * dotT)).coerceAtLeast(0.6f * dm)
-                dotPaint.color = Ui.withAlpha(dotColors[dotShade[i]], (dotAlpha * 0.95f).coerceIn(0f, 1f))
-                canvas.drawCircle(x, y, radius, dotPaint)
-            }
+        // 4) About 170 glowing particles burst outward from behind the mark.
+        val burstT = ((elapsed - BURST_START) / BURST_MS).coerceIn(0f, 1f)
+        if (!exitingNow && elapsed >= BURST_START && burstT < 1f && fadeLeft > 0.01f) {
+            drawParticles(canvas, burstT, logoR, fadeLeft)
         }
 
-        // 5) Spotify mark: snap in with overshoot, hold calmly, then fade on exit.
-        if (elapsed >= LOGO_START || exitingNow) {
-            val eased = if (popT > 0f) logoPop.getInterpolation(popT) else 1f
-            var scale = if (exitingNow) 1f else (0.18f + 0.82f * eased)
-            var alpha = if (exitingNow) 1f - exitT else popT.coerceIn(0f, 1f)
-            if (exitingNow) scale *= 1f + 0.06f * exitT
-            if (!exitingNow && popT > 0f) {
-                // Soft green halo while the mark pops; it is gone before the calm hold.
-                val halo = (1f - smoothstep(0.25f, 0.95f, popT)) * 0.22f + (1f - fadeT) * 0.05f
-                if (halo > 0.005f) {
-                    dotPaint.color = Ui.withAlpha(0xFF1ED760.toInt(), halo.coerceIn(0f, 0.3f))
-                    canvas.drawCircle(cx, cy, logoR * 1.55f * scale, dotPaint)
-                }
+        // 5) Orbiting sparks and green glow around the mark, fading out by 4.2 s.
+        val logoStarted = elapsed >= LOGO_START || exitingNow
+        val popT = ((elapsed - LOGO_START) / LOGO_POP_MS).coerceIn(0f, 1f)
+        val beat = beatScale(elapsed)
+        if (!exitingNow && logoStarted) {
+            val beatT = ((elapsed - BEAT_START) / (HOLD_AT - BEAT_START)).coerceIn(0f, 1f)
+            val pumpEnv = if (beatT <= 0f || beatT >= 1f) 0f else 1f - beatT
+            val glowAlpha = 0.085f + 0.16f * pumpEnv * (0.5f + 0.5f * sin((elapsed - BEAT_START) / 70f))
+            // Bloom behind the mark: bright while it pops, then lets go into the gentle pump.
+            val bloom = (1f - smoothstep(0.18f, 0.95f, popT)) * 0.26f
+            val halo = (glowAlpha + bloom) * fadeLeft.coerceAtLeast(0.0f) + if (elapsed >= HOLD_AT) 0.085f else 0f
+            if (halo > 0.004f) {
+                glowPaint.color = Ui.withAlpha(0xFF1ED760.toInt(), halo.coerceIn(0f, 0.4f))
+                canvas.drawCircle(cx, cy, logoR * 1.72f * beat, glowPaint)
+                glowPaint.color = Ui.withAlpha(0xFF7BFFC0.toInt(), (halo * 0.45f).coerceIn(0f, 0.2f))
+                canvas.drawCircle(cx, cy, logoR * 1.16f * beat, glowPaint)
             }
+            if (elapsed < HOLD_AT && fadeLeft > 0.01f) drawSparks(canvas, elapsed, fadeLeft)
+        }
+
+        // 6) The Spotify mark: snap in with overshoot, beat, fade with the exit.
+        if (logoStarted) {
+            val eased = if (popT > 0f) logoPop.getInterpolation(popT) else 1f
+            var scale = if (exitingNow) 1f else (0.16f + 0.84f * eased) * beat
+            var alpha = if (exitingNow) 1f - exitT else popT.coerceIn(0f, 1f)
+            if (exitingNow) scale *= 1f + 0.055f * exitT
             val size = logoSize * scale
-            spritePaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt()
+            spritePaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
             scratch.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
             canvas.drawBitmap(logoMark, null, scratch, spritePaint)
             spritePaint.alpha = 255
         }
     }
 
-    private fun drawOrbit(
-        canvas: Canvas,
-        sprites: Array<Bitmap>,
-        rings: FloatArray,
-        speeds: FloatArray,
-        spins: FloatArray,
-        starts: FloatArray,
-        sizes: FloatArray,
-        elapsed: Float,
-        minDim: Float,
-        cx: Float,
-        cy: Float,
-        shrink: Float,
-        alpha: Float
-    ) {
-        if (alpha <= 0.01f) return
-        val t = elapsed / 1000f
-        for (i in sprites.indices) {
-            val angle = starts[i] + speeds[i] * t
-            val radius = minDim * rings[i] * shrink
-            val x = cx + kotlin.math.cos(angle) * radius
-            val y = cy + kotlin.math.sin(angle) * radius
-            val bmp = sprites[i]
-            val target = sizes[i] * dm * (0.72f + 0.28f * shrink)
-            val scale = target / bmp.width
-            val save = canvas.save()
-            canvas.translate(x, y)
-            canvas.rotate((starts[i] * 57.3f + spins[i] * t * 57.2958f) % 360f)
-            canvas.scale(scale, scale)
-            spritePaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
-            canvas.drawBitmap(bmp, -bmp.width / 2f, -bmp.height / 2f, spritePaint)
-            canvas.restoreToCount(save)
-            spritePaint.alpha = 255
+    private fun drawStreaks(canvas: Canvas, elapsed: Float, logoR: Float) {
+        val p = (elapsed / STREAK_END).coerceIn(0f, 1f)
+        val alphaBase = if (p > 0.82f) 1f - smoothstep(0.82f, 1f, p) else 1f
+        val startR = minDim * 0.62f
+        val endR = logoR * 0.18f
+        for (i in 0 until STREAK_COUNT) {
+            val localP = ((p - i * 0.035f) / (1f - i * 0.035f)).coerceIn(0f, 1f)
+            if (localP <= 0f) continue
+            val e = localP * localP * (3f - 2f * localP)
+            val radius = (startR * streakRadii[i] * (1f - e) + endR * e)
+            val angle = streakStarts[i] + streakTurns[i] * e * Math.PI.toFloat() * 1.35f
+            val px = cx + cos(angle) * radius
+            val py = cy + sin(angle) * radius
+            // Tail: a short spiral segment behind the head.
+            val tailAngle = angle - streakTurns[i] * 0.36f
+            val tailRadius = radius + (startR * 0.11f) * (1f - e * 0.5f)
+            val tx = cx + cos(tailAngle) * tailRadius
+            val ty = cy + sin(tailAngle) * tailRadius
+            val alpha = (alphaBase * (0.45f + 0.55f * e)).coerceIn(0f, 1f)
+            streakPaint.color = Ui.withAlpha(streakColors[i], alpha * 0.30f)
+            streakPaint.strokeWidth = streakWidths[i] * dm * 2.2f
+            canvas.drawLine(tx, ty, px, py, streakPaint)
+            streakPaint.color = Ui.withAlpha(streakColors[i], alpha)
+            streakPaint.strokeWidth = streakWidths[i] * dm
+            canvas.drawLine(tx, ty, px, py, streakPaint)
+            glowPaint.color = Ui.withAlpha(streakColors[i], alpha * 0.55f)
+            canvas.drawCircle(px, py, 7.5f * dm, glowPaint)
+            glowPaint.color = Ui.withAlpha(Color.WHITE, alpha * 0.9f)
+            canvas.drawCircle(px, py, 2.6f * dm, glowPaint)
         }
+    }
+
+    private fun drawParticles(canvas: Canvas, t: Float, logoR: Float, fadeLeft: Float) {
+        val e = 1f - (1f - t) * (1f - t)
+        val alphaBase = (1f - smoothstep(0.38f, 1f, t)) * fadeLeft
+        if (alphaBase <= 0.01f) return
+        val maxReach = minDim * 0.72f
+        for (i in 0 until PARTICLE_COUNT) {
+            val dist = logoR * 0.82f + e * (maxReach * (0.22f + particleSpeed[i] * 0.78f))
+            val a = particleAngle[i] + particleSpin[i] * t * 0.35f
+            val x = cx + cos(a) * dist
+            val y = cy + sin(a) * dist
+            val bmp = particleSprites[particleSprite[i]]
+            val sizeDp = particleSize[i] * (0.55f + 0.45f * (1f - t))
+            val half = sizeDp * dm * 0.5f
+            val alpha = (alphaBase * (0.62f + 0.38f * (1f - t))).coerceIn(0f, 1f)
+            spritePaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            scratch.set(x - half, y - half, x + half, y + half)
+            canvas.drawBitmap(bmp, null, scratch, spritePaint)
+        }
+        spritePaint.alpha = 255
+    }
+
+    private fun drawSparks(canvas: Canvas, elapsed: Float, fadeLeft: Float) {
+        val pxPerUnit = minDim / 1080f
+        val orbitT = (elapsed - LOGO_START) / 1000f
+        val appear = ((elapsed - LOGO_START) / 420f).coerceIn(0f, 1f)
+        if (appear <= 0f) return
+        for (i in 0 until SPARK_COUNT) {
+            val angle = sparkAngles[i] + sparkSpeeds[i] * orbitT
+            // Fixed orbit rings (about 152 / 252 / 336 px) for the whole intro.
+            val radius = sparkRadiiRef[i] * pxPerUnit
+            val x = cx + cos(angle) * radius
+            val y = cy + sin(angle) * radius
+            val bmp = sparkSprites[sparkSpritesForOrbit[i]]
+            val size = sparkSizes[i] * dm * (0.55f + 0.45f * fadeLeft) * appear
+            val half = size * 0.5f
+            spritePaint.alpha = ((0.55f + 0.40f * fadeLeft) * appear * fadeLeft * 255f).toInt().coerceIn(0, 255)
+            scratch.set(x - half, y - half, x + half, y + half)
+            canvas.drawBitmap(bmp, null, scratch, spritePaint)
+        }
+        spritePaint.alpha = 255
+    }
+
+    /** 1 -> 1.08 -> 0.985 -> 1 quick beat, amplitude easing to zero by 4.2 s. */
+    private fun beatScale(elapsed: Float): Float {
+        if (elapsed <= BEAT_START || elapsed >= HOLD_AT) return 1f
+        val t = (elapsed - BEAT_START) / (HOLD_AT - BEAT_START)
+        val amp = (1f - t).coerceIn(0f, 1f).pow(1.25f)
+        val phase = ((elapsed - BEAT_START) % BEAT_PERIOD_MS) / BEAT_PERIOD_MS
+        val shape = when {
+            phase < 0.22f -> smoothstep(0f, 0.22f, phase) * 0.08f
+            phase < 0.46f -> 0.08f + (-0.015f - 0.08f) * smoothstep(0.22f, 0.46f, phase)
+            phase < 0.72f -> -0.015f + 0.015f * smoothstep(0.46f, 0.72f, phase)
+            else -> 0f
+        }
+        return 1f + amp * shape
     }
 
     private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
@@ -438,49 +549,19 @@ class SplashView(context: Context) : View(context) {
         return t * t * (3f - 2f * t)
     }
 
-    private fun makeNoteSprite(color: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.FILL
-        }
-        c.drawCircle(46f, 94f, 20f, p)
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = 12f
-        p.strokeCap = Paint.Cap.ROUND
-        c.drawLine(63f, 92f, 63f, 30f, p)
-        val flag = Path().apply {
-            moveTo(63f, 32f)
-            cubicTo(84f, 35f, 102f, 49f, 101f, 74f)
-        }
-        c.drawPath(flag, p)
-        return bmp
-    }
-
-    private fun makeLeafSprite(color: Int): Bitmap {
+    private fun makeSparkSprite(color: Int): Bitmap {
         val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.FILL
-        }
-        val leaf = Path().apply {
-            moveTo(48f, 8f)
-            cubicTo(76f, 22f, 86f, 50f, 48f, 88f)
-            cubicTo(10f, 50f, 20f, 22f, 48f, 8f)
-            close()
-        }
-        c.drawPath(leaf, p)
-        val vein = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Ui.lighten(color, 0.35f)
-            style = Paint.Style.STROKE
-            strokeWidth = 3.2f
-            strokeCap = Paint.Cap.ROUND
-        }
-        c.drawLine(48f, 20f, 48f, 78f, vein)
-        c.drawLine(48f, 38f, 36f, 30f, vein)
-        c.drawLine(48f, 52f, 62f, 43f, vein)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = RadialGradient(
+            48f, 48f, 46f,
+            intArrayOf(Ui.withAlpha(Color.WHITE, 0.95f), Ui.withAlpha(color, 0.85f), Ui.withAlpha(color, 0.28f), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.24f, 0.58f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawCircle(48f, 48f, 46f, p)
+        p.shader = null
+        p.color = Color.WHITE
+        c.drawCircle(48f, 48f, 8.5f, p)
         return bmp
     }
 

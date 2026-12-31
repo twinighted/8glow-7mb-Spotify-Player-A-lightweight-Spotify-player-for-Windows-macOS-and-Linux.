@@ -10,15 +10,17 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.github.twinighted.rustifymobile.SleepTimerReceiver
+import io.github.twinighted.rustifymobile.ui.Ui
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * One source of truth for playback.
  *
- * Real mode: the on-device Rust playback engine (snapshot polled only while
- * the UI is visible AND playing, then stopped). Demo mode: a local preview
- * clock that runs only while visible and playing. Nothing ticks while paused
- * or hidden.
+ * The on-device Rust playback engine owns audio. While the UI is visible AND
+ * playing, its snapshot is polled; paused or hidden stops all polling. Track,
+ * play, pause and seek changes in the background wake this controller through
+ * a native event (no timer), so the system MediaSession, notification, widget
+ * and quick-settings tile stay correct without CPU cost while idle.
  */
 class PlayerController(private val app: RustifyApp) {
     interface Listener {
@@ -32,6 +34,8 @@ class PlayerController(private val app: RustifyApp) {
         fun onPlaybackErrorChanged() {}
         /** A short one-off message that must not cover the lyrics (for example end of queue). */
         fun onNotice() {}
+        /** Song palette arrived from the artwork; repaint accents and wash. */
+        fun onAppearanceChanged() {}
     }
 
     val listeners = CopyOnWriteArrayList<Listener>()
@@ -65,9 +69,6 @@ class PlayerController(private val app: RustifyApp) {
     var visible: Boolean = false
         private set
 
-    /** Demo preview is only possible while signed out. */
-    val isDemo: Boolean get() = Repo.isDemo
-
     private val handler = Handler(Looper.getMainLooper())
     private var ticking = false
     private var fetchedAtElapsed = 0L
@@ -81,19 +82,17 @@ class PlayerController(private val app: RustifyApp) {
     private var lastIndex: Int = 0
     private var lastLabel: String = "Queue"
     private var lastContextUri: String? = null
-    private var canvasTrackId: String? = null
-    private var canvasResolvedUrl: String? = null
     private var serviceRunning = false
-
-    // Demo preview state (no audio; clearly labelled in the UI).
-    private var demoQueue: List<Track> = emptyList()
-    private var demoIndex: Int = 0
-    private var demoPlaying: Boolean = false
-    private var demoPosBase: Long = 0L
-    private var demoBaseElapsed: Long = 0L
-    private var demoShuffle: Boolean = false
-    private var demoRepeat: String = "off"
-    private var demoContextUri: String? = null
+    /** True after a sleep-timer stop or a media Stop action: no service until an explicit play. */
+    private var serviceSuppressed = false
+    private var lastPushPlaying: Boolean? = null
+    private var lastPushPosition: Long = 0L
+    private var lastPushAccent: Int = 0
+    private var lastPushTrackKey: String = ""
+    private var lastObservedPosition: Long = 0L
+    private var lastObservedElapsed: Long = 0L
+    private var paletteTrackId: String? = null
+    private var paletteWarmedFor: String? = null
 
     private val delayedRefresh = Runnable { refreshNow() }
 
@@ -103,33 +102,19 @@ class PlayerController(private val app: RustifyApp) {
                 ticking = false
                 return
             }
-            if (isDemo) {
-                val track = demoQueue.getOrNull(demoIndex)
-                if (track != null && demoPosition() >= track.durationMs) {
-                    onDemoTrackEnded()
-                    return
-                }
-                notifyProgress()
-            } else {
-                if (!AppState.signedIn) {
-                    ticking = false
-                    stopTicker()
-                    return
-                }
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
-                    lastPollElapsed = now
-                    pollNow()
-                }
-                notifyProgress()
+            if (!AppState.signedIn) {
+                ticking = false
+                stopTicker()
+                return
             }
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
+                lastPollElapsed = now
+                pollNow()
+            }
+            notifyProgress()
             handler.postDelayed(this, TICK_MS)
         }
-    }
-
-    init {
-        DemoCatalog.playerProvider = { demoState() }
-        DemoCatalog.queueProvider = { demoQueue.drop(demoIndex + 1) }
     }
 
     fun addListener(l: Listener) {
@@ -147,6 +132,7 @@ class PlayerController(private val app: RustifyApp) {
     private fun notifyQueue() { for (l in listeners) l.onQueueChanged() }
     private fun notifyPlaybackError() { for (l in listeners) l.onPlaybackErrorChanged() }
     private fun notifyNotice() { for (l in listeners) l.onNotice() }
+    private fun notifyAppearance() { for (l in listeners) l.onAppearanceChanged() }
 
     private fun error(message: String) {
         for (l in listeners) l.onError(message)
@@ -173,36 +159,11 @@ class PlayerController(private val app: RustifyApp) {
     // ---- Position ----
 
     fun positionMs(): Long {
-        if (isDemo) return demoPosition()
         val s = state
         if (!s.isPlaying) return s.progressMs
         val delta = SystemClock.elapsedRealtime() - fetchedAtElapsed
         val max = s.track?.durationMs ?: Long.MAX_VALUE
         return (s.progressMs + delta).coerceIn(0L, if (max > 0) max else Long.MAX_VALUE)
-    }
-
-    private fun demoPosition(): Long {
-        val track = demoQueue.getOrNull(demoIndex) ?: return 0L
-        if (!demoPlaying) return demoPosBase.coerceIn(0L, track.durationMs)
-        val pos = demoPosBase + (SystemClock.elapsedRealtime() - demoBaseElapsed)
-        return pos.coerceIn(0L, track.durationMs)
-    }
-
-    private fun demoState(): PlaybackState {
-        val track = demoQueue.getOrNull(demoIndex)
-        return PlaybackState(
-            isPlaying = demoPlaying && track != null,
-            track = track,
-            deviceId = "demo_device",
-            deviceName = "Demo preview",
-            progressMs = demoPosition(),
-            volume = 0.8f,
-            bpm = 0f,
-            shuffle = demoShuffle,
-            repeatMode = demoRepeat,
-            contextUri = demoContextUri,
-            demo = true
-        )
     }
 
     // ---- Visibility and ticker ----
@@ -211,21 +172,11 @@ class PlayerController(private val app: RustifyApp) {
         if (visible == visibleNow) return
         visible = visibleNow
         if (visibleNow) {
-            if (isDemo) {
-                // Resume the demo clock from the frozen position: hidden time never counts.
-                demoBaseElapsed = SystemClock.elapsedRealtime()
-                applyState(demoState())
-            } else {
-                refreshNow()
-            }
+            refreshNow()
             if (state.isPlaying) startTicker()
         } else {
             stopTicker()
             handler.removeCallbacks(delayedRefresh)
-            if (isDemo) {
-                demoPosBase = demoPosition()
-                demoBaseElapsed = SystemClock.elapsedRealtime()
-            }
         }
     }
 
@@ -242,10 +193,6 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun refreshNow() {
-        if (isDemo) {
-            applyState(demoState())
-            return
-        }
         if (!AppState.signedIn || !visible) return
         val epoch = sessionEpoch
         Repo.playerSnapshot { result ->
@@ -256,7 +203,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun pollNow() {
-        if (isDemo || !visible || !AppState.signedIn) return
+        if (!visible || !AppState.signedIn) return
         val epoch = sessionEpoch
         Repo.playerSnapshot { result ->
             if (epoch != sessionEpoch) return@playerSnapshot
@@ -264,36 +211,65 @@ class PlayerController(private val app: RustifyApp) {
         }
     }
 
-    private fun applySnapshot(snap: PlayerSnapshot) {
-        val prevTrackId = state.track?.id
+    /**
+     * Called from the native player thread when transport changes (song, play,
+     * pause, seek). Posts one lightweight read; there is no timer or polling.
+     */
+    fun onNativePlaybackEvent() {
+        handler.post {
+            if (!AppState.signedIn || sessionEpoch < 0) return@post
+            val epoch = sessionEpoch
+            Repo.playerSnapshot { result ->
+                if (epoch != sessionEpoch) return@playerSnapshot
+                result.onSuccess { applySnapshot(it, backgroundEvent = !visible) }
+            }
+        }
+    }
+
+    private fun applySnapshot(snap: PlayerSnapshot, backgroundEvent: Boolean = false) {
+        val prevTrack = state.track
+        val prevTrackId = prevTrack?.id
         val prevPlaying = state.isPlaying
         val prevBpm = state.bpm
-        val wasDemo = state.demo
+        val prevPosition = state.progressMs
         val queueChanged = queue != snap.queue
-        var next = snap.state
-        val snapTrack = next.track
-        if (canvasResolvedUrl != null && snapTrack != null && snapTrack.id == canvasTrackId && snapTrack.canvasUrl == null) {
-            next = next.copy(track = snapTrack.copy(canvasUrl = canvasResolvedUrl))
-        }
+        val next = snap.state
         state = next
+        val elapsedSinceObserved = if (lastObservedElapsed == 0L) 0L else SystemClock.elapsedRealtime() - lastObservedElapsed
+        val expected = lastObservedPosition + if (next.isPlaying) elapsedSinceObserved else 0L
+        val seekDetected = prevTrackId == next.track?.id && Math.abs(next.progressMs - expected) > 1800L
+        lastObservedPosition = next.progressMs
+        lastObservedElapsed = SystemClock.elapsedRealtime()
         fetchedAtElapsed = SystemClock.elapsedRealtime()
         queue = snap.queue
         val newTrackId = next.track?.id
-        if (newTrackId != prevTrackId || isDemo != wasDemo) {
-            loadLyrics(next.track)
-            resolveCanvas(next.track)
+        val trackChanged = newTrackId != prevTrackId
+        if (trackChanged) {
+            if (!backgroundEvent) loadLyrics(next.track) else {
+                lyrics = null
+                lyricsLoading = false
+                lyricsTrackId = null
+                notifyLyrics()
+            }
             notifyTrackChanged()
         }
         if (queueChanged) notifyQueue()
-        syncService(next.isPlaying && !isDemo)
+        syncService(next)
+        val playingChanged = next.isPlaying != prevPlaying
         val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
-        if (next.isPlaying != prevPlaying || bpmChanged) {
+        if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()
-            if (next.isPlaying != prevPlaying) {
+            if (playingChanged) {
                 if (next.isPlaying) startTicker() else stopTicker()
             }
         }
         if (next.isPlaying && visible && !ticking) startTicker()
+        // Push the system media card only on a real change: song, play/pause or seek.
+        if (trackChanged || playingChanged || seekDetected) {
+            pushSystemState(force = true)
+            updateWidgetSnapshot()
+        }
+        if (trackChanged) warmPaletteFor(next.track)
         val snapError = snap.error
         if (snapError != null) {
             if (snap.errorSerial != lastErrorSerial) {
@@ -313,71 +289,101 @@ class PlayerController(private val app: RustifyApp) {
         notifyProgress()
     }
 
-    private fun resolveCanvas(track: Track?) {
-        canvasTrackId = track?.id
-        canvasResolvedUrl = null
+    private fun warmPaletteFor(track: Track?) {
+        paletteTrackId = track?.id
         val t = track ?: return
-        if (isDemo || t.demo) return
-        if (!t.canvasUrl.isNullOrEmpty()) {
-            canvasResolvedUrl = t.canvasUrl
+        if (paletteWarmedFor == t.id) return
+        paletteWarmedFor = t.id
+        ImageLoader.warmPalette(t) { pal ->
+            if (paletteTrackId == t.id && state.track?.id == t.id) {
+                notifyAppearance()
+                pushSystemState(force = true)
+                updateWidgetSnapshot()
+            }
+        }
+    }
+
+    /** Foreground service keeps real on-device audio alive in the background; it also owns the MediaSession. */
+    private fun syncService(s: PlaybackState) {
+        if (s.track == null) {
+            stopService()
             return
         }
-        if (!AppState.settings.canvas) return
-        Repo.canvasUrl(t) { url ->
-            if (url != null && canvasTrackId == t.id) {
-                canvasResolvedUrl = url
-                val current = state.track
-                if (current != null && current.id == t.id && current.canvasUrl == null) {
-                    state = state.copy(track = current.copy(canvasUrl = url))
-                    notifyTrackChanged()
-                }
-            }
-        }
-    }
-
-    private fun applyState(next: PlaybackState) {
-        val prevTrackId = state.track?.id
-        val prevPlaying = state.isPlaying
-        val prevBpm = state.bpm
-        val wasDemo = state.demo
-        state = next
-        fetchedAtElapsed = SystemClock.elapsedRealtime()
-        val newTrackId = next.track?.id
-        if (newTrackId != prevTrackId || (isDemo != wasDemo)) {
-            loadLyrics(next.track)
-            queue = if (isDemo) demoQueue.drop(demoIndex + 1) else queue
-            notifyTrackChanged()
-        }
-        syncService(next.isPlaying && !isDemo)
-        val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
-        if (next.isPlaying != prevPlaying || bpmChanged) {
-            notifyPlaybackChanged()
-            if (next.isPlaying != prevPlaying) {
-                if (next.isPlaying) startTicker() else stopTicker()
-            }
-        }
-        if (next.isPlaying && visible && !ticking) startTicker()
-        notifyProgress()
-    }
-
-    /** Foreground service keeps real on-device audio alive in the background; demo never starts it. */
-    private fun syncService(playing: Boolean) {
-        if (playing) {
-            // Never start from a stale poll callback while hidden: Android would refuse it.
+        // A sleep timer or the notification Stop action keeps the song loaded but removes
+        // the media card. Only an explicit play may start a service again.
+        if (serviceSuppressed) return
+        if (!PlaybackService.active && !serviceRunning) {
+            // Never start a foreground service from the background: Android would refuse it.
             if (!visible) return
-            // Retry if the service was refused or destroyed and is no longer active.
-            if (serviceRunning && PlaybackService.active) return
-            if (PlaybackService.start(app)) serviceRunning = true
-        } else {
-            if (!serviceRunning && !PlaybackService.active) return
-            serviceRunning = false
-            PlaybackService.stop(app)
+            if (PlaybackService.start(app, s.isPlaying)) {
+                serviceRunning = true
+                lastPushTrackKey = ""
+            } else {
+                return
+            }
         }
+        lastPushPlaying = s.isPlaying
+        // Wake lock only while actually playing; paused service stays idle at 0% CPU.
+        PlaybackService.setPlayingWake(app, s.isPlaying)
+    }
+
+    private fun stopService() {
+        if (!serviceRunning && !PlaybackService.active) return
+        serviceRunning = false
+        lastPushPlaying = null
+        lastPushTrackKey = ""
+        PlaybackService.stop(app)
+    }
+
+    /**
+     * Called by PlaybackService when it stops itself (notification Stop action or media
+     * session onStop) or is destroyed by the system. A user stop keeps the service off
+     * until an explicit play; a system destroy only clears the running flag so the next
+     * visible refresh or play can start a fresh foreground service.
+     */
+    fun onServiceStopped(userStop: Boolean = false) {
+        if (PlaybackService.active) return
+        serviceRunning = false
+        lastPushPlaying = null
+        lastPushTrackKey = ""
+        if (userStop) serviceSuppressed = true
+    }
+
+    /** Pushes the current MediaSession / notification card. Force only on real changes. */
+    private fun pushSystemState(force: Boolean = false) {
+        val s = state
+        val t = s.track ?: return
+        if (!PlaybackService.active && !serviceRunning) return
+        val accent = ImageLoader.accentFor(t)
+        val pos = positionMs()
+        val trackKey = "${t.id}|${t.title}|${t.artist}|${t.artUrl}"
+        val unchanged = !force && lastPushTrackKey == trackKey && lastPushPlaying == s.isPlaying &&
+            lastPushAccent == accent && Math.abs(pos - lastPushPosition) < 1200L
+        if (unchanged) return
+        lastPushTrackKey = trackKey
+        lastPushPlaying = s.isPlaying
+        lastPushPosition = pos
+        lastPushAccent = accent
+        PlaybackService.update(app, s, pos, accent)
+    }
+
+    private fun updateWidgetSnapshot() {
+        val t = state.track
+        val accent = if (t != null) ImageLoader.accentFor(t) else Ui.GREEN
+        app.store.writeMediaSnapshot(
+            title = t?.title.orEmpty(),
+            artist = t?.artist.orEmpty(),
+            artUrl = t?.artUrl.orEmpty(),
+            playing = state.isPlaying,
+            accent = accent,
+            hasTrack = t != null
+        )
+        PlaybackService.refreshWidgetAndTile(app)
     }
 
     /** Same rule as the Rust engine: only spotify:track:<id> items can be played. */
     private fun isPlayableTrack(t: Track): Boolean {
-        if (t.demo || t.title.isBlank()) return false
+        if (t.title.isBlank()) return false
         val prefix = "spotify:track:"
         if (!t.uri.startsWith(prefix) || t.uri.length > 96) return false
         val id = t.uri.substring(prefix.length)
@@ -416,13 +422,25 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun loadQueue() {
-        if (isDemo) {
-            queue = demoQueue.drop(demoIndex + 1)
-            notifyQueue()
-            return
-        }
         notifyQueue()
         refreshNow()
+    }
+
+    fun moveQueueItem(from: Int, to: Int, cb: ((Result<Unit>) -> Unit)? = null) {
+        if (from == to || from < 0 || to < 0) {
+            cb?.invoke(Result.success(Unit))
+            return
+        }
+        Repo.playerMoveUpcoming(from, to) { res ->
+            res.onSuccess {
+                handler.postDelayed(delayedRefresh, 120L)
+                handler.postDelayed(delayedRefresh, 500L)
+            }.onFailure {
+                // The player refused (for example a cross-source row): tell the user, do not fail silently.
+                postNotice(it.message ?: "This song can't move there in the current queue.")
+            }
+            cb?.invoke(res)
+        }
     }
 
     // ---- Playback commands ----
@@ -432,10 +450,8 @@ class PlayerController(private val app: RustifyApp) {
             error("No playable tracks here.")
             return
         }
-        val demoMode = isDemo
-        val accepts: (Track) -> Boolean = if (demoMode) { t -> t.uri.isNotEmpty() } else { t -> isPlayableTrack(t) }
-        val pickedUri = tracks.getOrNull(startIndex.coerceIn(0, tracks.size - 1))?.takeIf(accepts)?.uri
-        val valid = tracks.filter(accepts)
+        val pickedUri = tracks.getOrNull(startIndex.coerceIn(0, tracks.size - 1))?.takeIf { isPlayableTrack(it) }?.uri
+        val valid = tracks.filter { isPlayableTrack(it) }
         if (valid.isEmpty()) {
             error("No playable tracks here.")
             return
@@ -446,35 +462,8 @@ class PlayerController(private val app: RustifyApp) {
         } else {
             startIndex.coerceIn(0, valid.size - 1)
         }
-        clearPlaybackError()
-        if (demoMode) {
-            val ordered = if (AppState.settings.smartShuffle && valid.size > 1) {
-                val picked = valid[start]
-                listOf(picked) + Repo.smartShuffleOrder(valid.filter { it.id != picked.id })
-            } else valid
-            demoQueue = ordered
-            demoIndex = ordered.indexOfFirst { it.uri == valid[start].uri }.coerceAtLeast(0)
-            demoContextUri = contextUri
-            demoPlaying = true
-            demoPosBase = 0L
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            demoShuffle = AppState.settings.smartShuffle
-            applyState(demoState())
-            startTicker()
-            return
-        }
-        val ordered: List<Track>
-        val playIndex: Int
-        if (AppState.settings.smartShuffle && valid.size > 2) {
-            val picked = valid[start]
-            ordered = listOf(picked) + Repo.smartShuffleOrder(valid.filter { it.id != picked.id })
-            playIndex = 0
-        } else {
-            ordered = valid
-            playIndex = start
-        }
-        val label = if (ordered.size == 1) "Single" else "Queue"
-        startPlayback(ordered, playIndex, label, contextUri)
+        val label = if (valid.size == 1) "Single" else "Queue"
+        startPlayback(valid, start, label, contextUri)
     }
 
     /** Sends a real play request to the Rust engine and remembers it for Retry. */
@@ -484,15 +473,18 @@ class PlayerController(private val app: RustifyApp) {
         lastLabel = label
         lastContextUri = contextUri
         clearPlaybackError()
+        serviceSuppressed = false
         // Start the foreground service right away while the screen is still in front;
         // if the user leaves before the network call returns, audio still has a service.
-        syncService(true)
+        if (!PlaybackService.active && !serviceRunning && visible) {
+            if (PlaybackService.start(app, true)) serviceRunning = true
+        }
         Repo.playContext(ordered, playIndex, label, contextUri) { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 900L)
             }.onFailure {
-                if (!state.isPlaying) syncService(false)
+                if (state.track == null) stopService() else syncService(state)
                 failPlayback(it.message ?: "Couldn't start playback. Tap Retry.")
             }
         }
@@ -500,7 +492,6 @@ class PlayerController(private val app: RustifyApp) {
 
     /** Retries the failed song, or the queue around the current song. */
     fun retryPlayback() {
-        if (isDemo) return
         val current = state.track
         var ordered = lastOrder
         var index = if (current != null) ordered.indexOfFirst { it.uri == current.uri } else -1
@@ -520,23 +511,22 @@ class PlayerController(private val app: RustifyApp) {
         startPlayback(ordered, index, label, lastContextUri)
     }
 
+    /** Starts the foreground media service before any resume, including widget/tile taps while hidden. */
+    private fun ensureServiceForResume(): Boolean {
+        serviceSuppressed = false
+        if (PlaybackService.active) return true
+        if (PlaybackService.start(app, true)) {
+            serviceRunning = true
+            lastPushTrackKey = ""
+            return true
+        }
+        return false
+    }
+
     fun togglePlay() {
         val track = state.track
         if (track == null) {
             error("Choose a song to begin.")
-            return
-        }
-        if (isDemo) {
-            if (demoPlaying) {
-                demoPosBase = demoPosition()
-                demoBaseElapsed = SystemClock.elapsedRealtime()
-                demoPlaying = false
-            } else {
-                if (demoPosBase >= track.durationMs) demoPosBase = 0L
-                demoBaseElapsed = SystemClock.elapsedRealtime()
-                demoPlaying = true
-            }
-            applyState(demoState())
             return
         }
         if (!state.isPlaying && playbackError != null) {
@@ -545,32 +535,71 @@ class PlayerController(private val app: RustifyApp) {
             return
         }
         val pause = state.isPlaying
-        // Optimistic service update while visible; the failure path restores it.
-        if (pause) syncService(false) else syncService(true)
+        if (!pause) {
+            // Never resume audio without the media service: no silent playback without controls.
+            if (!ensureServiceForResume()) {
+                if (visible) error("Couldn't start playback. Open Rustify and try again.")
+                return
+            }
+        }
+        state = state.copy(isPlaying = !pause)
+        notifyPlaybackChanged()
+        pushSystemState(force = true)
+        updateWidgetSnapshot()
+        if (!pause) startTicker() else stopTicker()
         Repo.playerSetPaused(pause) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 120L) }
                 .onFailure {
-                    if (visible) syncService(state.isPlaying)
+                    state = state.copy(isPlaying = pause)
+                    notifyPlaybackChanged()
+                    pushSystemState(force = true)
+                    updateWidgetSnapshot()
                     error(it.message ?: if (pause) "Couldn't pause." else "Couldn't play.")
                 }
         }
     }
 
+    /** System media control: play. Works while the app is hidden. */
+    fun onMediaPlay() {
+        if (state.track == null || state.isPlaying) return
+        // A sleep-timer stop removes the service but keeps the song loaded; restart it before resuming.
+        if (!ensureServiceForResume()) return
+        state = state.copy(isPlaying = true)
+        notifyPlaybackChanged()
+        pushSystemState(force = true)
+        updateWidgetSnapshot()
+        if (visible) startTicker()
+        Repo.playerSetPaused(false) { res ->
+            res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
+                .onFailure {
+                    state = state.copy(isPlaying = false)
+                    notifyPlaybackChanged()
+                    pushSystemState(force = true)
+                    updateWidgetSnapshot()
+                }
+        }
+    }
+
+    /** System media control: pause. */
+    fun onMediaPause() {
+        if (state.track == null || !state.isPlaying) return
+        state = state.copy(isPlaying = false)
+        state = state.copy(progressMs = positionMs())
+        fetchedAtElapsed = SystemClock.elapsedRealtime()
+        notifyPlaybackChanged()
+        pushSystemState(force = true)
+        updateWidgetSnapshot()
+        stopTicker()
+        Repo.playerSetPaused(true) { res ->
+            res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
+        }
+    }
+
     fun next() {
-        if (isDemo) {
-            if (demoQueue.isEmpty()) return
-            if (demoIndex + 1 < demoQueue.size) {
-                demoIndex++
-            } else if (demoRepeat == "context") {
-                demoIndex = 0
-            } else {
-                postNotice("End of queue.")
-                return
-            }
-            demoPosBase = 0L
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            demoPlaying = true
-            applyState(demoState())
+        // Next/Previous starts output in the Rust player, so it needs the foreground media
+        // service first (also after a sleep-timer stop or notification Stop).
+        if (!ensureServiceForResume()) {
+            if (visible) error("Couldn't start playback. Open Rustify and try again.")
             return
         }
         Repo.playerNext { res ->
@@ -583,17 +612,8 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun previous() {
-        if (isDemo) {
-            if (demoQueue.isEmpty()) return
-            if (demoPosition() > 3000L) {
-                demoPosBase = 0L
-            } else if (demoIndex > 0) {
-                demoIndex--
-            } else if (demoRepeat == "context") {
-                demoIndex = demoQueue.lastIndex
-            }
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            applyState(demoState())
+        if (!ensureServiceForResume()) {
+            if (visible) error("Couldn't start playback. Open Rustify and try again.")
             return
         }
         Repo.playerPrevious { res ->
@@ -608,7 +628,6 @@ class PlayerController(private val app: RustifyApp) {
     /** Volume slider 0..1. Changes are sent to the native engine; no polling timer is added. */
     fun setVolume(value: Float) {
         val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.8f
-        if (isDemo) return
         if (Math.abs(state.volume - v) < 0.002f) return
         state = state.copy(volume = v)
         notifyPlaybackChanged()
@@ -620,15 +639,12 @@ class PlayerController(private val app: RustifyApp) {
     fun seekTo(ms: Long) {
         val duration = state.track?.durationMs ?: 0L
         val target = if (duration > 0) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
-        if (isDemo) {
-            demoPosBase = target
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            applyState(demoState())
-            return
-        }
         state = state.copy(progressMs = target)
         fetchedAtElapsed = SystemClock.elapsedRealtime()
+        lastObservedPosition = target
+        lastObservedElapsed = fetchedAtElapsed
         notifyProgress()
+        pushSystemState(force = true)
         Repo.playerSeek(target) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
                 .onFailure { error(it.message ?: "Couldn't seek.") }
@@ -636,11 +652,6 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun toggleShuffle() {
-        if (isDemo) {
-            demoShuffle = !demoShuffle
-            applyState(demoState())
-            return
-        }
         Repo.playerSetShuffle(!state.shuffle) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
                 .onFailure { error(it.message ?: "Couldn't change shuffle.") }
@@ -653,42 +664,10 @@ class PlayerController(private val app: RustifyApp) {
             "context" -> "track"
             else -> "off"
         }
-        if (isDemo) {
-            demoRepeat = next
-            applyState(demoState())
-            return
-        }
         Repo.playerSetRepeat(next) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
                 .onFailure { error(it.message ?: "Couldn't change repeat.") }
         }
-    }
-
-    private fun onDemoTrackEnded() {
-        val track = demoQueue.getOrNull(demoIndex) ?: return
-        if (demoRepeat == "track") {
-            demoPosBase = 0L
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            applyState(demoState())
-            return
-        }
-        if (AppState.settings.autoAdvance && demoIndex + 1 < demoQueue.size) {
-            demoIndex++
-            demoPosBase = 0L
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            applyState(demoState())
-            return
-        }
-        if (AppState.settings.autoAdvance && demoRepeat == "context") {
-            demoIndex = 0
-            demoPosBase = 0L
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            applyState(demoState())
-            return
-        }
-        demoPosBase = track.durationMs
-        demoPlaying = false
-        applyState(demoState())
     }
 
     fun startDjMix(cb: (String?) -> Unit) {
@@ -702,7 +681,7 @@ class PlayerController(private val app: RustifyApp) {
         }
     }
 
-    // ---- Sleep timer (single system alarm; no polling timer) ----
+    // ---- Sleep timer (single system alarm + short fade, no polling timer) ----
 
     fun setSleepTimer(minutes: Int) {
         val am = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -712,13 +691,24 @@ class PlayerController(private val app: RustifyApp) {
         )
         if (minutes <= 0) {
             am.cancel(pi)
+            val wasActive = app.store.sleepEndWallMs != 0L
             app.store.sleepEndWallMs = 0L
             app.store.sleepMinutes = 0
+            // Cancel during the last 6 s fade: bring the volume back so music stays audible.
+            if (wasActive) {
+                val saved = app.store.sleepSavedVolume.coerceIn(0.05f, 1f)
+                if (AppState.signedIn) Repo.playerSetVolume(saved)
+                if (Math.abs(state.volume - saved) > 0.002f) state = state.copy(volume = saved)
+            }
         } else {
             app.store.sleepMinutes = minutes
-            val triggerAt = System.currentTimeMillis() + minutes * 60_000L
-            app.store.sleepEndWallMs = triggerAt
-            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 15_000L, pi)
+            val endAt = System.currentTimeMillis() + minutes * 60_000L
+            app.store.sleepEndWallMs = endAt
+            val savedVolume = if (state.volume > 0.05f) state.volume else 0.8f
+            app.store.sleepSavedVolume = savedVolume
+            // Start the short fade just before the chosen time; fade finishes near endAt.
+            val triggerAt = endAt - FADE_MS
+            am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 5_000L, pi)
         }
         notifyPlaybackChanged()
     }
@@ -730,41 +720,44 @@ class PlayerController(private val app: RustifyApp) {
         return ((left + 59_999L) / 60_000L).toInt()
     }
 
+    /** Called when the sleep alarm fires (after the receiver's volume fade). */
     fun onSleepTimerFired() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             handler.post { onSleepTimerFired() }
             return
         }
         stopTicker()
-        if (isDemo) {
-            if (visible) {
-                demoPosBase = demoPosition()
-            } else {
-                // Hidden: keep the frozen position so the hidden time never counts.
-                val track = demoQueue.getOrNull(demoIndex)
-                demoPosBase = demoPosBase.coerceIn(0L, track?.durationMs ?: demoPosBase)
-            }
-            demoBaseElapsed = SystemClock.elapsedRealtime()
-            demoPlaying = false
-            applyState(demoState())
-        } else {
-            syncService(false)
-            if (state.isPlaying) {
-                state = state.copy(isPlaying = false)
-                notifyPlaybackChanged()
-                notifyProgress()
-            }
-            // Pause the native player even if no snapshot arrived yet (for example
-            // playback started just before the app was hidden).
-            if (AppState.signedIn) Repo.playerSetPaused(true)
+        handler.removeCallbacks(delayedRefresh)
+        app.store.sleepEndWallMs = 0L
+        app.store.sleepMinutes = 0
+        val saved = app.store.sleepSavedVolume.coerceIn(0.05f, 1f)
+        val wasPlaying = state.isPlaying
+        if (wasPlaying) {
+            state = state.copy(isPlaying = false, progressMs = positionMs())
+            fetchedAtElapsed = SystemClock.elapsedRealtime()
         }
-        if (isDemo) syncService(false)
+        if (AppState.signedIn) {
+            Repo.playerSetPaused(true)
+            Repo.playerSetVolume(saved)
+        }
+        if (Math.abs(state.volume - saved) > 0.002f) {
+            state = state.copy(volume = saved)
+        }
+        notifyPlaybackChanged()
+        notifyProgress()
+        // Sleep timer stops playback and removes the media card. Keep the service off
+        // until the user presses play again.
+        stopService()
+        serviceSuppressed = true
+        updateWidgetSnapshot()
     }
 
     fun resetForSession() {
         sessionEpoch++
         stopTicker()
-        syncService(false)
+        handler.removeCallbacks(delayedRefresh)
+        stopService()
+        serviceSuppressed = false
         state = PlaybackState()
         fetchedAtElapsed = 0L
         lastErrorSerial = 0L
@@ -775,21 +768,17 @@ class PlayerController(private val app: RustifyApp) {
         lastIndex = 0
         lastLabel = "Queue"
         lastContextUri = null
-        canvasTrackId = null
-        canvasResolvedUrl = null
+        lastObservedPosition = 0L
+        lastObservedElapsed = 0L
+        paletteTrackId = null
+        paletteWarmedFor = null
         lyrics = null
         lyricsLoading = false
         lyricsTrackId = null
         lyricsRequestSeq++
         queue = emptyList()
-        demoQueue = emptyList()
-        demoIndex = 0
-        demoPlaying = false
-        demoPosBase = 0L
-        demoBaseElapsed = 0L
-        demoShuffle = false
-        demoRepeat = "off"
-        demoContextUri = null
+        app.store.writeMediaSnapshot("", "", "", false, Ui.GREEN, false)
+        PlaybackService.refreshWidgetAndTile(app)
         notifyTrackChanged()
         notifyPlaybackChanged()
         notifyLyrics()
@@ -801,5 +790,6 @@ class PlayerController(private val app: RustifyApp) {
     companion object {
         private const val TICK_MS = 250L
         private const val POLL_INTERVAL_MS = 500L
+        const val FADE_MS = 6_000L
     }
 }

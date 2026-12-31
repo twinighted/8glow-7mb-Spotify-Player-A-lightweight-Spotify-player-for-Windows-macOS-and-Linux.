@@ -2,18 +2,12 @@ package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
-import android.net.Uri
 import android.view.Gravity
-import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Lyrics
 import io.github.twinighted.rustifymobile.core.PlayerController
 import io.github.twinighted.rustifymobile.core.Track
@@ -476,13 +470,12 @@ class ConnectPanel(context: Context, private val controller: PlayerController) :
     fun bind() {
         val s = controller.state
         statusView.text = when {
-            s.demo -> "Demo preview"
             s.isPlaying -> "Playing on this phone"
             s.track != null -> "Paused on this phone"
             else -> "Nothing playing"
         }
-        subView.text = if (s.demo) {
-            "The demo preview has no audio. Sign in to play songs on this phone."
+        subView.text = if (s.track != null) {
+            "Audio plays on this phone itself. The system media panel, lock screen and quick settings tile control this playback. Spotify Connect output switching is not part of this build, so nothing is sent to another speaker."
         } else {
             "Audio plays on this phone itself. Spotify Connect output switching is not part of this build, so nothing is sent to another speaker."
         }
@@ -494,7 +487,6 @@ class MorePanel(
     context: Context,
     private val onDownload: () -> Unit,
     private val onShare: () -> Unit,
-    private val onCanvas: () -> Unit,
     private val onDj: () -> Unit
 ) : ScrollView(context) {
     private val dm = resources.displayMetrics.density
@@ -504,7 +496,6 @@ class MorePanel(
         setPadding(p, (8f * dm).toInt(), p, p)
     }
     private val downloadBtn = GlassButton(context)
-    private val canvasBtn = GlassButton(context)
     private var accent = Ui.GREEN
 
     init {
@@ -522,10 +513,6 @@ class MorePanel(
             action = { onShare() }
         }
         column.addView(share, rowLp())
-        canvasBtn.configure("canvas", "Canvas video", 46f, false, accent, 18f)
-        canvasBtn.textSp = 14f
-        canvasBtn.action = { onCanvas() }
-        column.addView(canvasBtn, rowLp())
         val dj = GlassButton(context).apply {
             configure("dj", "Build DJ mix", 46f, false, accent, 18f)
             textSp = 14f
@@ -539,15 +526,13 @@ class MorePanel(
         topMargin = (8f * dm).toInt()
     }
 
-    fun bind(accentColor: Int, downloaded: Boolean, canvasOn: Boolean) {
+    fun bind(accentColor: Int, downloaded: Boolean) {
         accent = accentColor
         downloadBtn.setAccentColor(accentColor)
         downloadBtn.iconName = if (downloaded) "downloaded" else "download"
         downloadBtn.text = if (downloaded) "Remove download" else "Download for offline"
         downloadBtn.requestLayout()
         downloadBtn.invalidate()
-        canvasBtn.setAccentColor(accentColor)
-        canvasBtn.visibility = if (canvasOn) View.VISIBLE else View.GONE
     }
 }
 
@@ -584,7 +569,7 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
         column.addView(PanelUi.trackRow(context, current, accent) { controller.togglePlay() })
         column.addView(sectionLabel(if (upcoming.isEmpty()) "NEXT UP · EMPTY" else "NEXT UP · ${upcoming.size} SONGS"))
         if (upcoming.isEmpty()) {
-            val hint = Ui.label(context, if (controller.isDemo) "End of the demo queue." else "Start a DJ mix to build a new queue.", 13f, Color.WHITE, 0.62f).apply {
+            val hint = Ui.label(context, "Start a DJ mix or play a playlist to add more songs.", 13f, Color.WHITE, 0.62f).apply {
                 setPadding(pad, pad, pad, pad)
                 maxLines = 2
             }
@@ -592,10 +577,43 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
         } else {
             val list = ArrayList(upcoming)
             for ((i, t) in list.withIndex()) {
-                column.addView(PanelUi.trackRow(context, t, accent) { controller.playTracks(list, i) })
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val trackView = PanelUi.trackRow(context, t, accent) { controller.playTracks(list, i) }
+                row.addView(trackView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                val canUp = i > 0 && queueRowsCanSwap(t, list[i - 1])
+                val up = GlassButton(context).apply {
+                    configure("chevron_down", null, 34f, false, accent, 14f)
+                    rotation = 180f
+                    contentDescription = if (canUp) "Move ${t.title} up in the queue" else "${t.title} cannot move up in this queue"
+                    isEnabled = canUp
+                    alpha = if (canUp) 1f else 0.35f
+                    action = { if (canUp) controller.moveQueueItem(i, i - 1) }
+                }
+                val lpUp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lpUp.leftMargin = (2f * dm).toInt()
+                row.addView(up, lpUp)
+                val canDown = i < list.size - 1 && queueRowsCanSwap(t, list[i + 1])
+                val down = GlassButton(context).apply {
+                    configure("chevron_down", null, 34f, false, accent, 14f)
+                    contentDescription = if (canDown) "Move ${t.title} down in the queue" else "${t.title} cannot move down in this queue"
+                    isEnabled = canDown
+                    alpha = if (canDown) 1f else 0.35f
+                    action = { if (canDown) controller.moveQueueItem(i, i + 1) }
+                }
+                val lpDown = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lpDown.leftMargin = (2f * dm).toInt()
+                row.addView(down, lpDown)
+                column.addView(row)
             }
         }
     }
+
+    /** Rows can swap only inside the same source group (user queue, context or autoplay) and never with a pinned row. */
+    private fun queueRowsCanSwap(a: Track, b: Track): Boolean =
+        !a.queueFixed && !b.queueFixed && a.queueGroup == b.queueGroup
 
     private fun sectionLabel(text: String): TextView = Ui.label(context, text, 11f, Color.WHITE, 0.6f).apply {
         letterSpacing = 0.12f
@@ -604,209 +622,7 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
     }
 }
 
-/** Canvas video panel. Plays a muted looping clip only while the panel is actually visible. */
-class CanvasPanel(context: Context) : FrameLayout(context) {
-    private val dm = resources.displayMetrics.density
-    private val stage: FrameLayout
-    private val stageBg: View
-    private val placeholder: LinearLayout
-    private val placeholderTitle: TextView
-    private val placeholderSub: TextView
-    private val caption: TextView
-    private val iconPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private var texture: TextureView? = null
-    private var player: MediaPlayer? = null
-    private var videoSurface: android.view.Surface? = null
-    private var currentUrl: String? = null
-    private var accent = Ui.GREEN
-    private var ready = false
-    private val restoreRunnable = Runnable {
-        if (ready && visibility == View.VISIBLE && isShown) startIfNeeded()
-    }
-
-    init {
-        setPadding((14f * dm).toInt(), (14f * dm).toInt(), (14f * dm).toInt(), (14f * dm).toInt())
-        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        stage = FrameLayout(context)
-        stageBg = object : View(context) {
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                val r = 18f * dm
-                val rect = android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat())
-                val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                p.shader = android.graphics.LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), intArrayOf(Ui.darken(accent, 0.35f), Ui.darken(accent, 0.75f)), null, android.graphics.Shader.TileMode.CLAMP)
-                canvas.drawRoundRect(rect, r, r, p)
-                p.shader = null
-                p.style = android.graphics.Paint.Style.STROKE
-                p.strokeWidth = 1.4f * dm
-                p.color = Ui.withAlpha(Color.WHITE, 0.4f * AppState.settings.outlineOpacity)
-                canvas.drawRoundRect(rect, r, r, p)
-            }
-        }
-        stage.addView(stageBg, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        placeholder = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
-        val icon = object : View(context) {
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                iconPaint.color = Ui.withAlpha(Color.WHITE, 0.82f)
-                Icons.draw(canvas, "canvas", width / 2f, height / 2f, 34f * dm, iconPaint)
-            }
-        }
-        placeholder.addView(icon, LinearLayout.LayoutParams((60f * dm).toInt(), (60f * dm).toInt()))
-        placeholderTitle = Ui.label(context, "No Canvas for this track", 15f, Color.WHITE, 0.9f).apply { gravity = Gravity.CENTER }
-        placeholder.addView(placeholderTitle)
-        placeholderSub = Ui.label(context, "Canvas video plays here when Spotify provides one.", 12f, Color.WHITE, 0.62f).apply {
-            gravity = Gravity.CENTER
-            maxLines = 2
-        }
-        placeholder.addView(placeholderSub)
-        stage.addView(placeholder, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        col.addView(stage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (170f * dm).toInt()))
-        caption = Ui.label(context, "Canvas in Now Playing is on. Muted, looping, only while this screen is open.", 12f, Color.WHITE, 0.62f).apply {
-            maxLines = 3
-            val p = (10f * dm).toInt()
-            setPadding(p, p, p, p)
-        }
-        col.addView(caption)
-        val scroll = ScrollView(context).apply {
-            isFillViewport = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-            addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        ready = true
-    }
-
-    fun bind(track: Track?, accentColor: Int) {
-        accent = accentColor
-        stageBg.invalidate()
-        if (!AppState.settings.canvas) {
-            currentUrl = null
-            releasePlayer()
-            placeholder.visibility = View.VISIBLE
-            placeholderTitle.text = "Canvas is turned off"
-            placeholderSub.text = "Turn on Canvas in Now Playing in Settings to use it."
-            caption.text = "Canvas is off in Settings."
-            return
-        }
-        placeholderTitle.text = "No Canvas for this track"
-        placeholderSub.text = "Canvas video plays here when Spotify provides one."
-        caption.text = "Canvas in Now Playing is on. Muted, looping, only while this screen is open."
-        val url = track?.canvasUrl
-        if (url == currentUrl) {
-            startIfNeeded()
-            return
-        }
-        currentUrl = url
-        releasePlayer()
-        placeholder.visibility = if (url.isNullOrEmpty()) View.VISIBLE else View.GONE
-        if (!url.isNullOrEmpty()) startIfNeeded()
-    }
-
-    /** Creates the video view only while this panel is shown inside a visible window. */
-    private fun startIfNeeded() {
-        val url = currentUrl
-        if (!ready || url.isNullOrEmpty() || texture != null || player != null || !isShown) return
-        val tv = TextureView(context)
-        texture = tv
-        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                if (tv === texture) startVideo(Uri.parse(url), surface)
-            }
-            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                if (tv === texture) releasePlayer()
-                return true
-            }
-            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-        }
-        stage.addView(tv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-    }
-
-    private fun startVideo(uri: Uri, surfaceTexture: SurfaceTexture) {
-        runCatching {
-            val mp = MediaPlayer()
-            val surface = android.view.Surface(surfaceTexture)
-            videoSurface = surface
-            mp.setSurface(surface)
-            mp.setDataSource(context, uri)
-            mp.isLooping = true
-            mp.setVolume(0f, 0f)
-            mp.setOnPreparedListener { if (player === it) it.start() }
-            mp.setOnErrorListener { failed, _, _ ->
-                if (player === failed) {
-                    post {
-                        if (player === failed) {
-                            releasePlayer()
-                            placeholderTitle.text = "Canvas could not play"
-                            placeholderSub.text = "The video did not load. It may be unavailable right now."
-                            placeholder.visibility = View.VISIBLE
-                        }
-                    }
-                }
-                true
-            }
-            mp.prepareAsync()
-            player = mp
-        }.onFailure { releasePlayer() }
-    }
-
-    /** Stops decoding and releases the player, its Surface and the TextureView. */
-    private fun releasePlayer() {
-        val p = player
-        player = null
-        p?.let {
-            runCatching {
-                it.setOnPreparedListener(null)
-                it.setOnErrorListener(null)
-                it.reset()
-                it.release()
-            }
-        }
-        videoSurface?.let { runCatching { it.release() } }
-        videoSurface = null
-        val tv = texture
-        texture = null
-        tv?.let {
-            it.surfaceTextureListener = null
-            runCatching { stage.removeView(it) }
-        }
-    }
-
-    private fun scheduleStart() {
-        if (currentUrl.isNullOrEmpty()) return
-        removeCallbacks(restoreRunnable)
-        post(restoreRunnable)
-    }
-
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        super.onVisibilityChanged(changedView, visibility)
-        if (!ready) return
-        if (visibility == View.VISIBLE) scheduleStart() else releasePlayer()
-    }
-
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        super.onWindowVisibilityChanged(visibility)
-        if (!ready) return
-        if (visibility == View.VISIBLE) scheduleStart() else releasePlayer()
-    }
-
-    override fun onDetachedFromWindow() {
-        removeCallbacks(restoreRunnable)
-        releasePlayer()
-        super.onDetachedFromWindow()
-    }
-
-    fun release() {
-        removeCallbacks(restoreRunnable)
-        releasePlayer()
-        currentUrl = null
-    }
-}
-
-/** DJ panel: builds a smart mix from recent, top and liked songs. */
+/** DJ panel: builds a mix from recent, top and liked songs. */
 class DjPanel(context: Context, private val controller: PlayerController) : ScrollView(context) {
     private val dm = resources.displayMetrics.density
     private val column = LinearLayout(context).apply {
@@ -821,7 +637,7 @@ class DjPanel(context: Context, private val controller: PlayerController) : Scro
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
-        val intro = Ui.label(context, "DJ builds a smart mix from your recent, top and liked songs, then shuffles it so the same artist does not play twice in a row.", 13f, Color.WHITE, 0.72f).apply {
+        val intro = Ui.label(context, "DJ builds a mix from your recent, top and liked songs and shuffles it for this session.", 13f, Color.WHITE, 0.72f).apply {
             maxLines = 3
         }
         column.addView(intro)

@@ -14,7 +14,7 @@ const STALE_TMP: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone, Debug)]
 pub struct AudioCache {
     dir: PathBuf,
-    max_bytes: u64,
+    max_bytes: std::sync::Arc<AtomicU64>,
 }
 
 impl AudioCache {
@@ -28,15 +28,27 @@ impl AudioCache {
         };
         Self {
             dir: base.join("audio"),
-            max_bytes: DEFAULT_MAX_BYTES,
+            max_bytes: std::sync::Arc::new(AtomicU64::new(DEFAULT_MAX_BYTES)),
         }
     }
 
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
         Self {
             dir: dir.into(),
-            max_bytes,
+            max_bytes: std::sync::Arc::new(AtomicU64::new(max_bytes)),
         }
+    }
+
+    /// Changes the streaming-cache cap for every clone (the player keeps one)
+    /// and prunes down to the new size right away.
+    pub fn set_max_bytes(&self, max_bytes: u64) {
+        self.max_bytes.store(max_bytes, Ordering::Relaxed);
+        self.prune();
+    }
+
+    /// Drops the oldest streamed files until the cache fits the current cap.
+    pub fn prune_now(&self) {
+        self.prune();
     }
 
     pub fn dir(&self) -> &Path {
@@ -49,7 +61,7 @@ impl AudioCache {
     }
 
     pub fn max_bytes(&self) -> u64 {
-        self.max_bytes
+        self.max_bytes.load(Ordering::Relaxed)
     }
 
     fn sanitize(uri: &str) -> String {
@@ -349,12 +361,13 @@ impl AudioCache {
             total = total.saturating_add(meta.len());
             entries.push((modified, meta.len(), path));
         }
-        if total <= self.max_bytes {
+        let limit = self.max_bytes.load(Ordering::Relaxed);
+        if total <= limit {
             return;
         }
         entries.sort_by_key(|(t, _, _)| *t);
         for (_, len, path) in entries {
-            if total <= self.max_bytes {
+            if total <= limit {
                 break;
             }
             if fs::remove_file(&path).is_ok() {
