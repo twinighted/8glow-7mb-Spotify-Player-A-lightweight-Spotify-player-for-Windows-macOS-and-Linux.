@@ -1,5 +1,6 @@
 package io.github.twinighted.rustifymobile.core
 
+import android.content.Context
 import android.util.Log
 import org.json.JSONObject
 
@@ -36,7 +37,7 @@ object Native {
     external fun nativeVersion(): String
 
     @JvmStatic
-    external fun nativeInit(files: String, cache: String, external: String, device: String): String
+    external fun nativeInit(files: String, cache: String, external: String, device: String, context: Context): String
 
     @JvmStatic
     external fun nativeHeartbeat()
@@ -66,7 +67,7 @@ object Native {
     external fun nativeSettingsSet(patch: String): String
 
     @JvmStatic
-    external fun nativeSetTokens(clientId: String, access: String, refresh: String, expiresAtMs: Long): String
+    external fun nativeSetSession(access: String, refresh: String, expiresAtMs: Long, username: String): String
 
     @JvmStatic
     external fun nativeClearTokens(): String
@@ -75,13 +76,10 @@ object Native {
     external fun nativeTokenStatus(): String
 
     @JvmStatic
-    external fun nativePausePlayback(): String
+    external fun nativeLoginStart(): String
 
     @JvmStatic
-    external fun nativeCreateAuthUrl(clientId: String, redirectUri: String): String
-
-    @JvmStatic
-    external fun nativeCompleteLogin(code: String, state: String): String
+    external fun nativeLoginPoll(): String
 
     @JvmStatic
     external fun nativeApi(method: String, path: String, body: String): String
@@ -91,6 +89,45 @@ object Native {
 
     @JvmStatic
     external fun nativeSmartShuffle(itemsJson: String): String
+
+    @JvmStatic
+    external fun nativePlayerPlayContext(tracksJson: String, start: Int, label: String, contextUri: String): String
+
+    @JvmStatic
+    external fun nativePlayerSetPaused(paused: Boolean): String
+
+    @JvmStatic
+    external fun nativePlayerNext(): String
+
+    @JvmStatic
+    external fun nativePlayerPrevious(): String
+
+    @JvmStatic
+    external fun nativePlayerSeek(positionMs: Long): String
+
+    @JvmStatic
+    external fun nativePlayerSetVolume(volume: Float): String
+
+    @JvmStatic
+    external fun nativePlayerSetShuffle(on: Boolean): String
+
+    @JvmStatic
+    external fun nativePlayerSetRepeat(mode: String): String
+
+    @JvmStatic
+    external fun nativePlayerSetAutoAdvance(on: Boolean): String
+
+    @JvmStatic
+    external fun nativePlayerState(): String
+
+    @JvmStatic
+    external fun nativeDownloadTrack(uri: String): String
+
+    @JvmStatic
+    external fun nativeRemoveDownload(uri: String): String
+
+    @JvmStatic
+    external fun nativeCanvasUrl(uri: String): String
 }
 
 data class ApiResult(
@@ -120,8 +157,8 @@ object Core {
         return runCatching { Native.nativeVersion() }.getOrDefault("?")
     }
 
-    fun init(files: String, cache: String, external: String, device: String): JSONObject =
-        call { Native.nativeInit(files, cache, external, device) }
+    fun init(context: Context, files: String, cache: String, external: String, device: String): JSONObject =
+        call { Native.nativeInit(files, cache, external, device, context) }
 
     fun heartbeat() {
         if (Native.ensureLoaded()) runCatching { Native.nativeHeartbeat() }
@@ -155,9 +192,8 @@ object Core {
 
     fun settingsSet(patch: JSONObject): JSONObject = call { Native.nativeSettingsSet(patch.toString()) }
 
-    fun setTokens(clientId: String, access: String, refresh: String, expiresAtMs: Long) {
-        call { Native.nativeSetTokens(clientId, access, refresh, expiresAtMs) }
-    }
+    fun setSession(access: String, refresh: String, expiresAtMs: Long, username: String): JSONObject =
+        call { Native.nativeSetSession(access, refresh, expiresAtMs, username) }
 
     fun clearTokens() {
         call { Native.nativeClearTokens() }
@@ -165,16 +201,9 @@ object Core {
 
     fun tokenStatus(): JSONObject = call { Native.nativeTokenStatus() }
 
-    fun pausePlayback(): JSONObject = call { Native.nativePausePlayback() }
+    fun loginStart(): JSONObject = call { Native.nativeLoginStart() }
 
-
-
-
-    fun createAuthUrl(clientId: String, redirectUri: String): JSONObject =
-        call { Native.nativeCreateAuthUrl(clientId, redirectUri) }
-
-    fun completeLogin(code: String, state: String): JSONObject =
-        call { Native.nativeCompleteLogin(code, state) }
+    fun loginPoll(): JSONObject = call { Native.nativeLoginPoll() }
 
     fun api(method: String, path: String, body: String = ""): ApiResult {
         val res = call { Native.nativeApi(method, path, body) }
@@ -190,4 +219,31 @@ object Core {
         call { Native.nativeLyrics(artist, title, album, durationMs) }
 
     fun smartShuffle(itemsJson: String): JSONObject = call { Native.nativeSmartShuffle(itemsJson) }
+
+    fun playerPlayContext(tracksJson: String, start: Int, label: String, contextUri: String): JSONObject =
+        call { Native.nativePlayerPlayContext(tracksJson, start, label, contextUri) }
+
+    fun playerSetPaused(paused: Boolean): JSONObject = call { Native.nativePlayerSetPaused(paused) }
+
+    fun playerNext(): JSONObject = call { Native.nativePlayerNext() }
+
+    fun playerPrevious(): JSONObject = call { Native.nativePlayerPrevious() }
+
+    fun playerSeek(positionMs: Long): JSONObject = call { Native.nativePlayerSeek(positionMs) }
+
+    fun playerSetVolume(volume: Float): JSONObject = call { Native.nativePlayerSetVolume(volume) }
+
+    fun playerSetShuffle(on: Boolean): JSONObject = call { Native.nativePlayerSetShuffle(on) }
+
+    fun playerSetRepeat(mode: String): JSONObject = call { Native.nativePlayerSetRepeat(mode) }
+
+    fun playerSetAutoAdvance(on: Boolean): JSONObject = call { Native.nativePlayerSetAutoAdvance(on) }
+
+    fun playerState(): JSONObject = call { Native.nativePlayerState() }
+
+    fun downloadTrack(uri: String): JSONObject = call { Native.nativeDownloadTrack(uri) }
+
+    fun removeDownload(uri: String): JSONObject = call { Native.nativeRemoveDownload(uri) }
+
+    fun canvasUrl(uri: String): JSONObject = call { Native.nativeCanvasUrl(uri) }
 }

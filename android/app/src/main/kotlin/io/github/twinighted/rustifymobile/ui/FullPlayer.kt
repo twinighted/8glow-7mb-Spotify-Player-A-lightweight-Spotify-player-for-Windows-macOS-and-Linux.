@@ -169,7 +169,7 @@ class FullPlayer(
         likeBtn.action = { toggleLike() }
         titleRow.addView(likeBtn)
         downloadBtn.configure("download", null, 48f, false, accent, 21f)
-        downloadBtn.contentDescription = "Download for offline view"
+        downloadBtn.contentDescription = "Download for offline listening"
         downloadBtn.action = { toggleDownload() }
         titleRow.addView(downloadBtn)
         val lpTitleRow = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -385,13 +385,13 @@ class FullPlayer(
         repeatBtn.invalidate()
         badge.text = when {
             s.demo -> "DEMO PREVIEW · NO AUDIO"
-            s.deviceName != null -> "PLAYING ON ${s.deviceName.uppercase()}"
-            else -> "SPOTIFY CONNECT"
+            s.isPlaying -> "PLAYING ON THIS PHONE"
+            else -> "ON THIS PHONE"
         }
         deviceLabel.text = when {
             s.demo -> "Local preview queue"
-            s.deviceName != null -> "Spotify Connect · ${s.deviceName}"
-            else -> "Open Spotify on a device to control playback"
+            s.isPlaying -> "Playing on this phone"
+            else -> "Paused on this phone"
         }
         bg.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
         if (isOpen && activePanel == "canvas") canvasPanel.bind(s.track, accent)
@@ -429,7 +429,7 @@ class FullPlayer(
     private fun updateDownload() {
         downloadBtn.iconName = if (downloaded) "downloaded" else "download"
         downloadBtn.setActiveState(downloaded)
-        downloadBtn.contentDescription = if (downloaded) "Remove download" else "Download for offline view"
+        downloadBtn.contentDescription = if (downloaded) "Remove download" else "Download for offline listening"
         downloadBtn.invalidate()
     }
 
@@ -449,15 +449,17 @@ class FullPlayer(
     private fun toggleDownload() {
         val t = controller.state.track ?: return
         val key = t.id
+        val removing = t.id in app.store.downloadIds
+        onToast(if (removing) "Removing download…" else "Downloading audio…")
         Repo.toggleDownload(t) { result ->
             result.onSuccess {
                 if (key == trackKey) {
                     downloaded = it
                     updateDownload()
                 }
-                onToast(if (it) "Saved for offline view" else "Download removed")
+                onToast(if (it) "Saved for offline listening" else "Download removed")
             }.onFailure {
-                onToast(it.message ?: "Couldn't save this song.")
+                onToast(it.message ?: "Couldn't download this song.")
             }
         }
     }

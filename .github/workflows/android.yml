@@ -30,7 +30,7 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Rust core tests (host)
-        run: cd rust && cargo test --verbose
+        run: cd rust && cargo test --no-default-features --verbose
 
       - name: Build Rust core for arm64-v8a
         run: scripts/build-rust.sh

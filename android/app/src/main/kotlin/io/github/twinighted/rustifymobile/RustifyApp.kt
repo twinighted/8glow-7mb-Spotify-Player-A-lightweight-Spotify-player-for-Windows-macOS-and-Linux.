@@ -9,6 +9,7 @@ import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.PlayerController
 import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Store
+import io.github.twinighted.rustifymobile.core.TokenBridge
 import io.github.twinighted.rustifymobile.core.TokenStore
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +38,7 @@ class RustifyApp : Application() {
         super.onCreate()
         store = Store(this)
         tokenStore = TokenStore(this)
+        TokenBridge.init(tokenStore)
         Repo.app = this
         controller = PlayerController(this)
         installCrashHandler()
@@ -45,7 +47,7 @@ class RustifyApp : Application() {
         val cache = cacheDir.absolutePath
         val external = (getExternalFilesDir(null) ?: File(filesDir, "external")).absolutePath
         val device = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
-        val init = Core.init(files, cache, external, device)
+        val init = Core.init(this, files, cache, external, device)
         nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
         AppState.loadFromCore()
         ImageLoader.init(cacheDir)

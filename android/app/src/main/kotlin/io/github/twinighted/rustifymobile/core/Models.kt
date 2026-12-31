@@ -268,6 +268,31 @@ object Json {
         )
     }
 
+    /** Parses a track object sent by the native playback engine. */
+    fun parseEngineTrack(o: JSONObject?): Track? {
+        if (o == null || o == JSONObject.NULL) return null
+        fun str(key: String): String = if (o.isNull(key)) "" else o.optString(key)
+        val title = str("title")
+        if (title.isEmpty()) return null
+        val uri = str("uri")
+        val id = str("id").ifEmpty { uri.removePrefix("spotify:track:") }
+        return Track(
+            id = id,
+            uri = uri,
+            title = title,
+            artist = str("artist").ifEmpty { "Unknown artist" },
+            artistId = str("artistId"),
+            album = str("album"),
+            albumId = str("albumId"),
+            artUrl = str("artUrl"),
+            durationMs = o.optLong("durationMs", 0L),
+            explicit = o.optBoolean("explicit", false),
+            colorHex = optStringOrNull(o, "colorHex"),
+            demo = o.optBoolean("demo", false),
+            canvasUrl = optStringOrNull(o, "canvasUrl")
+        )
+    }
+
     fun parseTrackList(arr: JSONArray?): List<Track> {
         if (arr == null) return emptyList()
         val out = ArrayList<Track>(arr.length())

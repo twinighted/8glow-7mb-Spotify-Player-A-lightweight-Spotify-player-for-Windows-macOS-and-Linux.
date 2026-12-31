@@ -1,0 +1,911 @@
+//! On-device Spotify playback engine for Rustify Mobile.
+//!
+//! Ported from the user's Rustify fork (`crates/rustify-core`, `rustify-audio`,
+//! `rustify-player`): device-code browser sign-in, the spclient audio
+//! endpoints, PlayPlay license and decryption, Ogg/FLAC decode and the audio
+//! sink. The Kotlin shell only sends commands and reads the player snapshot.
+
+use crate::Settings;
+use jni::objects::{JClass, JValue};
+use jni::sys::jclass;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustify_core::auth::login_rejected;
+use rustify_core::catalog::{AlbumRef, ArtistRef, ImageSet, ImageSource, Track};
+use rustify_core::client::ApiClient;
+use rustify_core::login::{self, DevicePoll};
+use rustify_core::proxy::{self, ProxyMode, ProxySettings};
+use rustify_core::spclient::{self, AudioQuality};
+use rustify_core::{canvas, downloads, AuthSession, AudioCache, Pathfinder, SpClient};
+use rustify_player::{Player, PlayerCommand, RepeatMode};
+
+/// First-party desktop client id used by the Rustify fork for the device login
+/// flow and the audio endpoints.
+const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
+/// Desktop login scopes plus the Web API scopes the browsable app uses.
+const SCOPES: &str = "streaming playlist-read-private playlist-modify-private playlist-modify-public ugc-image-upload user-read-private user-read-email user-library-read user-follow-read user-follow-modify user-read-playback-state user-modify-playback-state app-remote-control user-read-currently-playing user-read-recently-played user-top-read user-library-modify playlist-read-collaborative";
+/// Size cap for the local audio cache (streamed files; pinned downloads live
+/// outside this limit in `pinned/`).
+const CACHE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TRACKS: usize = 4000;
+const MAX_UPCOMING: usize = 40;
+
+pub enum TokenError {
+    Invalid(String),
+    Transient(String),
+}
+
+struct Inner {
+    session: Option<AuthSession>,
+    username: Option<String>,
+    tokens: (String, String, u64),
+    /// Bumped whenever the session is set, cleared or dropped. Late results
+    /// from an older session clone check it before they touch the current one.
+    generation: u64,
+    /// Bumped whenever the token pair changes; lets Kotlin reject stale saves.
+    token_seq: u64,
+    player: Option<Player>,
+    originals: HashMap<String, Value>,
+    foreground: bool,
+}
+
+struct Engine {
+    rt: tokio::runtime::Runtime,
+    inner: Mutex<Inner>,
+    cache: AudioCache,
+}
+
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+struct LoginFlow {
+    device_code: String,
+    expires_at_ms: u64,
+}
+static LOGIN: Mutex<Option<LoginFlow>> = Mutex::new(None);
+
+/// Cached JavaVM and TokenBridge class references for the token rotation hook.
+static PERSIST_JNI: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn lock_inner(engine: &Engine) -> std::sync::MutexGuard<'_, Inner> {
+    engine.inner.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn quality_for(setting: &str) -> AudioQuality {
+    match setting {
+        "320" => AudioQuality::VeryHigh,
+        "160" => AudioQuality::High,
+        "96" => AudioQuality::Normal,
+        _ => AudioQuality::Auto,
+    }
+}
+
+/// Applies our proxy, audio quality and auto-advance settings to the engine.
+pub fn configure(settings: &Settings) {
+    let proxy_settings = if settings.proxy_type == "http" && !settings.proxy_host.is_empty() {
+        ProxySettings {
+            mode: ProxyMode::Http,
+            host: settings.proxy_host.clone(),
+            port: settings.proxy_port,
+            username: String::new(),
+            password: String::new(),
+        }
+    } else {
+        ProxySettings {
+            mode: ProxyMode::Off,
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: String::new(),
+        }
+    };
+    let _ = proxy::set(proxy_settings);
+    spclient::set_audio_quality(quality_for(&settings.download_quality));
+    if let Some(engine) = ENGINE.get() {
+        let inner = lock_inner(engine);
+        if let Some(player) = inner.player.as_ref() {
+            player.set_auto_advance(settings.auto_advance);
+        }
+    }
+}
+
+/// Creates the engine runtime and persistent audio cache. Must be called once
+/// after `RUSTIFY_DATA_DIR` is set and before any other engine call.
+pub fn init(files_dir: &std::path::Path, settings: &Settings) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("rustify-engine")
+        .enable_all()
+        .build()
+        .map_err(|_| "Could not start the playback engine".to_string())?;
+    let cache = AudioCache::new(files_dir.join("audio"), CACHE_BYTES);
+    let _ = std::fs::create_dir_all(files_dir.join("audio"));
+    let engine = Engine {
+        rt,
+        inner: Mutex::new(Inner {
+            session: None,
+            username: None,
+            tokens: (String::new(), String::new(), 0),
+            generation: 0,
+            token_seq: 0,
+            player: None,
+            originals: HashMap::new(),
+            foreground: true,
+        }),
+        cache,
+    };
+    if ENGINE.set(engine).is_err() {
+        return Err("The playback engine is already initialized".into());
+    }
+    rustify_core::auth::set_token_listener(|previous, refresh, access, expires| {
+        on_tokens_rotated(previous, refresh, access, expires);
+    });
+    configure(settings);
+    Ok(())
+}
+
+/// Hands cpal's Android AAudio backend the JavaVM, the application Context and
+/// the Kotlin `TokenBridge` class. Only called from JNI on Android.
+#[cfg(target_os = "android")]
+pub fn init_android(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void, token_class: *mut std::ffi::c_void) {
+    if !vm.is_null() && !context.is_null() {
+        unsafe { ndk_context::initialize_android_context(vm, context) };
+    }
+    if let Ok(mut slot) = PERSIST_JNI.lock() {
+        *slot = if vm.is_null() || token_class.is_null() {
+            None
+        } else {
+            Some((vm as usize, token_class as usize))
+        };
+    }
+}
+
+fn on_tokens_rotated(previous_refresh: &str, refresh: &str, access: &str, expires_at_ms: u64) {
+    let Some(engine) = ENGINE.get() else { return };
+    let mut inner = lock_inner(engine);
+    // Only the session that owns this refresh token may update or persist it.
+    // A late refresh from a signed-out or replaced session is dropped.
+    if inner.session.is_none() || inner.tokens.1 != previous_refresh {
+        return;
+    }
+    inner.token_seq = inner.token_seq.wrapping_add(1);
+    let seq = inner.token_seq;
+    inner.tokens = (access.to_string(), refresh.to_string(), expires_at_ms);
+    // Persist while holding the lock so sign-out (clear_session) cannot return
+    // before an in-flight save finishes; Kotlin then clears the store last.
+    persist_tokens_to_kotlin(refresh, access, expires_at_ms, seq);
+}
+
+/// Writes a rotated refresh token to the Android Keystore store right away,
+/// so the session survives the app being killed later.
+fn persist_tokens_to_kotlin(refresh: &str, access: &str, expires_at_ms: u64, seq: u64) {
+    let entry = PERSIST_JNI.lock().ok().and_then(|slot| *slot);
+    let Some((vm, class)) = entry else { return };
+    let vm = unsafe { jni::JavaVM::from_raw(vm as *mut jni::sys::JavaVM) };
+    let Ok(vm) = vm else { return };
+    let Ok(mut guard) = vm.attach_current_thread() else { return };
+    let env = &mut *guard;
+    let Ok(jaccess) = env.new_string(access) else { return };
+    let Ok(jrefresh) = env.new_string(refresh) else { return };
+    let class = unsafe { JClass::from_raw(class as jclass) };
+    let result = env.call_static_method(
+        class,
+        "persist",
+        "(Ljava/lang/String;Ljava/lang/String;JJ)V",
+        &[
+            JValue::Object(&jaccess),
+            JValue::Object(&jrefresh),
+            JValue::Long(expires_at_ms.min(i64::MAX as u64) as i64),
+            JValue::Long(seq.min(i64::MAX as u64) as i64),
+        ],
+    );
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+}
+
+fn friendly_error(e: &rustify_core::SpotifyError) -> String {
+    let text = e.to_string();
+    if text.contains("http status 429") || text.contains("rate-limited") {
+        "Spotify rate limit reached. Wait a minute and try again.".into()
+    } else if text.contains("http status 403") {
+        "Spotify refused this request for your account.".into()
+    } else if text.contains("http status 401") {
+        "Spotify session expired. Sign in again.".into()
+    } else if text.contains("http error") {
+        "Couldn't reach Spotify. Check your connection.".into()
+    } else if text.contains("no access token") {
+        "Not signed in.".into()
+    } else {
+        "Spotify could not play this track right now. Try again.".into()
+    }
+}
+
+fn session_error(e: &rustify_core::SpotifyError) -> TokenError {
+    if login_rejected(e) {
+        TokenError::Invalid("Spotify session expired. Sign in again.".into())
+    } else if e.to_string().contains("no access token") {
+        TokenError::Invalid("Not signed in.".into())
+    } else {
+        TokenError::Transient(friendly_error(e))
+    }
+}
+
+/// Forgets the session only if it is still the one that failed. A stale
+/// refresh failure from a replaced or signed-out session is ignored.
+fn drop_session_if(engine: &Engine, generation: u64) {
+    let player = {
+        let mut inner = lock_inner(engine);
+        if inner.generation != generation {
+            return;
+        }
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.token_seq = inner.token_seq.wrapping_add(1);
+        inner.session = None;
+        inner.username = None;
+        inner.tokens = (String::new(), String::new(), 0);
+        inner.originals.clear();
+        inner.player.take()
+    };
+    if let Some(player) = player {
+        player.stop();
+    }
+}
+
+fn tokens_rotated_status(engine: &Engine) -> String {
+    let inner = lock_inner(engine);
+    let active = inner.session.is_some();
+    let (access, refresh, expires_at_ms) = inner.tokens.clone();
+    json!({
+        "ok": true,
+        "active": active,
+        "hasAccess": active && !access.is_empty(),
+        "hasRefresh": active && !refresh.is_empty(),
+        "access": access,
+        "refresh": refresh,
+        "expiresAtMs": expires_at_ms,
+        "tokenSeq": inner.token_seq,
+        "clientId": CLIENT_ID,
+        "username": inner.username.clone().unwrap_or_default(),
+    })
+    .to_string()
+}
+
+/// Starts the browser device login. Returns the code to type on
+/// `https://spotify.com/pair` and the ready-made browser link.
+pub fn login_start() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    match engine.rt.block_on(login::start_device_login(SCOPES)) {
+        Ok(code) => {
+            let expires_in = code.expires_in.clamp(60, 3600);
+            let interval = code.interval.clamp(1, 60);
+            if let Ok(mut slot) = LOGIN.lock() {
+                *slot = Some(LoginFlow {
+                    device_code: code.device_code.clone(),
+                    expires_at_ms: now_ms().saturating_add(expires_in.saturating_mul(1000)),
+                });
+            }
+            let url = if code.verification_uri_complete.is_empty() {
+                code.verification_uri.clone()
+            } else {
+                code.verification_uri_complete.clone()
+            };
+            json!({
+                "ok": true,
+                "userCode": code.user_code,
+                "verificationUri": code.verification_uri,
+                "url": url,
+                "expiresIn": expires_in,
+                "interval": interval,
+            })
+            .to_string()
+        }
+        Err(e) => crate::err(&friendly_error(&e)),
+    }
+}
+
+/// Polls the token endpoint once for the current device login.
+pub fn login_poll() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let flow = match LOGIN.lock() {
+        Ok(slot) => match slot.as_ref() {
+            Some(flow) => (flow.device_code.clone(), flow.expires_at_ms),
+            None => return crate::err("Start sign-in again."),
+        },
+        Err(_) => return crate::err("Start sign-in again."),
+    };
+    if now_ms() >= flow.1 {
+        clear_login_flow();
+        return json!({ "ok": true, "status": "expired" }).to_string();
+    }
+    match engine.rt.block_on(login::poll_device_token(&flow.0)) {
+        Ok(DevicePoll::Pending) => json!({ "ok": true, "status": "pending" }).to_string(),
+        Ok(DevicePoll::SlowDown) => json!({ "ok": true, "status": "slow_down" }).to_string(),
+        Ok(DevicePoll::Expired) => {
+            clear_login_flow();
+            json!({ "ok": true, "status": "expired" }).to_string()
+        }
+        Ok(DevicePoll::Denied) => {
+            clear_login_flow();
+            json!({ "ok": true, "status": "denied" }).to_string()
+        }
+        Ok(DevicePoll::Approved(mut session)) => {
+            clear_login_flow();
+            if session.username.is_none() {
+                session.username = engine
+                    .rt
+                    .block_on(login::fetch_current_username(&session.access_token));
+            }
+            let username = session.username.clone().unwrap_or_default();
+            let configured = set_session(
+                &session.access_token,
+                &session.refresh_token,
+                session.expires_at_ms.min(i64::MAX as u64) as i64,
+                &username,
+            );
+            if !configured.starts_with("{\"ok\":true") {
+                return configured;
+            }
+            let expires_at_ms = session.expires_at_ms.min(i64::MAX as u64);
+            json!({
+                "ok": true,
+                "status": "approved",
+                "accessToken": session.access_token,
+                "refreshToken": session.refresh_token,
+                "expiresAtMs": expires_at_ms,
+                "username": username,
+            })
+            .to_string()
+        }
+        Err(e) if login::poll_retryable(&e) => json!({ "ok": true, "status": "pending" }).to_string(),
+        Err(e) => crate::err(&friendly_error(&e)),
+    }
+}
+
+fn clear_login_flow() {
+    if let Ok(mut slot) = LOGIN.lock() {
+        *slot = None;
+    }
+}
+
+/// Creates the playback session from tokens kept in the Android Keystore.
+pub fn set_session(access: &str, refresh: &str, expires_at_ms: i64, username: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let access = access.trim();
+    let refresh = refresh.trim();
+    if access.is_empty() && refresh.is_empty() {
+        return crate::err("No Spotify session tokens.");
+    }
+    if access.len() > 8192 || refresh.len() > 8192 {
+        return crate::err("Invalid Spotify session tokens.");
+    }
+    let expires = expires_at_ms.max(0) as u64;
+    let username = {
+        let u = username.trim();
+        if u.is_empty() { None } else { Some(u.chars().take(200).collect::<String>()) }
+    };
+    let session = AuthSession::from_stored(access, refresh, expires, username.clone());
+    // Swap the session and take the old player under one lock, so no play
+    // command can spawn a player from the old session in between.
+    let old_player = {
+        let mut inner = lock_inner(engine);
+        inner.originals.clear();
+        let old = inner.player.take();
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.token_seq = inner.token_seq.wrapping_add(1);
+        inner.session = Some(session);
+        inner.username = username;
+        inner.tokens = (access.to_string(), refresh.to_string(), expires);
+        old
+    };
+    if let Some(player) = old_player {
+        player.stop();
+    }
+    json!({ "ok": true }).to_string()
+}
+
+/// Stops playback and forgets the in-memory session (sign out).
+pub fn clear_session() -> String {
+    if let Some(engine) = ENGINE.get() {
+        let player = {
+            let mut inner = lock_inner(engine);
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.token_seq = inner.token_seq.wrapping_add(1);
+            inner.session = None;
+            inner.username = None;
+            inner.tokens = (String::new(), String::new(), 0);
+            inner.originals.clear();
+            inner.player.take()
+        };
+        if let Some(player) = player {
+            player.stop();
+        }
+    }
+    clear_login_flow();
+    json!({ "ok": true }).to_string()
+}
+
+pub fn token_status() -> String {
+    match ENGINE.get() {
+        Some(engine) => tokens_rotated_status(engine),
+        None => json!({
+            "ok": true,
+            "active": false,
+            "hasAccess": false,
+            "hasRefresh": false,
+            "access": "",
+            "refresh": "",
+            "expiresAtMs": 0,
+            "tokenSeq": 0,
+            "clientId": CLIENT_ID,
+            "username": "",
+        })
+        .to_string(),
+    }
+}
+
+fn engine_session(engine: &Engine) -> Option<(AuthSession, u64)> {
+    let inner = lock_inner(engine);
+    inner.session.clone().map(|session| (session, inner.generation))
+}
+
+fn store_access_token(engine: &Engine, generation: u64, token: &str) -> bool {
+    let mut inner = lock_inner(engine);
+    if inner.generation != generation || inner.session.is_none() {
+        return false;
+    }
+    inner.tokens.0 = token.to_string();
+    true
+}
+
+fn handle_token_error(engine: &Engine, generation: u64, e: rustify_core::SpotifyError) -> TokenError {
+    match session_error(&e) {
+        TokenError::Invalid(message) => {
+            drop_session_if(engine, generation);
+            TokenError::Invalid(message)
+        }
+        TokenError::Transient(message) => TokenError::Transient(message),
+    }
+}
+
+/// Returns a valid access token for our Web API proxy. AuthSession refreshes
+/// and rotates the token as needed; rotation is mirrored to the Keystore.
+pub fn access_token() -> Result<String, TokenError> {
+    let engine = ENGINE.get().ok_or_else(|| TokenError::Transient("Playback engine is not ready".into()))?;
+    let (session, generation) = engine_session(engine).ok_or_else(|| TokenError::Invalid("Not signed in".into()))?;
+    match engine.rt.block_on(session.token()) {
+        Ok(token) if !token.is_empty() => {
+            if store_access_token(engine, generation, &token) {
+                Ok(token)
+            } else {
+                Err(TokenError::Invalid("Not signed in.".into()))
+            }
+        }
+        Ok(_) => {
+            drop_session_if(engine, generation);
+            Err(TokenError::Invalid("Spotify session expired. Sign in again.".into()))
+        }
+        Err(e) => Err(handle_token_error(engine, generation, e)),
+    }
+}
+
+/// Refreshes once after Spotify answered 401 with `failed_token`.
+pub fn refresh_after_unauthorized(failed_token: &str) -> Result<String, TokenError> {
+    let engine = ENGINE.get().ok_or_else(|| TokenError::Transient("Playback engine is not ready".into()))?;
+    let (session, generation) = engine_session(engine).ok_or_else(|| TokenError::Invalid("Not signed in".into()))?;
+    match engine.rt.block_on(session.refresh_after_unauthorized(failed_token)) {
+        Ok(token) if !token.is_empty() => {
+            if store_access_token(engine, generation, &token) {
+                Ok(token)
+            } else {
+                Err(TokenError::Invalid("Not signed in.".into()))
+            }
+        }
+        Ok(_) => {
+            drop_session_if(engine, generation);
+            Err(TokenError::Invalid("Spotify session expired. Sign in again.".into()))
+        }
+        Err(e) => Err(handle_token_error(engine, generation, e)),
+    }
+}
+
+pub fn set_foreground(foreground: bool) {
+    if let Some(engine) = ENGINE.get() {
+        let mut inner = lock_inner(engine);
+        inner.foreground = foreground;
+        if let Some(player) = inner.player.as_ref() {
+            player.set_foreground(foreground);
+        }
+    }
+}
+
+fn ensure_player(engine: &Engine) -> Result<(), String> {
+    let mut inner = lock_inner(engine);
+    if inner.player.is_some() {
+        return Ok(());
+    }
+    let session = inner.session.clone().ok_or_else(|| "Sign in with Spotify first.".to_string())?;
+    let player = Player::spawn_with(session, engine.cache.clone());
+    player.set_autoplay(false);
+    player.set_smart_shuffle(false);
+    player.set_shuffle(false);
+    player.set_foreground(inner.foreground);
+    inner.player = Some(player);
+    Ok(())
+}
+
+fn valid_track_uri(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix("spotify:track:") else { return false };
+    !rest.is_empty()
+        && uri.len() <= 96
+        && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn parse_track_meta(v: &Value) -> Option<Track> {
+    let uri = v.get("uri").and_then(Value::as_str)?.trim();
+    if !valid_track_uri(uri) {
+        return None;
+    }
+    let title = v.get("title").and_then(Value::as_str).unwrap_or("").trim();
+    if title.is_empty() {
+        return None;
+    }
+    let artist_names = v.get("artist").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let artists = artist_names
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| ArtistRef { uri: String::new(), name: name.to_string() })
+        .collect();
+    let album_name = v.get("album").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let album = if album_name.is_empty() {
+        None
+    } else {
+        Some(AlbumRef { uri: String::new(), name: album_name })
+    };
+    let art_url = v.get("artUrl").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let art = if art_url.is_empty() {
+        ImageSet::default()
+    } else {
+        ImageSet {
+            sources: vec![ImageSource { url: art_url, width: None, height: None }],
+        }
+    };
+    let duration_ms = v.get("durationMs").and_then(Value::as_u64).unwrap_or(0).min(24 * 60 * 60 * 1000);
+    Some(Track {
+        uri: uri.to_string(),
+        title: title.chars().take(300).collect(),
+        artists,
+        artist_names: artist_names.chars().take(300).collect(),
+        album,
+        duration_ms,
+        art,
+        color: None,
+        playable: true,
+        explicit: v.get("explicit").and_then(Value::as_bool).unwrap_or(false),
+        track_number: 0,
+        disc_number: 0,
+        playcount: None,
+        added_at: String::new(),
+        narration: None,
+    })
+}
+
+fn parse_play_tracks(tracks_json: &str) -> Result<(Vec<Track>, Vec<(String, Value)>), String> {
+    let value: Value = serde_json::from_str(tracks_json).map_err(|_| "Bad track list.".to_string())?;
+    let array = value.as_array().ok_or_else(|| "Bad track list.".to_string())?;
+    if array.len() > MAX_TRACKS {
+        return Err("Too many tracks in the queue.".into());
+    }
+    let mut tracks = Vec::with_capacity(array.len());
+    let mut originals = Vec::new();
+    for item in array {
+        if let Some(track) = parse_track_meta(item) {
+            originals.push((track.uri.clone(), item.clone()));
+            tracks.push(track);
+        }
+    }
+    if tracks.is_empty() {
+        return Err("No playable tracks here.".into());
+    }
+    Ok((tracks, originals))
+}
+
+fn track_json(track: &Track, originals: &HashMap<String, Value>) -> Value {
+    if let Some(original) = originals.get(&track.uri) {
+        return original.clone();
+    }
+    let id = track.uri.strip_prefix("spotify:track:").unwrap_or(&track.uri);
+    let artist = if track.artist_names.trim().is_empty() {
+        track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+    } else {
+        track.artist_names.clone()
+    };
+    json!({
+        "id": id,
+        "uri": track.uri,
+        "title": track.title,
+        "artist": artist,
+        "artistId": "",
+        "album": track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+        "albumId": "",
+        "artUrl": track.art.pick(640).unwrap_or_default(),
+        "durationMs": track.duration_ms,
+        "explicit": track.explicit,
+        "colorHex": Value::Null,
+        "demo": false,
+        "canvasUrl": Value::Null,
+    })
+}
+
+fn repeat_name(repeat: RepeatMode) -> &'static str {
+    match repeat {
+        RepeatMode::Off => "off",
+        RepeatMode::Context => "context",
+        RepeatMode::Track => "track",
+    }
+}
+
+/// Plays a list of tracks inside the native player. `tracks_json` is the
+/// Kotlin track model (one JSON object per track).
+pub fn play_context(tracks_json: &str, start: i64, label: &str, context_uri: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    if ensure_player(engine).is_err() {
+        return crate::err("Sign in with Spotify first.");
+    }
+    let (tracks, originals) = match parse_play_tracks(tracks_json) {
+        Ok(parsed) => parsed,
+        Err(e) => return crate::err(&e),
+    };
+    let start = if start < 0 { 0 } else { (start as usize).min(tracks.len() - 1) };
+    let label: String = label.trim().chars().take(200).collect();
+    let context_uri = context_uri.trim();
+    let context_uri = if context_uri.starts_with("spotify:") && context_uri.len() <= 300 {
+        context_uri.to_string()
+    } else {
+        "spotify:collection:local".to_string()
+    };
+    let settings = crate::settings_snapshot().unwrap_or_default();
+    {
+        let mut inner = lock_inner(engine);
+        if inner.originals.len() + originals.len() > 2000 {
+            inner.originals.clear();
+        }
+        for (uri, original) in originals {
+            inner.originals.insert(uri, original);
+        }
+        if let Some(player) = inner.player.as_ref() {
+            player.set_auto_advance(settings.auto_advance);
+            player.set_autoplay(false);
+            player.play_context(label, context_uri, tracks, start);
+        }
+    }
+    json!({ "ok": true }).to_string()
+}
+
+fn with_player(f: impl FnOnce(&Player) -> Result<(), String>) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let inner = lock_inner(engine);
+    match inner.player.as_ref() {
+        Some(player) => match f(player) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(e) => crate::err(&e),
+        },
+        None => crate::err("Nothing is playing yet."),
+    }
+}
+
+pub fn set_paused(paused: bool) -> String {
+    with_player(|p| {
+        p.send(PlayerCommand::SetPaused(paused));
+        Ok(())
+    })
+}
+
+pub fn next() -> String {
+    with_player(|p| {
+        p.send(PlayerCommand::Next);
+        Ok(())
+    })
+}
+
+pub fn previous() -> String {
+    with_player(|p| {
+        p.send(PlayerCommand::Previous);
+        Ok(())
+    })
+}
+
+pub fn seek(position_ms: i64) -> String {
+    let position_ms = position_ms.max(0) as u64;
+    with_player(|p| {
+        p.send(PlayerCommand::SeekMs(position_ms));
+        Ok(())
+    })
+}
+
+pub fn set_volume(volume: f32) -> String {
+    let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.8 };
+    with_player(|p| {
+        p.send(PlayerCommand::SetVolume(volume));
+        Ok(())
+    })
+}
+
+pub fn set_shuffle(on: bool) -> String {
+    with_player(|p| {
+        p.set_shuffle(on);
+        Ok(())
+    })
+}
+
+pub fn set_repeat(mode: &str) -> String {
+    let repeat = match mode.trim() {
+        "context" => RepeatMode::Context,
+        "track" => RepeatMode::Track,
+        "off" => RepeatMode::Off,
+        _ => return crate::err("Unknown repeat mode."),
+    };
+    with_player(|p| {
+        p.set_repeat(repeat);
+        Ok(())
+    })
+}
+
+pub fn set_auto_advance(on: bool) -> String {
+    with_player(|p| {
+        p.set_auto_advance(on);
+        Ok(())
+    })
+}
+
+/// Snapshot of the native player for the Kotlin UI. Cheap and lock-bounded:
+/// the engine never holds its lock during network or audio work.
+pub fn state() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return json!({ "ok": true, "active": false }).to_string();
+    };
+    let inner = lock_inner(engine);
+    let Some(player) = inner.player.as_ref() else {
+        return json!({ "ok": true, "active": false }).to_string();
+    };
+    let snap = player.snapshot();
+    let duration_ms = if snap.duration_ms > 0 {
+        snap.duration_ms
+    } else {
+        snap.now_playing.as_ref().map(|t| t.duration_ms).unwrap_or(0)
+    };
+    let track = snap.now_playing.as_ref().map(|t| track_json(t, &inner.originals));
+    let upcoming: Vec<Value> = snap
+        .upcoming
+        .iter()
+        .take(MAX_UPCOMING)
+        .map(|item| track_json(&item.track, &inner.originals))
+        .collect();
+    json!({
+        "ok": true,
+        "active": true,
+        "playing": snap.playing,
+        "paused": snap.paused,
+        "isPlaying": snap.is_on(),
+        "audioLoading": snap.audio_loading,
+        "positionMs": snap.position_ms,
+        "durationMs": duration_ms,
+        "volume": snap.volume,
+        "shuffle": snap.shuffle,
+        "smartShuffle": snap.smart_shuffle,
+        "repeat": repeat_name(snap.repeat),
+        "contextUri": snap.context_uri,
+        "contextLabel": snap.context_label,
+        "error": snap.error,
+        "errorSerial": snap.error_serial,
+        "audioBackend": snap.audio_backend,
+        "formatLabel": snap.format_label,
+        "playbackGeneration": snap.playback_generation,
+        "track": track.unwrap_or(Value::Null),
+        "upcoming": upcoming,
+    })
+    .to_string()
+}
+
+fn valid_uri_arg(uri: &str) -> Result<&str, String> {
+    let uri = uri.trim();
+    if !valid_track_uri(uri) {
+        return Err("Unsupported track address.".into());
+    }
+    Ok(uri)
+}
+
+/// Downloads the real decrypted audio for a track into the pinned offline
+/// store, where the player finds it before it asks the network.
+pub fn download_track(uri: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let uri = match valid_uri_arg(uri) {
+        Ok(u) => u,
+        Err(e) => return crate::err(&e),
+    };
+    let Some((session, _)) = engine_session(engine) else {
+        return crate::err("Sign in with Spotify first.");
+    };
+    let cache = engine.cache.clone();
+    let result: Result<(u32, usize), rustify_core::SpotifyError> = engine.rt.block_on(async {
+        let sp = SpClient::new(ApiClient::from_session(&session));
+        let resolved = sp.resolved_track_uri(uri).await.unwrap_or_else(|| uri.to_string());
+        if let Some((format, data)) = cache.get(uri) {
+            cache.put_pinned(uri, format, downloads::playable_ogg(&data))?;
+            return Ok((format, data.len()));
+        }
+        if resolved != uri {
+            if let Some((format, data)) = cache.get(&resolved) {
+                cache.put_pinned(uri, format, downloads::playable_ogg(&data))?;
+                return Ok((format, data.len()));
+            }
+        }
+        let (format, data) = sp.fetch_decrypted_ogg(&resolved).await?;
+        let playable = downloads::playable_ogg(&data);
+        cache.put_pinned(uri, format, playable)?;
+        Ok((format, playable.len()))
+    });
+    match result {
+        Ok((format, bytes)) => json!({ "ok": true, "format": format, "bytes": bytes }).to_string(),
+        Err(e) => crate::err(&friendly_error(&e)),
+    }
+}
+
+/// Removes a pinned download from the offline audio store.
+pub fn remove_download(uri: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let uri = match valid_uri_arg(uri) {
+        Ok(u) => u,
+        Err(e) => return crate::err(&e),
+    };
+    engine.cache.remove_pin(uri);
+    json!({ "ok": true }).to_string()
+}
+
+/// Looks up the real Canvas loop URL for a track through Spotify's web-player
+/// GraphQL query. Returns an empty URL when Spotify has no Canvas for it.
+pub fn canvas_url(uri: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let uri = match valid_uri_arg(uri) {
+        Ok(u) => u,
+        Err(e) => return crate::err(&e),
+    };
+    let Some((session, _)) = engine_session(engine) else {
+        return json!({ "ok": true, "url": "" }).to_string();
+    };
+    let result = engine.rt.block_on(async {
+        let pf = Pathfinder::new(ApiClient::from_session(&session));
+        canvas::load_canvas(&pf, uri).await
+    });
+    match result {
+        Ok(Some(info)) => json!({ "ok": true, "url": info.url.unwrap_or_default() }).to_string(),
+        Ok(None) => json!({ "ok": true, "url": "" }).to_string(),
+        Err(e) => crate::err(&friendly_error(&e)),
+    }
+}

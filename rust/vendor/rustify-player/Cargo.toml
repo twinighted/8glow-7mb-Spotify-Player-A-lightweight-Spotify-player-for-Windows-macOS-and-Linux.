@@ -1,0 +1,21 @@
+[package]
+name = "rustify-player"
+version = "0.2.6"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+lab = ["rustify-audio/lab"]
+
+[dependencies]
+rustify-core = { path = "../rustify-core" }
+rustify-audio = { path = "../rustify-audio" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+[dev-dependencies]
+# Its silent output, so tests of the whole player are not heard.
+rustify-audio = { path = "../rustify-audio", features = ["lab"] }

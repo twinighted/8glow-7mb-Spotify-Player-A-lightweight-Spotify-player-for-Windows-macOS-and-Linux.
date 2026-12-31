@@ -31,8 +31,6 @@ data class DetailData(
     val albums: List<Album> = emptyList()
 )
 
-data class QueueData(val queue: List<Track> = emptyList())
-
 data class LibraryData(
     val kind: String,
     val tracks: List<Track> = emptyList(),
@@ -41,13 +39,23 @@ data class LibraryData(
     val playlists: List<Playlist> = emptyList()
 )
 
-data class Device(val id: String, val name: String, val type: String, val active: Boolean)
+data class PlayerSnapshot(
+    val state: PlaybackState,
+    val queue: List<Track>,
+    val error: String? = null,
+    val errorSerial: Long = 0L
+)
 
 /** Data layer: routes calls to the Rust core (Spotify Web API) or the offline preview catalog. */
 object Repo {
     private const val TAG = "RustifyRepo"
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-io").apply { isDaemon = true } }
+    private val downloadIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-download").apply { isDaemon = true } }
+    private val downloadingIds = HashSet<String>()
+    @Volatile
+    private var downloadEpoch = 0L
+    private val canvasCache = HashMap<String, String?>()
     private val lyricCache = android.util.LruCache<String, Lyrics>(24)
 
     lateinit var app: RustifyApp
@@ -64,18 +72,25 @@ object Repo {
 
     private fun hasCoreTokens(): Boolean {
         val st = Core.tokenStatus()
-        return st.optBoolean("hasAccess", false) || st.optBoolean("hasRefresh", false)
+        return st.optBoolean("active", false) || st.optBoolean("hasAccess", false) || st.optBoolean("hasRefresh", false)
     }
 
     /** Spotify rejected the refresh token: drop the dead session and tell the UI to sign out. */
     private fun expireLocalSession() {
         if (sessionExpiryNotified) return
         sessionExpiryNotified = true
-        savedTokenStamp = ""
-        app.tokenStore.clear()
+        Core.clearTokens()
+        synchronized(tokenLock) {
+            signedOut = true
+            savedTokenStamp = ""
+            savedTokenSeq = -1L
+            app.tokenStore.clear()
+        }
         AppState.signedIn = false
         AppState.profileName = ""
         main.post {
+            // Also stop the player and foreground service when no activity is alive.
+            runCatching { app.controller.resetForSession() }
             AppState.notifyChanged()
             app.onSessionExpired?.invoke()
         }
@@ -213,64 +228,89 @@ object Repo {
         }
     }, cb)
 
-    // ---- Playback state and control (real mode goes through Spotify Connect) ----
+    // ---- On-device playback (native Rust engine) ----
 
-    fun fetchPlayer(cb: (Result<PlaybackState>) -> Unit) = bgResult({
-        val res = api("GET", "/me/player")
-        if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't reach Spotify.")
-        Json.parsePlayback(res.asObject())
-    }, cb)
+    private fun trackJson(t: Track): JSONObject {
+        val o = JSONObject()
+            .put("id", t.id).put("uri", t.uri).put("title", t.title)
+            .put("artist", t.artist).put("artistId", t.artistId)
+            .put("album", t.album).put("albumId", t.albumId)
+            .put("artUrl", t.artUrl).put("durationMs", t.durationMs)
+            .put("explicit", t.explicit).put("demo", t.demo)
+        if (t.colorHex != null) o.put("colorHex", t.colorHex)
+        if (t.canvasUrl != null) o.put("canvasUrl", t.canvasUrl)
+        return o
+    }
 
-    fun loadQueue(cb: (Result<QueueData>) -> Unit) = bgResult({
-        val res = get("/me/player/queue")
-        val root = res.asObject()
-        if (!res.ok || root == null) throw IllegalStateException(res.error ?: "Couldn't load the queue.")
-        QueueData(queue = Json.parseTrackList(root.optJSONArray("queue")).take(40))
-    }, cb)
-
-    fun loadDevices(cb: (Result<List<Device>>) -> Unit) = bgResult({
-        val res = get("/me/player/devices")
-        val out = ArrayList<Device>()
-        res.asObject()?.optJSONArray("devices")?.let { arr ->
+    fun playerSnapshot(cb: (Result<PlayerSnapshot>) -> Unit) = bgResult({
+        val res = Core.playerState()
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't read the player."))
+        if (!res.optBoolean("active", false)) {
+            return@bgResult PlayerSnapshot(PlaybackState(), emptyList())
+        }
+        val repeat = res.optString("repeat", "off").let { if (it == "context" || it == "track") it else "off" }
+        val state = PlaybackState(
+            isPlaying = res.optBoolean("isPlaying", false),
+            track = Json.parseEngineTrack(res.optJSONObject("track")),
+            deviceId = "this_phone",
+            deviceName = "This phone",
+            progressMs = res.optLong("positionMs", 0L),
+            shuffle = res.optBoolean("shuffle", false),
+            repeatMode = repeat,
+            contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") },
+            demo = false
+        )
+        val upcoming = ArrayList<Track>()
+        res.optJSONArray("upcoming")?.let { arr ->
             for (i in 0 until arr.length()) {
-                val d = arr.optJSONObject(i) ?: continue
-                val did = d.optString("id")
-                if (did.isNotEmpty()) out.add(Device(did, d.optString("name", "Device"), d.optString("type", ""), d.optBoolean("is_active", false)))
+                Json.parseEngineTrack(arr.optJSONObject(i))?.let { upcoming.add(it) }
             }
         }
-        out
+        val error = if (res.isNull("error")) null else res.optString("error").takeIf { it.isNotEmpty() }
+        PlayerSnapshot(state, upcoming, error, res.optLong("errorSerial", 0L))
     }, cb)
 
-    private fun action(method: String, path: String, body: String = "", cb: ((ApiResult) -> Unit)? = null) {
-        bg {
-            val res = api(method, path, body)
-            if (cb != null) main.post { cb(res) }
-        }
-    }
-
-    fun playUris(uris: List<String>, offsetUri: String? = null, deviceId: String? = null, cb: ((ApiResult) -> Unit)? = null) {
+    fun playContext(tracks: List<Track>, start: Int, label: String, contextUri: String?, cb: (Result<Unit>) -> Unit) = bgResult({
         val arr = JSONArray()
-        uris.forEach { arr.put(it) }
-        val body = JSONObject().put("uris", arr)
-        if (offsetUri != null) body.put("offset", JSONObject().put("uri", offsetUri))
-        val path = if (deviceId != null) "/me/player/play?device_id=$deviceId" else "/me/player/play"
-        action("PUT", path, body.toString(), cb)
-    }
+        tracks.forEach { arr.put(trackJson(it)) }
+        val uri = contextUri?.takeIf { it.startsWith("spotify:") } ?: ""
+        val res = Core.playerPlayContext(arr.toString(), start, label, uri)
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't play this song."))
+    }, cb)
 
-    fun resume(deviceId: String? = null, cb: ((ApiResult) -> Unit)? = null) =
-        action("PUT", if (deviceId != null) "/me/player/play?device_id=$deviceId" else "/me/player/play", "", cb)
+    private fun playerCommand(call: () -> JSONObject, cb: ((Result<Unit>) -> Unit)? = null) = bgResult({
+        val res = call()
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Playback command failed."))
+    }, { result -> cb?.invoke(result) })
 
-    fun pause(cb: ((ApiResult) -> Unit)? = null) = action("PUT", "/me/player/pause", "", cb)
-    fun next(cb: ((ApiResult) -> Unit)? = null) = action("POST", "/me/player/next", "", cb)
-    fun previous(cb: ((ApiResult) -> Unit)? = null) = action("POST", "/me/player/previous", "", cb)
-    fun seek(positionMs: Long, cb: ((ApiResult) -> Unit)? = null) =
-        action("PUT", "/me/player/seek?position_ms=${positionMs.coerceAtLeast(0)}", "", cb)
-    fun setRepeat(state: String, cb: ((ApiResult) -> Unit)? = null) =
-        action("PUT", "/me/player/repeat?state=${enc(state)}", "", cb)
-    fun setShuffle(on: Boolean, cb: ((ApiResult) -> Unit)? = null) =
-        action("PUT", "/me/player/shuffle?state=$on", "", cb)
-    fun transferTo(deviceId: String, cb: ((ApiResult) -> Unit)? = null) =
-        action("PUT", "/me/player", JSONObject().put("device_ids", JSONArray().put(deviceId)).put("play", true).toString(), cb)
+    fun playerSetPaused(paused: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetPaused(paused) }, cb)
+    fun playerNext(cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerNext() }, cb)
+    fun playerPrevious(cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerPrevious() }, cb)
+    fun playerSeek(positionMs: Long, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSeek(positionMs.coerceAtLeast(0)) }, cb)
+    fun playerSetShuffle(on: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetShuffle(on) }, cb)
+    fun playerSetRepeat(mode: String, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetRepeat(mode) }, cb)
+
+    /** Looks up the real Canvas loop URL for a track; results are cached per track. */
+    fun canvasUrl(track: Track, cb: (String?) -> Unit) = bgResult({
+        if (track.demo || !track.uri.startsWith("spotify:track:")) {
+            null
+        } else {
+            synchronized(canvasCache) {
+                if (canvasCache.containsKey(track.id)) return@bgResult canvasCache[track.id]
+            }
+            val res = Core.canvasUrl(track.uri)
+            if (!res.optBoolean("ok", false)) {
+                // Do not cache failures: a later attempt in the same session can retry.
+                throw IllegalStateException(res.optString("error", "Canvas lookup failed."))
+            }
+            val url = res.optString("url").takeIf { it.startsWith("https://") }
+            synchronized(canvasCache) {
+                if (canvasCache.size > 256) canvasCache.clear()
+                canvasCache[track.id] = url
+            }
+            url
+        }
+    }, { result -> cb(result.getOrNull()) })
 
     // ---- Likes ----
 
@@ -380,42 +420,84 @@ object Repo {
         result
     }, { res -> cb(res.getOrElse { Lyrics(error = "Lyrics unavailable") }) })
 
-    // ---- Downloads (info, artwork and lyrics for offline viewing) ----
+    // ---- Downloads (real decrypted audio plus info, artwork and lyrics) ----
 
-    fun toggleDownload(track: Track, cb: (Result<Boolean>) -> Unit) = bgResult({
+    fun toggleDownload(track: Track, cb: (Result<Boolean>) -> Unit) {
         if (track.id in store.downloadIds) {
             store.removeDownload(track.id)
-            false
-        } else {
-            var lyrics: Lyrics? = lyricCache.get(track.id)
-            if (lyrics == null && track.demo) lyrics = DemoCatalog.lyricsFor(track)
-            if (lyrics == null && !track.demo) {
-                val res = Core.lyrics(track.artist.substringBefore(",").trim(), track.title, track.album, track.durationMs)
-                if (res.optBoolean("ok", false)) {
-                    lyrics = Lyrics(
-                        synced = Json.parseLrc(res.optString("synced")),
-                        plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() },
-                        instrumental = res.optBoolean("instrumental", false)
-                    )
-                }
-            }
-            val artFile = store.artFileFor(track.id)
-            if (track.artUrl.isNotEmpty()) {
-                // Download quality maps to the largest artwork edge saved for offline view.
-                val maxDim = when (AppState.settings.downloadQuality) {
-                    "320" -> 640
-                    "160" -> 384
-                    "96" -> 256
-                    else -> 512
-                }
-                ImageLoader.downloadBytes(track.artUrl)?.let { bytes -> saveArt(bytes, artFile, maxDim) }
-            }
-            if (!store.saveDownload(track, lyrics, if (artFile.exists()) artFile else null)) {
-                throw IllegalStateException("Couldn't save this download. Check free space.")
-            }
-            true
+            if (!track.demo && !store.demoMode) Core.removeDownload(track.uri)
+            cb(Result.success(false))
+            return
         }
-    }, cb)
+        synchronized(downloadingIds) {
+            if (!downloadingIds.add(track.id)) {
+                cb(Result.failure(IllegalStateException("This song is already downloading.")))
+                return
+            }
+        }
+        val epoch = downloadEpoch
+        downloadIo.execute {
+            val demoOnly = store.demoMode || track.demo
+            var pinned = false
+            val result = runCatching {
+                if (!demoOnly) {
+                    val audio = Core.downloadTrack(track.uri)
+                    if (!audio.optBoolean("ok", false)) {
+                        throw IllegalStateException(audio.optString("error", "Couldn't download this song."))
+                    }
+                    pinned = true
+                }
+                if (epoch != downloadEpoch) {
+                    // Downloads were cleared while this one ran: drop it without saving.
+                    if (pinned) Core.removeDownload(track.uri)
+                    return@runCatching false
+                }
+                var lyrics: Lyrics? = lyricCache.get(track.id)
+                if (lyrics == null && demoOnly) lyrics = DemoCatalog.lyricsFor(track)
+                if (lyrics == null) {
+                    val res = Core.lyrics(track.artist.substringBefore(",").trim(), track.title, track.album, track.durationMs)
+                    if (res.optBoolean("ok", false)) {
+                        lyrics = Lyrics(
+                            synced = Json.parseLrc(res.optString("synced")),
+                            plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() },
+                            instrumental = res.optBoolean("instrumental", false)
+                        )
+                    }
+                }
+                val artFile = store.artFileFor(track.id)
+                if (track.artUrl.isNotEmpty()) {
+                    ImageLoader.downloadBytes(track.artUrl)?.let { bytes -> saveArt(bytes, artFile, 512) }
+                }
+                if (epoch != downloadEpoch) {
+                    if (pinned) Core.removeDownload(track.uri)
+                    return@runCatching false
+                }
+                if (!store.saveDownload(track, lyrics, if (artFile.exists()) artFile else null)) {
+                    if (pinned) Core.removeDownload(track.uri)
+                    throw IllegalStateException("Couldn't save this download. Check free space.")
+                }
+                true
+            }.onFailure {
+                // Never leave pinned audio behind when a later step fails.
+                if (pinned) runCatching { Core.removeDownload(track.uri) }
+            }
+            synchronized(downloadingIds) { downloadingIds.remove(track.id) }
+            main.post { cb(result) }
+        }
+    }
+
+    /** Removes every saved download, including its pinned audio. */
+    fun clearDownloads(cb: (() -> Unit)? = null) {
+        downloadEpoch++
+        downloadIo.execute {
+            val tracks = store.downloadedTracks()
+            for (t in tracks) {
+                if (!t.demo) Core.removeDownload(t.uri)
+            }
+            store.clearDownloads()
+            cb?.let { main.post(it) }
+        }
+    }
 
     // ---- DJ mix and smart shuffle ----
 
@@ -440,66 +522,151 @@ object Repo {
         smartShuffleOrder(pool.values.toList()).take(20)
     }, cb)
 
-    // ---- Login ----
+    // ---- Login (Spotify device pairing in the browser) ----
 
-    fun createAuthUrl(clientId: String, redirectUri: String): JSONObject {
-        store.clientId = clientId.trim()
-        store.redirectUri = redirectUri.trim()
-        return Core.createAuthUrl(clientId.trim(), redirectUri.trim())
-    }
-
-    fun completeLogin(code: String, state: String, cb: (Result<SavedTokens>) -> Unit) = bgResult({
-        val res = Core.completeLogin(code, state)
-        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Login failed"))
-        val tokens = SavedTokens(res.optString("accessToken"), res.optString("refreshToken"), res.optLong("expiresAtMs"))
-        if (!app.tokenStore.save(tokens)) throw IllegalStateException("Couldn't save the session.")
-        savedTokenStamp = stamp(store.clientId, tokens.access, tokens.refresh, tokens.expiresAtMs)
-        sessionExpiryNotified = false
-        store.demoMode = false
-        tokens
+    fun loginStart(cb: (Result<JSONObject>) -> Unit) = bgResult({
+        val res = Core.loginStart()
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't start sign in."))
+        res
     }, cb)
 
+    fun loginPoll(cb: (Result<JSONObject>) -> Unit) = bgResult({
+        val res = Core.loginPoll()
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't check sign in."))
+        res
+    }, cb)
+
+    // Token writes go through one lock and a sequence number from the engine,
+    // so a late write can never replace a newer rotated pair or survive sign-out.
+    // Core calls always happen outside tokenLock (the native rotation callback
+    // holds the engine lock while it calls into TokenBridge.persist).
+    private val tokenLock = Any()
     @Volatile
     private var savedTokenStamp: String = ""
-
+    @Volatile
+    private var savedTokenSeq: Long = -1L
+    @Volatile
+    private var signedOut: Boolean = true
     @Volatile
     private var sessionExpiryNotified: Boolean = false
 
-    private fun stamp(clientId: String, access: String, refresh: String, expiresAtMs: Long): String =
-        "$clientId|$expiresAtMs|${access.hashCode()}|${refresh.hashCode()}"
+    private fun stamp(access: String, refresh: String, expiresAtMs: Long): String =
+        "$expiresAtMs|${access.hashCode()}|${refresh.hashCode()}"
+
+    /** Called from TokenBridge on the native refresh thread with rotated tokens. */
+    fun persistRotatedTokens(access: String, refresh: String, expiresAtMs: Long, seq: Long) {
+        synchronized(tokenLock) {
+            if (signedOut) return
+            if (seq <= savedTokenSeq) return
+            if (app.tokenStore.save(SavedTokens(access, refresh, expiresAtMs))) {
+                savedTokenStamp = stamp(access, refresh, expiresAtMs)
+                savedTokenSeq = seq
+            }
+        }
+    }
+
+    /** Persists the approved device-login tokens in the encrypted TokenStore. */
+    fun saveDeviceSession(access: String, refresh: String, expiresAtMs: Long, username: String): Boolean {
+        if (access.isEmpty() && refresh.isEmpty()) return false
+        val st = Core.tokenStatus()
+        val seq = if (st.optBoolean("active", false)) st.optLong("tokenSeq", 0L) else 0L
+        val nextStamp = stamp(access, refresh, expiresAtMs)
+        var saved = false
+        var accountChanged = false
+        synchronized(tokenLock) {
+            if (seq < savedTokenSeq) {
+                // A newer rotation was already written by the native callback.
+                saved = true
+            } else {
+                accountChanged = savedTokenStamp.isNotEmpty() && savedTokenStamp != nextStamp
+                saved = app.tokenStore.save(SavedTokens(access, refresh, expiresAtMs))
+                if (saved) {
+                    savedTokenStamp = nextStamp
+                    savedTokenSeq = seq
+                    signedOut = false
+                }
+            }
+        }
+        if (!saved) {
+            Core.clearTokens()
+            return false
+        }
+        signedOut = false
+        sessionExpiryNotified = false
+        store.demoMode = false
+        if (username.isNotBlank()) AppState.profileName = username
+        if (accountChanged) clearAccountCaches()
+        return true
+    }
 
     /** Saves refreshed or rotated tokens into the encrypted TokenStore when they changed. */
     fun syncSessionToStore() {
         val st = Core.tokenStatus()
-        if (!st.optBoolean("hasAccess", false) && !st.optBoolean("hasRefresh", false)) return
-        val clientId = st.optString("clientId")
+        if (!st.optBoolean("active", false)) return
         val access = st.optString("access")
         val refresh = st.optString("refresh")
         val expiresAtMs = st.optLong("expiresAtMs", 0L)
-        val next = stamp(clientId, access, refresh, expiresAtMs)
-        if (next == savedTokenStamp) return
-        if (app.tokenStore.save(SavedTokens(access, refresh, expiresAtMs))) savedTokenStamp = next
+        val seq = st.optLong("tokenSeq", -1L)
+        if (access.isEmpty() && refresh.isEmpty()) return
+        val next = stamp(access, refresh, expiresAtMs)
+        synchronized(tokenLock) {
+            if (signedOut) return
+            if (seq < savedTokenSeq) return
+            if (seq == savedTokenSeq && next == savedTokenStamp) return
+            if (app.tokenStore.save(SavedTokens(access, refresh, expiresAtMs))) {
+                savedTokenStamp = next
+                savedTokenSeq = seq
+            }
+        }
     }
 
     fun restoreSession(): Boolean {
+        // Sessions from the old PKCE login (user's developer app) cannot play audio here.
+        if (store.clientId.isNotEmpty()) {
+            store.clientId = ""
+            store.redirectUri = ""
+            Core.clearTokens()
+            synchronized(tokenLock) {
+                signedOut = true
+                savedTokenStamp = ""
+                savedTokenSeq = -1L
+                app.tokenStore.clear()
+            }
+            return false
+        }
         val saved = app.tokenStore.load() ?: return false
         if (saved.access.isEmpty() && saved.refresh.isEmpty()) return false
-        val clientId = store.clientId
-        Core.setTokens(clientId, saved.access, saved.refresh, saved.expiresAtMs)
-        savedTokenStamp = stamp(clientId, saved.access, saved.refresh, saved.expiresAtMs)
-        sessionExpiryNotified = false
+        val res = Core.setSession(saved.access, saved.refresh, saved.expiresAtMs, "")
+        if (!res.optBoolean("ok", false)) return false
+        val st = Core.tokenStatus()
+        val seq = if (st.optBoolean("active", false)) st.optLong("tokenSeq", 0L) else 0L
+        synchronized(tokenLock) {
+            savedTokenStamp = stamp(saved.access, saved.refresh, saved.expiresAtMs)
+            savedTokenSeq = seq
+            signedOut = false
+            sessionExpiryNotified = false
+        }
         return true
     }
 
-    fun signOut() {
-        Core.clearTokens()
-        app.tokenStore.clear()
-        savedTokenStamp = ""
-        sessionExpiryNotified = false
-        store.demoMode = false
+    private fun clearAccountCaches() {
         store.likedIds = HashSet()
         store.demoLikedIds = HashSet()
         likedMemory.clear()
         lyricCache.evictAll()
+        synchronized(canvasCache) { canvasCache.clear() }
+    }
+
+    fun signOut() {
+        Core.clearTokens()
+        synchronized(tokenLock) {
+            signedOut = true
+            savedTokenStamp = ""
+            savedTokenSeq = -1L
+            app.tokenStore.clear()
+        }
+        sessionExpiryNotified = false
+        store.demoMode = false
+        clearAccountCaches()
     }
 }

@@ -1,6 +1,6 @@
 # Rustify Mobile 0.2.6
 
-Rustify Mobile is a phone music app that replaces Spotify on Android. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does the Spotify API, login, settings, lyrics and storage work (the Kotlin shell fetches album artwork), and a small Kotlin shell draws the interface with native Android views and canvas code. There is no WebView and no embedded browser.
+Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify Web API and storage work (the Kotlin shell fetches album artwork and paints the Canvas video), and a small Kotlin shell draws the interface with native Android views and canvas code. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
 - Version: `0.2.6` (versionCode `20600`)
@@ -13,23 +13,27 @@ Rustify Mobile is a phone music app that replaces Spotify on Android. It is a ph
 - **Splash**: a GPU shader (AGSL) paints the song-colour light in real time. The exact Spotify logo (green circle `#1ED760`, three black waves, transparent background) pops in, holds until the UI is ready, then bursts out. The splash shows on fresh starts only, never when you return from the background. Its shader is compiled once and cached on the UI thread.
 - **Icon**: adaptive icon with the same Spotify circle on a transparent background, so the launcher mask gives a round icon (not a rounded-square tile). A monochrome layer is included for themed icons. Render check: `preview/icon-splash-preview.png`.
 - **Full song player** (tap a song or the mini player): big album art over the song-colour glow, title and artist, progress bar and time, round liquid-glass play/pause, next and previous buttons with glow and bright rims, shuffle, repeat, lyrics, canvas, favourite, download, DJ, queue, share and swipe-down to the mini player. The song-colour background fills the screen behind the glass.
-- **Playback and power rules**: music keeps playing in the background and with the screen off (Spotify Connect playback continues on the Spotify device). While paused or hidden there are no playback polls or progress repaints, and the progress bar and time freeze while hidden and resume when shown. A 1 Hz watchdog heartbeat runs only while the app is in the foreground. Touch only: no keyboard keys and no media keys.
+- **On-device playback**: the phone plays the audio itself with the same Rust player crates as the user's Rustify fork (`rustify-core`, `rustify-audio`, `rustify-player`). The Rust core gets a session with the desktop client pairing login, fetches the audio key and encrypted audio segments, decrypts the OGG Vorbis audio, decodes it with Symphonia and plays it through the Android AAudio sink (cpal). The Rust core orders smart shuffle, and queue, shuffle, repeat, seek, volume, auto-advance and next/previous all run in the Rust player. No second device is needed.
+- **Playback and power rules**: a quiet foreground service keeps audio alive while the app is in the background or the screen is off. While paused or hidden there are no playback polls or progress repaints, and the progress bar and time freeze while hidden and resume when shown. A 1 Hz watchdog heartbeat runs only while the app is in the foreground. Touch only: no keyboard keys, no media keys and no MediaSession.
 - **Library and discovery**: Home, Search, Library (playlists, albums, artists, liked songs, downloads), detail screens for playlists, albums and artists, queue, smart shuffle (avoids two songs by the same artist in a row), auto-advance, sleep timer, DJ mix from recent, top and liked songs.
-- **Login**: Spotify Authorization Code with PKCE in the browser with your own Spotify developer app Client ID. Redirect URI: `rustifymobile://callback`. Tokens are refreshed by the Rust core and stored encrypted on the phone with an Android Keystore key. They never leave the phone.
-- **Network**: HTTPS only with certificate checks (rustls + webpki roots). The Rust core talks to the Spotify Web API, Spotify accounts and LRCLIB. Album artwork is fetched directly from Spotify image CDN hosts over HTTPS with the platform TLS stack.
-- **Settings**: AMOLED idle, pulse colour (song colour or custom), custom colour, glass bar opacity, outline opacity, smart shuffle, auto-advance in demo preview, canvas in Now Playing (shows or hides the Canvas chip and panel), sleep timer, artwork quality for offline downloads, custom CSS variables, proxy (HTTP proxy used by the Rust core), sign out, demo preview.
+- **Login**: Spotify device pairing. Tap Sign in, the app shows a short code and opens `spotify.com/pair` in your browser, you type the code and approve access. The app polls the token endpoint only while the login screen is visible and the app is in front. Tokens are refreshed by the Rust core and stored encrypted on the phone with an Android Keystore key. They never leave the phone.
+- **Downloads**: Download saves the real Spotify audio for a track (decrypted OGG Vorbis) in the app's files folder, together with track info, artwork and lyrics. Downloaded tracks play offline from the pinned cache. Removing a download deletes the pinned audio. The audio quality setting (Auto, 320, 160, 96) caps the bitrate the Spotify audio client asks for, for both streaming and downloads.
+- **Canvas**: when the Spotify canvas lookup returns an MP4 URL for the current track, the Canvas panel plays it with the platform video player. When no canvas exists the panel shows a placeholder.
+- **Network**: HTTPS only with certificate checks (rustls + webpki roots). The Rust core talks to Spotify accounts, the Spotify Web API, Spotify spclient and audio hosts (audio keys and audio files) and LRCLIB (lyrics); it follows the proxy setting. Album artwork is fetched over HTTPS with the platform TLS stack. The Canvas video streams over HTTPS with the platform media stack.
+- **Settings**: AMOLED idle, pulse colour (song colour or custom), custom colour, glass bar opacity, outline opacity, smart shuffle, auto-advance, canvas in Now Playing (shows or hides the Canvas chip and panel), sleep timer, audio quality (streaming and downloads), custom CSS variables, proxy, sign out, demo preview.
 - **Stability**: crash guard writes `last-crash.txt` in the app files folder and mirrors it to `Android/data/io.github.twinighted.rustifymobile/files/last-crash.txt`; the next start shows an error screen. A watchdog writes `watchdog-report.txt` if the UI thread stalls. All JNI calls are wrapped and the app starts in a safe state if the Rust core cannot load.
 
 ## Honest limits
 
-- **Spotify audio streaming (DRM) is not implemented.** Real mode uses the Spotify Web API and Spotify Connect to control playback on an active Spotify device (phone, desktop or speaker). The app itself does not decode Spotify audio.
-- **Demo preview** is offline and has no audio: it shows a small invented catalog with a preview clock to check the interface and battery rules without an account.
-- **Downloads** save track info, artwork and lyrics for offline viewing only. Audio is not downloaded.
-- **Canvas** shows a canvas panel when a track has a canvas URL; there is no canvas provider, so it shows a placeholder.
-- **Proxy** settings apply to the Rust core's HTTPS client (HTTP proxy for Spotify and lyrics). Image loading uses the direct connection.
-- If Android closes the app while the Spotify login page is open, the login attempt cannot continue; start the sign in again.
+- **No librespot.** The playback engine is the user's own Rustify engine, ported from the fork's `android-mobile` branch, not librespot.
+- **Device-flow sessions and audio keys**: Spotify sometimes rate-limits the audio key endpoint (`/playplay/v1/key`, HTTP 429) for sessions created with the desktop client pairing flow. The app shows a friendly "Spotify is busy" message; try again after a short wait.
+- **Not tested on a physical device or emulator.** There were no Spotify account credentials and no Android device in the build environment. The build is verified by Rust compilation, host unit tests, Kotlin compilation, APK checks and unauthenticated endpoint checks only. Real login approval, audio output, AAudio on the phone, downloads, Canvas playback and background survival still need a check on the phone.
+- **Demo preview** is offline and has no audio: it shows a small invented catalog with a preview clock to check the interface and battery rules without an account. Demo downloads keep metadata only.
+- **Background playback** uses one quiet foreground service notification with no controls and a partial wake lock while it runs. The app does not ask for notification permission, so on Android 13+ the notification can be hidden in the drawer (Android still shows the service in its task manager). If Android kills the process while hidden, playback does not resume by itself. If the queue ends while the app is hidden, the notification can stay until the app is opened again because the UI stops polling in the background.
+- **Old sessions**: a session from the older PKCE login is cleared once on upgrade; sign in again with the pairing code.
+- **Proxy** settings apply to the Rust core's HTTPS clients; a client created before a proxy change may keep the old route until the app restarts. Image and Canvas loading use the direct connection.
+- **Canvas availability**: the lookup uses Spotify's web GraphQL endpoint. If Spotify changes that endpoint or refuses the session, the panel shows its placeholder instead of video.
 - A hard native abort (for example a segfault inside the Rust core) cannot be caught by the Java crash handler. Rust panics are caught and written to `last-crash.txt`.
-- **Not tested on a physical device or emulator.** The build is verified by compilation, unit tests and APK checks. On-device CPU, memory and battery numbers are targets, not measurements.
 
 ## Project layout
 
@@ -38,7 +42,11 @@ android/                      Android app (Gradle, AGP 8.13.2, Kotlin 2.3.21, JD
   app/src/main/kotlin/...     Kotlin shell (no Java, no WebView, no AndroidX)
   app/src/main/res/           icons, font, colors, themes, network config
   app/src/main/jniLibs/       librustify_core.so (generated by scripts/build-rust.sh)
-rust/                         rustify-core crate (JNI cdylib)
+rust/                         rustify-android-core crate (JNI cdylib)
+  src/lib.rs                  JNI exports, Web API, lyrics, smart shuffle, crash logs
+  src/engine.rs               login, player, downloads and canvas bridge
+  vendor/                     ported fork crates: rustify-core, rustify-audio,
+                              rustify-player, rustify-proto, symphonia-codec-vorbis
 scripts/build-rust.sh         Builds the Rust core for arm64-v8a with the NDK
 scripts/build-apk.sh          Rust core -> release APK -> verify
 scripts/verify-apk.sh         Signature, package, version, SDK, ABI, guard checks
@@ -51,8 +59,8 @@ preview/                      Rendered icon and splash check (HTML + PNG)
 Requirements: JDK 17, Android SDK with platform 36, build-tools 36.0.0, NDK 27.2.12479018, Rust with the `aarch64-linux-android` target.
 
 ```bash
-# 1. Rust core tests (host)
-cd rust && cargo test && cd ..
+# 1. Rust core tests (host, without the audio engine feature)
+cd rust && cargo test --no-default-features && cd ..
 
 # 2. Build the Rust core for the phone
 scripts/build-rust.sh
@@ -74,4 +82,5 @@ The release APK is signed with `android/rustify-mobile.keystore` (alias `rustify
 
 - No analytics, no ads, no third-party SDKs.
 - Spotify tokens stay on the phone, encrypted with a key that never leaves the Android Keystore.
-- The app talks only to Spotify Web API and accounts hosts (`api.spotify.com`, `accounts.spotify.com`), LRCLIB (`lrclib.net`) and Spotify image CDN hosts for album art, all over HTTPS with certificate verification.
+- The app talks only to Spotify hosts (accounts, Web API, spclient, audio key and audio file hosts, Canvas and image CDNs) and LRCLIB (`lrclib.net`) for lyrics, all over HTTPS with certificate verification.
+- Downloaded audio is stored unencrypted in the app's private files folder (`files/audio/pinned`) so it plays offline. Signing out does not delete it; use the Downloads card in Settings to clear it.

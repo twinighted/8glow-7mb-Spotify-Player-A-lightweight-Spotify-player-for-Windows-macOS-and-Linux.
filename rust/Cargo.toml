@@ -1,17 +1,23 @@
 [package]
-name = "rustify-core"
+name = "rustify-android-core"
 version = "0.2.6"
 edition = "2021"
 publish = false
-description = "Rust core for Rustify Mobile: Spotify auth and Web API over HTTPS, lyrics, settings, smart shuffle, crash logs and watchdog."
+description = "Rust core for Rustify Mobile: Spotify login and Web API over HTTPS, on-device Spotify playback, downloads, lyrics, settings, smart shuffle, crash logs and watchdog."
 
 [lib]
 name = "rustify_core"
 crate-type = ["cdylib"]
 
+[features]
+# The phone build keeps the playback engine on by default. Host tests run with
+# --no-default-features so they do not need Linux sound headers.
+default = ["engine"]
+engine = ["dep:rustify-core", "dep:rustify-player", "dep:tokio", "dep:ndk-context"]
+
 [profile.release]
-opt-level = "s"
-lto = true
+opt-level = 3
+lto = "thin"
 codegen-units = 1
 strip = true
 panic = "unwind"
@@ -21,5 +27,12 @@ jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
-sha2 = "0.10"
-base64 = "0.22"
+rustify-core = { path = "vendor/rustify-core", optional = true }
+rustify-player = { path = "vendor/rustify-player", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = { version = "0.1", optional = true }
+
+[patch.crates-io]
+symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }

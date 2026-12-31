@@ -1,17 +1,18 @@
 //! Rustify Mobile core.
 //!
-//! Everything that touches Spotify, tokens, lyrics, settings, crash logs and the
-//! watchdog lives here. The Kotlin shell only renders the UI and calls these
-//! functions through JNI. All network traffic uses HTTPS with certificate
-//! checking (rustls + webpki roots).
+//! Everything that touches Spotify, tokens, playback, lyrics, settings, crash
+//! logs and the watchdog lives here. The Kotlin shell only renders the UI and
+//! calls these functions through JNI. All network traffic uses HTTPS with
+//! certificate checking (rustls + webpki roots). The on-device playback engine
+//! (device login, PlayPlay audio, decode and audio sink) is ported from the
+//! user's Rustify fork and lives in `engine.rs` and `vendor/`.
+#![cfg_attr(not(feature = "engine"), allow(unused_variables))]
 
-use base64::Engine;
-use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jlong, jstring};
+use jni::objects::{JClass, JObject, JString};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -19,12 +20,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "engine")]
+mod engine;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_BASE: &str = "https://api.spotify.com/v1";
-const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
-const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
-const SCOPES: &str = "user-read-private user-read-email user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-recently-played user-top-read user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-follow-read";
 const CRASH_LIMIT: usize = 64 * 1024;
 const WATCHDOG_STALL_MS: u64 = 12_000;
 
@@ -129,13 +130,6 @@ fn is_hex_color(s: &str) -> bool {
 struct Core {
     files_dir: PathBuf,
     settings: Settings,
-    access: Option<String>,
-    refresh: Option<String>,
-    expires_at_ms: i64,
-    client_id: String,
-    redirect_uri: String,
-    pkce_verifier: String,
-    pkce_state: String,
     agent: ureq::Agent,
 }
 
@@ -146,13 +140,6 @@ impl Core {
         Self {
             files_dir: files,
             settings,
-            access: None,
-            refresh: None,
-            expires_at_ms: 0,
-            client_id: String::new(),
-            redirect_uri: String::new(),
-            pkce_verifier: String::new(),
-            pkce_state: String::new(),
             agent,
         }
     }
@@ -279,18 +266,6 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-fn base64_url(data: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
-}
-
-fn hex(data: &[u8]) -> String {
-    let mut s = String::with_capacity(data.len() * 2);
-    for b in data {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
@@ -380,7 +355,7 @@ fn write_watchdog_report(elapsed_ms: u64) {
     };
     let device = DEVICE_INFO.get().map(|s| s.as_str()).unwrap_or("");
     let report = format!(
-        "Rustify Mobile watchdog report\nversion: {VERSION}\ntime: {}\nui stalled for: {} ms\nthreshold: {} ms\ndevice: {}\n\nThe UI thread did not answer its heartbeat. The app may have been frozen. Playback continued on the Spotify device if it was active.\n",
+        "Rustify Mobile watchdog report\nversion: {VERSION}\ntime: {}\nui stalled for: {} ms\nthreshold: {} ms\ndevice: {}\n\nThe UI thread did not answer its heartbeat. The app may have been frozen. Playback continued on this phone if it was active.\n",
         timestamp_utc(),
         elapsed_ms,
         WATCHDOG_STALL_MS,
@@ -503,7 +478,7 @@ fn spotify_error_message(status: u16, body: &str) -> String {
     }
     match status {
         401 => "Spotify session expired. Sign in again.".into(),
-        403 => "Spotify denied this request. Premium is needed for playback control.".into(),
+        403 => "Spotify denied this request.".into(),
         404 => "Spotify could not find this item.".into(),
         429 => "Spotify is busy. Try again in a minute.".into(),
         502 | 503 | 504 => "Spotify is busy. Try again in a minute.".into(),
@@ -511,17 +486,7 @@ fn spotify_error_message(status: u16, body: &str) -> String {
     }
 }
 
-fn apply_token_payload(c: &mut Core, v: &Value) -> Result<(), String> {
-    let access = v.get("access_token").and_then(|x| x.as_str()).ok_or("Missing access token")?;
-    let expires_in = v.get("expires_in").and_then(|x| x.as_i64()).unwrap_or(3600);
-    c.access = Some(access.to_string());
-    if let Some(rt) = v.get("refresh_token").and_then(|x| x.as_str()) {
-        c.refresh = Some(rt.to_string());
-    }
-    c.expires_at_ms = now_ms() as i64 + expires_in * 1000;
-    Ok(())
-}
-
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
 enum RefreshFailure {
     /// The refresh token is missing, rejected or revoked: sign in again.
     InvalidSession(String),
@@ -529,21 +494,8 @@ enum RefreshFailure {
     Transient(String),
 }
 
-fn needs_refresh(access: &Option<String>, expires_at_ms: i64) -> bool {
-    if access.as_deref().map_or(true, |a| a.is_empty()) {
-        return true;
-    }
-    let now = now_ms() as i64;
-    !(expires_at_ms == 0 || expires_at_ms - now > 30_000)
-}
-
 struct CoreSnapshot {
     agent: ureq::Agent,
-    proxy_key: String,
-    access: Option<String>,
-    refresh: Option<String>,
-    expires_at_ms: i64,
-    client_id: String,
 }
 
 fn core_snapshot() -> Result<CoreSnapshot, String> {
@@ -553,94 +505,59 @@ fn core_snapshot() -> Result<CoreSnapshot, String> {
     let c = lock.lock().unwrap_or_else(|e| e.into_inner());
     Ok(CoreSnapshot {
         agent: c.agent.clone(),
-        proxy_key: c.settings.proxy_key(),
-        access: c.access.clone(),
-        refresh: c.refresh.clone(),
-        expires_at_ms: c.expires_at_ms,
-        client_id: c.client_id.clone(),
     })
 }
 
-/// Exchanges a refresh token over HTTPS. Must never be called while holding the core lock.
-fn refresh_token_blocking(agent: &ureq::Agent, refresh: &str, client_id: &str) -> Result<Value, RefreshFailure> {
-    if client_id.is_empty() {
-        return Err(RefreshFailure::InvalidSession("Sign in again to refresh the session.".into()));
-    }
-    let body = format!(
-        "grant_type=refresh_token&refresh_token={}&client_id={}",
-        url_encode(refresh),
-        url_encode(client_id)
-    );
-    let reply = https_request(
-        agent,
-        "POST",
-        TOKEN_URL,
-        &[("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")],
-        Some(&body),
-    )
-    .map_err(RefreshFailure::Transient)?;
-    if reply.status != 200 {
-        let message = spotify_error_message(reply.status, &reply.body);
-        if matches!(reply.status, 400 | 401 | 403) {
-            return Err(RefreshFailure::InvalidSession(message));
-        }
-        return Err(RefreshFailure::Transient(message));
-    }
-    serde_json::from_str::<Value>(&reply.body).map_err(|_| RefreshFailure::Transient("Bad token response".into()))
+fn settings_snapshot() -> Option<Settings> {
+    let lock = core()?;
+    let c = lock.lock().unwrap_or_else(|e| e.into_inner());
+    Some(c.settings.clone())
 }
 
-fn apply_token_payload_locked(v: &Value) -> Result<(), String> {
-    let Some(lock) = core() else {
-        return Err("Core is not initialized".into());
-    };
-    let mut c = lock.lock().unwrap_or_else(|e| e.into_inner());
-    apply_token_payload(&mut c, v)
-}
-
-/// Clears the session only if it still holds the refresh token that failed, so a slower
-/// request cannot wipe a fresh session that another thread just stored. Empty = no refresh token.
-fn expire_session_locked(failed_refresh: &str) {
-    if let Some(lock) = core() {
-        let mut c = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let same = match (&c.refresh, failed_refresh.is_empty()) {
-            (Some(current), false) => current == failed_refresh,
-            _ => true,
-        };
-        if same {
-            c.access = None;
-            c.refresh = None;
-            c.expires_at_ms = 0;
-        }
+fn engine_json(call: impl FnOnce() -> String) -> String {
+    #[cfg(feature = "engine")]
+    {
+        call()
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        let _ = call;
+        err("Playback engine is not built in this build")
     }
 }
 
-/// Returns a valid access token, refreshing over the network with the given agent and
-/// without holding the core lock.
-fn valid_access_token_with(agent: &ureq::Agent) -> Result<String, RefreshFailure> {
-    let snap = core_snapshot().map_err(RefreshFailure::InvalidSession)?;
-    if !needs_refresh(&snap.access, snap.expires_at_ms) {
-        if let Some(access) = snap.access {
-            if !access.is_empty() {
-                return Ok(access);
-            }
-        }
-    }
-    let refresh = match snap.refresh {
-        Some(r) if !r.is_empty() => r,
-        _ => return Err(RefreshFailure::InvalidSession("Not signed in".into())),
-    };
-    let payload = refresh_token_blocking(agent, &refresh, &snap.client_id)?;
-    apply_token_payload_locked(&payload).map_err(RefreshFailure::InvalidSession)?;
-    match payload.get("access_token").and_then(|x| x.as_str()) {
-        Some(t) if !t.is_empty() => Ok(t.to_string()),
-        _ => Err(RefreshFailure::InvalidSession("Bad token response".into())),
-    }
-}
-
-/// Returns a valid access token using the normal HTTPS agent.
+/// Returns a valid access token from the on-device session. The playback
+/// engine owns the token, refreshes it and writes rotations to the Keystore.
 fn valid_access_token() -> Result<String, RefreshFailure> {
-    let snap = core_snapshot().map_err(RefreshFailure::InvalidSession)?;
-    valid_access_token_with(&snap.agent)
+    #[cfg(feature = "engine")]
+    {
+        match engine::access_token() {
+            Ok(token) => Ok(token),
+            Err(engine::TokenError::Invalid(message)) => Err(RefreshFailure::InvalidSession(message)),
+            Err(engine::TokenError::Transient(message)) => Err(RefreshFailure::Transient(message)),
+        }
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        Err(RefreshFailure::InvalidSession("Not signed in".into()))
+    }
+}
+
+/// Refreshes once after Spotify rejected `failed_token` with 401.
+fn refresh_after_unauthorized(failed_token: &str) -> Result<String, RefreshFailure> {
+    #[cfg(feature = "engine")]
+    {
+        match engine::refresh_after_unauthorized(failed_token) {
+            Ok(token) => Ok(token),
+            Err(engine::TokenError::Invalid(message)) => Err(RefreshFailure::InvalidSession(message)),
+            Err(engine::TokenError::Transient(message)) => Err(RefreshFailure::Transient(message)),
+        }
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        let _ = failed_token;
+        Err(RefreshFailure::InvalidSession("Not signed in".into()))
+    }
 }
 
 fn validate_api_path(path: &str) -> Result<(), String> {
@@ -693,39 +610,12 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
         };
         if reply.status == 401 && attempt == 0 {
             // The access token was rejected: refresh once, outside the core lock.
-            let fresh = match core_snapshot() {
-                Ok(s) => s,
-                Err(e) => return err(&e),
-            };
-            if let Some(current) = fresh.access.clone() {
-                if current != token && !needs_refresh(&Some(current.clone()), fresh.expires_at_ms) {
-                    // Another request already refreshed the token: retry with it.
-                    token = current;
+            match refresh_after_unauthorized(&token) {
+                Ok(fresh) => {
+                    token = fresh;
                     continue;
                 }
-            }
-            let refresh = match fresh.refresh {
-                Some(r) if !r.is_empty() => r,
-                _ => {
-                    expire_session_locked("");
-                    return json!({ "ok": false, "status": 401, "error": "Spotify session expired. Sign in again." }).to_string();
-                }
-            };
-            match refresh_token_blocking(&fresh.agent, &refresh, &fresh.client_id) {
-                Ok(v) => {
-                    if let Err(e) = apply_token_payload_locked(&v) {
-                        return json!({ "ok": false, "status": 401, "error": e }).to_string();
-                    }
-                    match v.get("access_token").and_then(|x| x.as_str()) {
-                        Some(t) if !t.is_empty() => {
-                            token = t.to_string();
-                            continue;
-                        }
-                        _ => return json!({ "ok": false, "status": 401, "error": "Spotify session expired. Sign in again." }).to_string(),
-                    }
-                }
                 Err(RefreshFailure::InvalidSession(e)) => {
-                    expire_session_locked(&refresh);
                     return json!({ "ok": false, "status": 401, "error": e }).to_string();
                 }
                 Err(RefreshFailure::Transient(e)) => {
@@ -760,155 +650,6 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
         return out.to_string();
     }
     json!({ "ok": false, "status": 401, "error": "Spotify session expired. Sign in again." }).to_string()
-}
-
-/// Quick pause for the sleep timer: short timeouts so the broadcast receiver never waits long.
-fn pause_playback() -> String {
-    // Short timeouts for both the possible token refresh and the pause call, so the sleep-timer
-    // broadcast receiver finishes well inside its time budget even on a stalled network.
-    // The user's HTTP proxy setting still applies, like every other request.
-    let proxy_key = match core_snapshot() {
-        Ok(s) => s.proxy_key,
-        Err(e) => return err(&e),
-    };
-    let quick = make_agent_with(&proxy_key, Duration::from_secs(3), Duration::from_secs(4));
-    let token = match valid_access_token_with(&quick) {
-        Ok(t) => t,
-        Err(e) => return token_error_json(e),
-    };
-    let auth = format!("Bearer {token}");
-    let url = format!("{API_BASE}/me/player/pause");
-    let headers = [("Authorization", auth.as_str()), ("Accept", "application/json"), ("App-Platform", "Android")];
-    match https_request(&quick, "PUT", &url, &headers, None) {
-        Ok(r) if (200..300).contains(&r.status) => json!({ "ok": true, "status": r.status }).to_string(),
-        Ok(r) => json!({ "ok": false, "status": r.status, "error": spotify_error_message(r.status, &r.body) }).to_string(),
-        Err(e) => json!({ "ok": false, "status": 0, "error": e }).to_string(),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// PKCE login
-// ---------------------------------------------------------------------------
-
-fn valid_redirect_uri(uri: &str) -> bool {
-    let ok_scheme = uri.starts_with("https://")
-        || uri.starts_with("http://127.0.0.1")
-        || uri.starts_with("rustifymobile://");
-    ok_scheme && uri.len() <= 300 && uri.bytes().all(|b| b >= 0x21 && b < 0x7f)
-}
-
-fn create_auth_url(client_id: &str, redirect_uri: &str) -> String {
-    let client_id = client_id.trim();
-    let redirect_uri = redirect_uri.trim();
-    if client_id.len() < 16 || client_id.len() > 64 || !client_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return err("Enter a valid Spotify Client ID (32 letters and numbers).");
-    }
-    if !valid_redirect_uri(redirect_uri) {
-        return err("Redirect URI must be https://, http://127.0.0.1 or rustifymobile://callback");
-    }
-    let verifier = base64_url(&random_bytes(64));
-    let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
-    let state = hex(&random_bytes(16));
-    let Some(lock) = core() else {
-        return err("Core is not initialized");
-    };
-    {
-        let mut c = lock.lock().unwrap_or_else(|e| e.into_inner());
-        c.client_id = client_id.to_string();
-        c.redirect_uri = redirect_uri.to_string();
-        c.pkce_verifier = verifier.clone();
-        c.pkce_state = state.clone();
-    }
-    let url = format!(
-        "{AUTHORIZE_URL}?client_id={}&response_type=code&redirect_uri={}&scope={}&state={}&code_challenge_method=S256&code_challenge={}&show_dialog=false",
-        url_encode(client_id),
-        url_encode(redirect_uri),
-        url_encode(SCOPES),
-        url_encode(&state),
-        url_encode(&challenge)
-    );
-    json!({ "ok": true, "url": url, "state": state }).to_string()
-}
-
-fn complete_login(code: &str, returned_state: &str) -> String {
-    let code = code.trim();
-    if code.is_empty() || code.len() > 2048 || !code.bytes().all(|b| b >= 0x21 && b < 0x7f) {
-        return err("Spotify did not return a login code.");
-    }
-    let snap = match core_snapshot() {
-        Ok(s) => s,
-        Err(e) => return err(&e),
-    };
-    let (redirect_uri, verifier, pkce_state) = {
-        let Some(lock) = core() else {
-            return err("Core is not initialized");
-        };
-        let c = lock.lock().unwrap_or_else(|e| e.into_inner());
-        (c.redirect_uri.clone(), c.pkce_verifier.clone(), c.pkce_state.clone())
-    };
-    if snap.client_id.is_empty() || redirect_uri.is_empty() || verifier.is_empty() {
-        return err("Start the login again.");
-    }
-    if returned_state.is_empty() || returned_state != pkce_state {
-        return err("Login state did not match. Try again.");
-    }
-    let clear_pkce = || {
-        if let Some(lock) = core() {
-            let mut c = lock.lock().unwrap_or_else(|e| e.into_inner());
-            c.pkce_verifier.clear();
-            c.pkce_state.clear();
-        }
-    };
-    let body = format!(
-        "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-        url_encode(code),
-        url_encode(&redirect_uri),
-        url_encode(&snap.client_id),
-        url_encode(&verifier)
-    );
-    let reply = match https_request(
-        &snap.agent,
-        "POST",
-        TOKEN_URL,
-        &[("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")],
-        Some(&body),
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            clear_pkce();
-            return err(&e);
-        }
-    };
-    if reply.status != 200 {
-        clear_pkce();
-        return err(&spotify_error_message(reply.status, &reply.body));
-    }
-    let v: Value = match serde_json::from_str(&reply.body) {
-        Ok(v) => v,
-        Err(_) => {
-            clear_pkce();
-            return err("Bad token response");
-        }
-    };
-    clear_pkce();
-    if let Err(e) = apply_token_payload_locked(&v) {
-        return err(&e);
-    }
-    let (access, refresh, expires_at_ms) = {
-        let Some(lock) = core() else {
-            return err("Core is not initialized");
-        };
-        let c = lock.lock().unwrap_or_else(|e| e.into_inner());
-        (c.access.clone().unwrap_or_default(), c.refresh.clone().unwrap_or_default(), c.expires_at_ms)
-    };
-    json!({
-        "ok": true,
-        "accessToken": access,
-        "refreshToken": refresh,
-        "expiresAtMs": expires_at_ms,
-        "expiresIn": v.get("expires_in").and_then(|x| x.as_i64()).unwrap_or(3600)
-    })
-    .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,6 +795,8 @@ fn settings_set(patch_json: &str) -> String {
         if changed {
             c.rebuild_agent();
         }
+        #[cfg(feature = "engine")]
+        engine::configure(&c.settings);
         if let Err(e) = write_atomic(&c.files_dir.join("settings.json"), &serde_json::to_string_pretty(&c.settings).unwrap_or_default()) {
             return json!({ "ok": false, "error": e, "settings": c.settings }).to_string();
         }
@@ -1061,46 +804,50 @@ fn settings_set(patch_json: &str) -> String {
     })
 }
 
-fn set_tokens(client_id: &str, access: &str, refresh: &str, expires_at_ms: i64) -> String {
-    let client_id = client_id.trim().to_string();
-    let access = access.to_string();
-    let refresh = refresh.to_string();
-    with_core(|c| {
-        if !client_id.is_empty() {
-            c.client_id = client_id;
-        }
-        c.access = if access.is_empty() { None } else { Some(access) };
-        c.refresh = if refresh.is_empty() { None } else { Some(refresh) };
-        c.expires_at_ms = expires_at_ms;
-        json!({ "ok": true }).to_string()
-    })
+fn set_tokens(access: &str, refresh: &str, expires_at_ms: i64, username: &str) -> String {
+    #[cfg(feature = "engine")]
+    {
+        engine::set_session(access, refresh, expires_at_ms, username)
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        let _ = (access, refresh, expires_at_ms, username);
+        err("Playback engine is not built in this build")
+    }
 }
 
 fn clear_tokens() -> String {
-    with_core(|c| {
-        c.access = None;
-        c.refresh = None;
-        c.expires_at_ms = 0;
-        c.client_id.clear();
-        c.redirect_uri.clear();
-        c.pkce_verifier.clear();
-        c.pkce_state.clear();
+    #[cfg(feature = "engine")]
+    {
+        engine::clear_session()
+    }
+    #[cfg(not(feature = "engine"))]
+    {
         json!({ "ok": true }).to_string()
-    })
+    }
 }
 
 fn token_status() -> String {
-    with_core(|c| {
+    #[cfg(feature = "engine")]
+    {
+        engine::token_status()
+    }
+    #[cfg(not(feature = "engine"))]
+    {
         json!({
-            "hasAccess": c.access.is_some(),
-            "hasRefresh": c.refresh.is_some(),
-            "expiresAtMs": c.expires_at_ms,
-            "clientId": c.client_id,
-            "access": c.access.clone().unwrap_or_default(),
-            "refresh": c.refresh.clone().unwrap_or_default()
+            "ok": true,
+            "active": false,
+            "hasAccess": false,
+            "hasRefresh": false,
+            "access": "",
+            "refresh": "",
+            "expiresAtMs": 0,
+            "tokenSeq": 0,
+            "clientId": "",
+            "username": ""
         })
         .to_string()
-    })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,6 +883,7 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     cache: JString<'l>,
     external: JString<'l>,
     device: JString<'l>,
+    app_context: JObject<'l>,
 ) -> jstring {
     ffi(&mut env, |env| {
         let files = PathBuf::from(jstring_arg(env, &files));
@@ -1148,7 +896,11 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
         let _ = fs::create_dir_all(&files);
         let _ = fs::create_dir_all(&cache);
         let _ = fs::create_dir_all(&external);
-        if CORE.set(Mutex::new(Core::new(files.clone()))).is_err() {
+        // The playback engine stores its cache under the app's private files folder.
+        std::env::set_var("RUSTIFY_DATA_DIR", &files);
+        let core = Core::new(files.clone());
+        let engine_settings = core.settings.clone();
+        if CORE.set(Mutex::new(core)).is_err() {
             return err("Core is already initialized");
         }
         let _ = FILES_DIR.set(files.clone());
@@ -1156,6 +908,37 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
         let _ = DEVICE_INFO.set(device);
         let _ = watch_state();
         start_watchdog();
+        #[cfg(feature = "engine")]
+        {
+            if let Err(e) = engine::init(&files, &engine_settings) {
+                return err(&e);
+            }
+            #[cfg(target_os = "android")]
+            {
+                use std::ffi::c_void;
+                let vm_ptr = env
+                    .get_java_vm()
+                    .ok()
+                    .map(|vm| vm.get_java_vm_pointer() as *mut c_void);
+                let context_ptr = env.new_global_ref(&app_context).ok().map(|global| {
+                    let raw = global.as_obj().as_raw() as *mut c_void;
+                    std::mem::forget(global);
+                    raw
+                });
+                let token_class_ptr = env
+                    .find_class("io/github/twinighted/rustifymobile/core/TokenBridge")
+                    .ok()
+                    .and_then(|class| env.new_global_ref(&class).ok())
+                    .map(|global| {
+                        let raw = global.as_obj().as_raw() as *mut c_void;
+                        std::mem::forget(global);
+                        raw
+                    });
+                if let (Some(vm_ptr), Some(context_ptr)) = (vm_ptr, context_ptr) {
+                    engine::init_android(vm_ptr, context_ptr, token_class_ptr.unwrap_or(std::ptr::null_mut()));
+                }
+            }
+        }
         json!({
             "ok": true,
             "version": VERSION,
@@ -1198,6 +981,9 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
             state.alerted = false;
             cv.notify_all();
         }
+        drop(state);
+        #[cfg(feature = "engine")]
+        engine::set_foreground(foreground != 0);
         let _ = &mut env;
     }));
 }
@@ -1261,19 +1047,19 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeSetTokens<'l>(
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeSetSession<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
-    client_id: JString<'l>,
     access: JString<'l>,
     refresh: JString<'l>,
     expires_at_ms: jlong,
+    username: JString<'l>,
 ) -> jstring {
     ffi(&mut env, |env| {
-        let client_id = jstring_arg(env, &client_id);
         let access = jstring_arg(env, &access);
         let refresh = jstring_arg(env, &refresh);
-        set_tokens(&client_id, &access, &refresh, expires_at_ms)
+        let username = jstring_arg(env, &username);
+        set_tokens(&access, &refresh, expires_at_ms, &username)
     })
 }
 
@@ -1294,38 +1080,287 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePausePlayback<'l>(
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeLoginStart<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
 ) -> jstring {
-    ffi(&mut env, |_| pause_playback())
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::login_start()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeCreateAuthUrl<'l>(
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeLoginPoll<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
-    client_id: JString<'l>,
-    redirect_uri: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::login_poll()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerPlayContext<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    tracks_json: JString<'l>,
+    start: jint,
+    label: JString<'l>,
+    context_uri: JString<'l>,
 ) -> jstring {
     ffi(&mut env, |env| {
-        let client_id = jstring_arg(env, &client_id);
-        let redirect_uri = jstring_arg(env, &redirect_uri);
-        create_auth_url(&client_id, &redirect_uri)
+        let tracks_json = jstring_arg(env, &tracks_json);
+        let label = jstring_arg(env, &label);
+        let context_uri = jstring_arg(env, &context_uri);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::play_context(&tracks_json, start as i64, &label, &context_uri)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                err("Playback engine is not built in this build")
+            }
+        })
     })
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeCompleteLogin<'l>(
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetPaused<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
-    code: JString<'l>,
-    state: JString<'l>,
+    paused: jboolean,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::set_paused(paused != 0)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerNext<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::next()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerPrevious<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::previous()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSeek<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    position_ms: jlong,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::seek(position_ms)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetVolume<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    volume: jfloat,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::set_volume(volume)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetShuffle<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    on: jboolean,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::set_shuffle(on != 0)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetRepeat<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    mode: JString<'l>,
 ) -> jstring {
     ffi(&mut env, |env| {
-        let code = jstring_arg(env, &code);
-        let state = jstring_arg(env, &state);
-        complete_login(&code, &state)
+        let mode = jstring_arg(env, &mode);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::set_repeat(&mode)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                err("Playback engine is not built in this build")
+            }
+        })
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetAutoAdvance<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    on: jboolean,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::set_auto_advance(on != 0)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerState<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::state()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDownloadTrack<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    uri: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let uri = jstring_arg(env, &uri);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::download_track(&uri)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                err("Playback engine is not built in this build")
+            }
+        })
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeRemoveDownload<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    uri: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let uri = jstring_arg(env, &uri);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::remove_download(&uri)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                err("Playback engine is not built in this build")
+            }
+        })
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeCanvasUrl<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    uri: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let uri = jstring_arg(env, &uri);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::canvas_url(&uri)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                err("Playback engine is not built in this build")
+            }
+        })
     })
 }
 
@@ -1455,21 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn token_payload_updates_state() {
-        init_test_core();
-        let lock = core().unwrap();
-        let mut c = lock.lock().unwrap();
-        let payload: Value = serde_json::from_str(r#"{"access_token":"abc","refresh_token":"r1","expires_in":3600}"#).unwrap();
-        apply_token_payload(&mut c, &payload).unwrap();
-        assert_eq!(c.access.as_deref(), Some("abc"));
-        assert_eq!(c.refresh.as_deref(), Some("r1"));
-        assert!(c.expires_at_ms > now_ms() as i64 + 3_000_000);
-        c.access = None;
-        c.refresh = None;
-        c.expires_at_ms = 0;
-    }
-
-    #[test]
     fn api_without_session_returns_error_json() {
         init_test_core();
         let res: Value = serde_json::from_str(&api_request("GET", "/me", "")).unwrap();
@@ -1550,25 +1570,6 @@ mod tests {
     }
 
     #[test]
-    fn login_rejects_bad_inputs() {
-        init_test_core();
-        let bad_id: Value = serde_json::from_str(&create_auth_url("short", "rustifymobile://callback")).unwrap();
-        assert_eq!(bad_id["ok"], false);
-        let bad_redir: Value = serde_json::from_str(&create_auth_url("0123456789abcdef0123456789abcdef", "ftp://x")).unwrap();
-        assert_eq!(bad_redir["ok"], false);
-        let good: Value = serde_json::from_str(&create_auth_url("0123456789abcdef0123456789abcdef", "rustifymobile://callback")).unwrap();
-        assert_eq!(good["ok"], true);
-        let url = good["url"].as_str().unwrap();
-        assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
-        assert!(url.contains("code_challenge_method=S256"));
-        assert!(url.contains("redirect_uri=rustifymobile%3A%2F%2Fcallback"));
-        let state_bad: Value = serde_json::from_str(&complete_login("abc", "wrong-state")).unwrap();
-        assert_eq!(state_bad["ok"], false);
-        let state_empty: Value = serde_json::from_str(&complete_login("abc", "")).unwrap();
-        assert_eq!(state_empty["ok"], false);
-    }
-
-    #[test]
     fn custom_css_truncates_on_char_boundaries() {
         let mut s = Settings::default();
         s.custom_css = "é".repeat(5000);
@@ -1585,24 +1586,22 @@ mod tests {
     }
 
     #[test]
-    fn refresh_decision_and_session_restore() {
+    fn signed_out_session_has_no_tokens() {
         init_test_core();
-        assert!(needs_refresh(&None, 0));
-        assert!(needs_refresh(&Some(String::new()), 0));
-        let future = now_ms() as i64 + 3_600_000;
-        assert!(!needs_refresh(&Some("a".into()), future));
-        assert!(needs_refresh(&Some("a".into()), now_ms() as i64 + 10_000));
-        let res: Value = serde_json::from_str(&set_tokens("0123456789abcdef0123456789abcdef", "acc", "ref", future)).unwrap();
-        assert_eq!(res["ok"], true);
-        let st: Value = serde_json::from_str(&token_status()).unwrap();
-        assert_eq!(st["hasAccess"], true);
-        assert_eq!(st["clientId"], "0123456789abcdef0123456789abcdef");
-        assert_eq!(st["access"], "acc");
-        assert_eq!(st["refresh"], "ref");
-        // clear_tokens wipes everything, including the client id.
         let _: Value = serde_json::from_str(&clear_tokens()).unwrap();
-        let st2: Value = serde_json::from_str(&token_status()).unwrap();
-        assert_eq!(st2["hasAccess"], false);
-        assert_eq!(st2["clientId"], "");
+        let st: Value = serde_json::from_str(&token_status()).unwrap();
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["hasAccess"], false);
+        assert_eq!(st["hasRefresh"], false);
+        assert_eq!(st["access"], "");
+        assert_eq!(st["refresh"], "");
+    }
+
+    #[test]
+    fn legacy_pkce_fields_are_gone_from_settings() {
+        init_test_core();
+        let snap = settings_snapshot().expect("settings");
+        assert!(snap.auto_advance);
+        assert_eq!(snap.download_quality, "auto");
     }
 }

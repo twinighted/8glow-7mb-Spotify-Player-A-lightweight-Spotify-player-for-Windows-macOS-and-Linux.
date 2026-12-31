@@ -36,6 +36,7 @@ class TokenStore(context: Context) {
     }
 
     /** Encrypts and stores the tokens. On a broken keystore key it resets the key and retries once. */
+    @Synchronized
     fun save(tokens: SavedTokens): Boolean {
         if (encryptAndStore(tokens)) return true
         runCatching { keyStore().deleteEntry(ALIAS) }
@@ -69,6 +70,7 @@ class TokenStore(context: Context) {
         return SavedTokens(access, refresh, expires)
     }
 
+    @Synchronized
     fun load(): SavedTokens? = try {
         decryptStored()
     } catch (t: Throwable) {
@@ -77,6 +79,7 @@ class TokenStore(context: Context) {
         null
     }
 
+    @Synchronized
     fun clear() {
         prefs.edit().clear().commit()
         runCatching { keyStore().deleteEntry(ALIAS) }

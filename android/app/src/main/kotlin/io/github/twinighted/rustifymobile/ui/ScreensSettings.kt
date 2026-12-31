@@ -154,7 +154,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         playback.addView(switchRow("Smart shuffle", "App-started queues are shuffled in Rust and avoid back-to-back songs by one artist.", s.smartShuffle) { on ->
             AppState.update(JSONObject().put("smart_shuffle", on))
         })
-        playback.addView(switchRow("Auto-advance in demo preview", "Advance the demo preview queue when a song ends. In Spotify Connect mode the Spotify device controls what plays next.", s.autoAdvance) { on ->
+        playback.addView(switchRow("Auto-advance", "Play the next song in the queue when one ends (also in the demo preview). When off, playback stops after the current song.", s.autoAdvance) { on ->
             AppState.update(JSONObject().put("auto_advance", on))
         })
         playback.addView(switchRow("Canvas in Now Playing", "Show the Canvas panel in the full player when a clip is available.", s.canvas) { on ->
@@ -191,9 +191,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
         // ---- Downloads ----
         val downloads = card("DOWNLOADS")
-        downloads.addView(labelRow("Artwork quality", "Largest edge of the artwork saved for offline view. Rustify saves track info, artwork and lyrics; audio stays on Spotify."))
+        downloads.addView(labelRow("Audio quality", "Quality Rustify asks Spotify for when streaming and downloading. Auto takes the best format your account allows; 320, 160 and 96 cap the bitrate. Downloads save track info, artwork and lyrics too."))
         val qualityRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((value, label) in listOf("auto" to "Auto", "320" to "Large", "160" to "Medium", "96" to "Small")) {
+        for ((value, label) in listOf("auto" to "Auto", "320" to "320 kbps", "160" to "160 kbps", "96" to "96 kbps")) {
             val b = chipButton(label, s.downloadQuality == value) { AppState.update(JSONObject().put("download_quality", value)) }
             b.textSp = 12.5f
             b.sizeDp = 38f
@@ -215,9 +215,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             textSp = 13f
             contentDescription = "Clear downloads"
             action = {
-                activity.app.store.clearDownloads()
-                activity.toast("Downloads cleared")
-                render()
+                Repo.clearDownloads {
+                    activity.toast("Downloads cleared")
+                    render()
+                }
             }
         }
         dlRow.addView(clearDl)
@@ -277,7 +278,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val demo = activity.app.store.demoMode
         val statusText = when {
             demo -> "Demo preview · no audio (browsing only)"
-            signedIn -> "Signed in${if (AppState.profileName.isNotEmpty()) " as ${AppState.profileName}" else ""} · Spotify Connect"
+            signedIn -> "Signed in${if (AppState.profileName.isNotEmpty()) " as ${AppState.profileName}" else ""} · plays on this phone"
             else -> "Signed out"
         }
         account.addView(labelRow(statusText, "Spotify tokens stay on this phone, encrypted with the Android Keystore."))
@@ -306,7 +307,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         // ---- About ----
         val about = card("ABOUT")
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
-        about.addView(labelRow("Rust core ${Core.version()}", "Spotify auth and Web API over HTTPS, lyrics, smart shuffle, crash logs and watchdog run in Rust."))
+        about.addView(labelRow("Rust core ${Core.version()}", "Spotify pairing login, on-device audio playback and downloads, Web API, lyrics, smart shuffle, crash logs and watchdog run in Rust."))
         val crash = crashText
         val watchdog = watchdogText
         requestLogs()
@@ -548,7 +549,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 }
 
 // ---------------------------------------------------------------------------
-// Login (Connect Spotify with the user's own free developer app, PKCE)
+// Login (Spotify device pairing: short code shown here, approved in the browser)
 // ---------------------------------------------------------------------------
 
 class LoginScreen(context: Context, private val activity: MainActivity) : FrameLayout(context) {
@@ -560,13 +561,32 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         isVerticalScrollBarEnabled = false
     }
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val clientInput = Ui.glassInput(context, "Spotify Client ID (32 letters and numbers)")
-    private val redirectInput = Ui.glassInput(context, "Redirect URI")
+    private val codeView = Ui.label(context, "", 34f, Color.WHITE, 0.96f).apply {
+        gravity = Gravity.CENTER
+        letterSpacing = 0.16f
+        typeface = android.graphics.Typeface.MONOSPACE
+        setPadding(0, (8f * dm).toInt(), 0, (8f * dm).toInt())
+    }
+    private val codeBox = GlassCard(context).apply {
+        cornerDp = 20f
+        accent = Ui.GREEN
+        visibility = View.GONE
+        addView(codeView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+    }
     private val statusView = Ui.label(context, "", 12.5f, Color.WHITE, 0.78f).apply {
-        maxLines = 4
+        maxLines = 5
         ellipsize = null
         gravity = Gravity.CENTER
     }
+    private var primaryBtn: GlassButton? = null
+    private var openBtn: GlassButton? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var waiting = false
+    private var hostResumed = false
+    private var pollIntervalMs = 5000L
+    private var generation = 0
+    private var verificationUrl = ""
+    private val pollRunnable = Runnable { pollOnce() }
     private var topInset = 0
     private var bottomInset = 0
 
@@ -575,10 +595,6 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         addView(bg, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        clientInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        clientInput.filters = arrayOf(android.text.InputFilter.LengthFilter(64))
-        redirectInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        redirectInput.filters = arrayOf(android.text.InputFilter.LengthFilter(200))
         build()
     }
 
@@ -601,26 +617,40 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
             val p = (16f * dm).toInt()
             setPadding(p, p, p, p)
         }
-        col.addView(Ui.label(context, "Use your own free Spotify developer app", 15.5f, Color.WHITE))
-        col.addView(Ui.label(context, "1. Open developer.spotify.com and create an app.\n2. Add this Redirect URI exactly: rustifymobile://callback\n3. Paste the Client ID below and continue in your browser.\n\nRustify uses PKCE and keeps your tokens encrypted on this phone. Spotify Premium is needed for playback control.", 12.5f, Color.WHITE, 0.72f).apply {
+        col.addView(Ui.label(context, "Sign in with your Spotify account", 15.5f, Color.WHITE))
+        col.addView(Ui.label(context, "1. Tap Sign in. Rustify shows a short code and opens the Spotify pairing page in your browser.\n2. Type the code there and approve access.\n3. Come back to this app; music then plays on this phone itself.\n\nSpotify Premium is not needed for playback. Tokens stay encrypted on this phone.", 12.5f, Color.WHITE, 0.72f).apply {
             maxLines = 10
             ellipsize = null
             setLineSpacing(2f * dm, 1f)
             setPadding(0, (6f * dm).toInt(), 0, (8f * dm).toInt())
         })
-        col.addView(clientInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46f * dm).toInt()))
-        val lpRedir = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46f * dm).toInt())
-        lpRedir.topMargin = (8f * dm).toInt()
-        col.addView(redirectInput, lpRedir)
-        val open = GlassButton(context).apply {
-            configure("spotify", "Continue in browser", 50f, true, Ui.GREEN, 21f)
+        val lpCode = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpCode.topMargin = (4f * dm).toInt()
+        col.addView(codeBox, lpCode)
+        col.addView(Ui.label(context, "Type this code on spotify.com/pair", 12f, Color.WHITE, 0.66f).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            tag = "code_hint"
+        })
+        val signIn = GlassButton(context).apply {
+            configure("spotify", "Sign in with Spotify", 50f, true, Ui.GREEN, 21f)
             textSp = 15f
-            contentDescription = "Open Spotify login in the browser"
+            contentDescription = "Sign in with Spotify"
             action = { startLogin() }
         }
+        primaryBtn = signIn
         val lpOpen = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpOpen.topMargin = (10f * dm).toInt()
-        col.addView(open, lpOpen)
+        col.addView(signIn, lpOpen)
+        val openAgain = GlassButton(context).apply {
+            configure(null, "Open pairing page in browser", 44f, false, Ui.GREEN)
+            textSp = 13.5f
+            contentDescription = "Open the Spotify pairing page in the browser"
+            visibility = View.GONE
+            action = { openBrowser() }
+        }
+        openBtn = openAgain
+        col.addView(openAgain, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         col.addView(statusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         card.addView(col)
         val lpCard = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -648,33 +678,143 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
     }
 
     fun prepare() {
-        val store = activity.app.store
-        if (clientInput.text.isNullOrEmpty()) clientInput.setText(store.clientId)
-        redirectInput.setText(store.redirectUri.ifEmpty { "rustifymobile://callback" })
+        cancelLogin()
+        hostResumed = false
         statusView.text = ""
+        codeView.text = ""
+        codeBox.visibility = View.GONE
+        setCodeHint(false)
+        openBtn?.visibility = View.GONE
+        primaryBtn?.isEnabled = true
+        verificationUrl = ""
     }
 
-    fun setStatus(message: String) {
-        statusView.text = message
+    /** Stops polling when the login screen closes or the app goes to the background. */
+    fun cancelLogin() {
+        generation++
+        waiting = false
+        handler.removeCallbacks(pollRunnable)
+    }
+
+    /** Polling resumes only while the app is in front and this screen is visible. */
+    fun onHostResume() {
+        hostResumed = true
+        if (waiting && visibility == View.VISIBLE) schedulePoll(400L)
+    }
+
+    fun onHostPause() {
+        hostResumed = false
+        handler.removeCallbacks(pollRunnable)
+    }
+
+    private fun setCodeHint(shown: Boolean) {
+        (content.findViewWithTag<View>("code_hint"))?.visibility = if (shown) View.VISIBLE else View.GONE
     }
 
     private fun startLogin() {
-        val clientId = clientInput.text?.toString().orEmpty().trim()
-        val redirect = redirectInput.text?.toString().orEmpty().trim()
-        statusView.text = ""
-        val res = Repo.createAuthUrl(clientId, redirect)
-        if (!res.optBoolean("ok", false)) {
-            statusView.text = res.optString("error", "Check the Client ID and Redirect URI.")
-            return
+        if (waiting) return
+        statusView.text = "Requesting a sign-in code…"
+        primaryBtn?.isEnabled = false
+        codeBox.visibility = View.GONE
+        setCodeHint(false)
+        openBtn?.visibility = View.GONE
+        val gen = ++generation
+        Repo.loginStart { result ->
+            if (gen != generation) return@loginStart
+            result.onSuccess { res ->
+                codeView.text = res.optString("userCode")
+                verificationUrl = res.optString("url").ifEmpty { res.optString("verificationUri", "https://spotify.com/pair") }
+                pollIntervalMs = res.optLong("interval", 5L).coerceIn(1L, 60L) * 1000L
+                codeBox.visibility = View.VISIBLE
+                setCodeHint(true)
+                openBtn?.visibility = View.VISIBLE
+                primaryBtn?.isEnabled = true
+                statusView.text = "Type this code on spotify.com/pair, then approve access. This screen checks automatically."
+                waiting = true
+                if (hostResumed) {
+                    openBrowser()
+                    schedulePoll(pollIntervalMs)
+                }
+            }.onFailure { err ->
+                primaryBtn?.isEnabled = true
+                statusView.text = err.message ?: "Couldn't request a sign-in code. Try again."
+            }
         }
-        val url = res.optString("url")
-        statusView.text = "Waiting for your browser to finish sign in…"
+    }
+
+    private fun openBrowser() {
+        if (verificationUrl.isEmpty()) return
         runCatching {
-            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(verificationUrl))
             intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             activity.startActivity(intent)
         }.onFailure {
-            statusView.text = "No browser is available to open the Spotify login page."
+            statusView.text = "No browser is available. Open spotify.com/pair yourself and type the code shown here."
         }
+    }
+
+    private fun schedulePoll(delayMs: Long) {
+        handler.removeCallbacks(pollRunnable)
+        if (waiting && hostResumed && visibility == View.VISIBLE) handler.postDelayed(pollRunnable, delayMs)
+    }
+
+    private fun pollOnce() {
+        if (!waiting || !hostResumed || visibility != View.VISIBLE) return
+        val gen = generation
+        Repo.loginPoll { result ->
+            val res = result.getOrNull()
+            if (res != null && res.optString("status") == "approved") {
+                // Approval already created the native session, so save it even if this
+                // screen was closed while the poll was in flight.
+                waiting = false
+                handler.removeCallbacks(pollRunnable)
+                val access = res.optString("accessToken")
+                val refresh = res.optString("refreshToken")
+                val expires = res.optLong("expiresAtMs", 0L)
+                val username = res.optString("username")
+                if (Repo.saveDeviceSession(access, refresh, expires, username)) {
+                    activity.onSignedIn(username)
+                } else if (gen == generation) {
+                    statusView.text = "Couldn't save the session. Try again."
+                    resetButtons()
+                }
+                return@loginPoll
+            }
+            if (gen != generation || !waiting) return@loginPoll
+            result.onSuccess { res ->
+                when (res.optString("status")) {
+                    "pending" -> schedulePoll(pollIntervalMs)
+                    "slow_down" -> {
+                        pollIntervalMs = (pollIntervalMs + 5000L).coerceAtMost(60000L)
+                        schedulePoll(pollIntervalMs)
+                    }
+                    "expired" -> {
+                        waiting = false
+                        statusView.text = "The code expired. Tap Sign in with Spotify to get a new code."
+                        resetButtons()
+                    }
+                    "denied" -> {
+                        waiting = false
+                        statusView.text = "Request declined. You can try again."
+                        resetButtons()
+                    }
+                    else -> {
+                        waiting = false
+                        statusView.text = "Sign in did not finish. Try again."
+                        resetButtons()
+                    }
+                }
+            }.onFailure { err ->
+                statusView.text = err.message ?: "Couldn't check sign in. Check your connection."
+                if (waiting) schedulePoll(pollIntervalMs)
+            }
+        }
+    }
+
+    private fun resetButtons() {
+        primaryBtn?.isEnabled = true
+        codeBox.visibility = View.GONE
+        setCodeHint(false)
+        openBtn?.visibility = View.GONE
     }
 }

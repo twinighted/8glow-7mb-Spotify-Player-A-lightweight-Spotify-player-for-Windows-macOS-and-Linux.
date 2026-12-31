@@ -366,6 +366,19 @@ class CanvasPanel(context: Context) : FrameLayout(context) {
             mp.isLooping = true
             mp.setVolume(0f, 0f)
             mp.setOnPreparedListener { if (player === it) it.start() }
+            mp.setOnErrorListener { failed, _, _ ->
+                if (player === failed) {
+                    post {
+                        if (player === failed) {
+                            releasePlayer()
+                            placeholderTitle.text = "Canvas could not play"
+                            placeholderSub.text = "The video did not load. It may be unavailable right now."
+                            placeholder.visibility = View.VISIBLE
+                        }
+                    }
+                }
+                true
+            }
             mp.prepareAsync()
             player = mp
         }.onFailure { releasePlayer() }
@@ -378,6 +391,7 @@ class CanvasPanel(context: Context) : FrameLayout(context) {
         p?.let {
             runCatching {
                 it.setOnPreparedListener(null)
+                it.setOnErrorListener(null)
                 it.reset()
                 it.release()
             }

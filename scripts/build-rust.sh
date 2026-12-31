@@ -23,9 +23,13 @@ API_LEVEL=33
 CC_BIN="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang"
 
 export CC_aarch64_linux_android="$CC_BIN"
+export CXX_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang++"
 export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+export RANLIB_aarch64_linux_android="$TOOLCHAIN/llvm-ranlib"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_BIN"
 export CFLAGS_aarch64_linux_android="-O2"
+# 16 KiB page alignment for newer phones (harmless on 4 KiB pages).
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--icf=safe"
 
 cd "$ROOT/rust"
 cargo build --release --target aarch64-linux-android --locked

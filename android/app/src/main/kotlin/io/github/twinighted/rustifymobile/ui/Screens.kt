@@ -243,7 +243,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         val signedIn = AppState.signedIn
         val demo = activity.app.store.demoMode
         if (!signedIn && !demo) {
-            // Signed out: the screen shows the Connect card, so no network calls are needed.
+            // Signed out: the screen shows the sign-in card, so no network calls are needed.
             loading = false
             error = null
             data = null
@@ -301,7 +301,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
                 setPadding(p, p, p, p)
             }
             inner.addView(Ui.label(context, "Connect Spotify", 21f, Color.WHITE))
-            inner.addView(Ui.label(context, "Sign in with your Spotify account to control playback on Spotify Connect, browse your library, search and lyrics. Your session stays on this phone.", 13.5f, Color.WHITE, 0.74f).apply {
+            inner.addView(Ui.label(context, "Sign in with your Spotify account to play music on this phone, browse your library, search and lyrics. Your session stays on this phone.", 13.5f, Color.WHITE, 0.74f).apply {
                 maxLines = 4
                 setPadding(0, (6f * dm).toInt(), 0, (10f * dm).toInt())
             })

@@ -1,7 +1,6 @@
 package io.github.twinighted.rustifymobile
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -86,7 +85,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         buildUi()
         controller.addListener(this)
         app.onSessionExpired = { onExpiredSession() }
-        handleIntent(intent)
         selectTab(app.store.lastTab, animate = false)
         applyLook()
         refreshProfileIfNeeded()
@@ -225,10 +223,24 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         login.prepare()
         login.visibility = View.VISIBLE
         login.bringToFront()
+        login.onHostResume()
     }
 
     fun closeLogin() {
+        login.cancelLogin()
         login.visibility = View.GONE
+    }
+
+    /** Called by the login screen after the browser pairing is approved. */
+    fun onSignedIn(username: String) {
+        AppState.signedIn = true
+        if (username.isNotBlank()) AppState.profileName = username
+        login.cancelLogin()
+        closeLogin()
+        refreshProfileIfNeeded()
+        controller.resetForSession()
+        onSessionChanged()
+        showSnack("Signed in · music plays on this phone")
     }
 
     fun openDetail(kind: String, id: String) {
@@ -518,42 +530,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         snackbarHide = null
     }
 
-    // ---- Deep link (OAuth redirect: rustifymobile://callback?code=...&state=...) ----
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntent(intent)
-    }
-
-    private fun handleIntent(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme != "rustifymobile" || data.host != "callback") return
-        val error = data.getQueryParameter("error")
-        val code = data.getQueryParameter("code")
-        val state = data.getQueryParameter("state").orEmpty()
-        if (!error.isNullOrEmpty()) {
-            openLogin()
-            login.setStatus("Spotify did not allow access: $error")
-            return
-        }
-        if (code.isNullOrEmpty()) return
-        openLogin()
-        login.setStatus("Finishing sign in…")
-        Repo.completeLogin(code, state) { result ->
-            result.onSuccess {
-                AppState.signedIn = true
-                closeLogin()
-                refreshProfileIfNeeded()
-                controller.resetForSession()
-                onSessionChanged()
-                showSnack("Connected to Spotify")
-            }.onFailure {
-                login.setStatus(it.message ?: "Sign in failed. Try again.")
-            }
-        }
-    }
-
     // ---- Back gesture ----
 
     private fun registerBackCallback() {
@@ -578,6 +554,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onStart() {
         super.onStart()
         controller.setVisible(true)
+        login.onHostResume()
     }
 
     override fun onResume() {
@@ -595,6 +572,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onStop() {
         controller.setVisible(false)
+        login.onHostPause()
         hideSnack()
         main.removeCallbacksAndMessages(null)
         super.onStop()

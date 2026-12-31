@@ -60,7 +60,7 @@ class Store(context: Context) {
         recentSearches = (listOf(query) + recentSearches.filter { !it.equals(query, true) }).take(8)
     }
 
-    // ---- Downloads (track metadata + lyrics for offline viewing) ----
+    // ---- Downloads (pinned audio in files/audio/pinned plus track metadata, artwork and lyrics) ----
 
     fun downloadsDir(): File = File(appContext.filesDir, "downloads").apply { mkdirs() }
 
