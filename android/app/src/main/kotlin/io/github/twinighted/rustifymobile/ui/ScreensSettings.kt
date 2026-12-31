@@ -308,7 +308,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         // ---- About ----
         val about = card("ABOUT")
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
-        about.addView(labelRow("Rust core ${Core.version()}", "Spotify pairing login, on-device audio playback and downloads, Web API, lyrics, smart shuffle, crash logs and watchdog run in Rust."))
+        about.addView(labelRow("Rust core ${Core.version()}", "Spotify pairing login, on-device audio playback and downloads, Spotify catalog, lyrics, smart shuffle, crash logs and watchdog run in Rust."))
         val crash = crashText
         val watchdog = watchdogText
         requestLogs()
@@ -366,7 +366,8 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         content.addView(spacer(14))
         if (prevScroll > 0) {
             scroll.post {
-                val max = ((scroll.getChildAt(0)?.height ?: 0) - scroll.height).coerceAtLeast(0)
+                val viewport = scroll.height - scroll.paddingTop - scroll.paddingBottom
+                val max = ((scroll.getChildAt(0)?.height ?: 0) - viewport).coerceAtLeast(0)
                 scroll.scrollTo(0, prevScroll.coerceIn(0, max))
             }
         }
@@ -601,7 +602,9 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
 
     private fun build() {
         content.removeAllViews()
-        content.setPadding((22f * dm).toInt(), topInset + (16f * dm).toInt(), (22f * dm).toInt(), bottomInset + (20f * dm).toInt())
+        scroll.clipToPadding = true
+        scroll.setPadding(0, topInset, 0, 0)
+        content.setPadding((22f * dm).toInt(), (16f * dm).toInt(), (22f * dm).toInt(), bottomInset + (20f * dm).toInt())
         val topRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val close = GlassButton(context).apply {
             configure("close", null, 46f, false, Ui.GREEN, 20f)
@@ -660,9 +663,12 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
     }
 
     fun setInsets(top: Int, bottom: Int) {
+        if (top == topInset && bottom == bottomInset) return
         topInset = top
         bottomInset = bottom
-        content.setPadding((22f * dm).toInt(), topInset + (16f * dm).toInt(), (22f * dm).toInt(), bottomInset + (20f * dm).toInt())
+        scroll.clipToPadding = true
+        scroll.setPadding(0, topInset, 0, 0)
+        content.setPadding((22f * dm).toInt(), (16f * dm).toInt(), (22f * dm).toInt(), bottomInset + (20f * dm).toInt())
     }
 
     fun prepare() {

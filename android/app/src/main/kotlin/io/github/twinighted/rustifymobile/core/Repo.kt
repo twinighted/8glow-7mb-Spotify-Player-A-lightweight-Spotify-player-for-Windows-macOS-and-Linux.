@@ -53,6 +53,7 @@ object Repo {
     private const val TAG = "RustifyRepo"
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-io").apply { isDaemon = true } }
+    private val playerIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-player-io").apply { isDaemon = true } }
     private val downloadIo = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-download").apply { isDaemon = true } }
     private val downloadingIds = HashSet<String>()
     @Volatile
@@ -125,6 +126,14 @@ object Repo {
 
     fun <T> bgResult(block: () -> T, then: (Result<T>) -> Unit) {
         io.execute {
+            val result = runCatching(block)
+            main.post { then(result) }
+        }
+    }
+
+    /** Player snapshots and controls use their own thread, so a slow catalog load never delays them. */
+    private fun <T> playerResult(block: () -> T, then: (Result<T>) -> Unit) {
+        playerIo.execute {
             val result = runCatching(block)
             main.post { then(result) }
         }
@@ -269,11 +278,11 @@ object Repo {
         return o
     }
 
-    fun playerSnapshot(cb: (Result<PlayerSnapshot>) -> Unit) = bgResult({
+    fun playerSnapshot(cb: (Result<PlayerSnapshot>) -> Unit) = playerResult({
         val res = Core.playerState()
         if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't read the player."))
         if (!res.optBoolean("active", false)) {
-            return@bgResult PlayerSnapshot(PlaybackState(), emptyList())
+            return@playerResult PlayerSnapshot(PlaybackState(), emptyList())
         }
         val repeat = res.optString("repeat", "off").let { if (it == "context" || it == "track") it else "off" }
         val state = PlaybackState(
@@ -297,7 +306,7 @@ object Repo {
         PlayerSnapshot(state, upcoming, error, res.optLong("errorSerial", 0L), res.optLong("emptyNextSerial", 0L))
     }, cb)
 
-    fun playContext(tracks: List<Track>, start: Int, label: String, contextUri: String?, cb: (Result<Unit>) -> Unit) = bgResult({
+    fun playContext(tracks: List<Track>, start: Int, label: String, contextUri: String?, cb: (Result<Unit>) -> Unit) = playerResult({
         val arr = JSONArray()
         tracks.forEach { arr.put(trackJson(it)) }
         val uri = contextUri?.takeIf { it.startsWith("spotify:") } ?: ""
@@ -305,7 +314,7 @@ object Repo {
         if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't play this song."))
     }, cb)
 
-    private fun playerCommand(call: () -> JSONObject, cb: ((Result<Unit>) -> Unit)? = null) = bgResult({
+    private fun playerCommand(call: () -> JSONObject, cb: ((Result<Unit>) -> Unit)? = null) = playerResult({
         val res = call()
         if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Playback command failed."))
     }, { result -> cb?.invoke(result) })

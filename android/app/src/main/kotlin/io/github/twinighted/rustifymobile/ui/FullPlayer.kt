@@ -292,7 +292,9 @@ class FullPlayer(
     }
 
     private fun applyInsets() {
-        column.setPadding((18f * dm).toInt(), topInsetPx + (4f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (24f * dm).toInt())
+        scroll.clipToPadding = true
+        scroll.setPadding(0, topInsetPx, 0, 0)
+        column.setPadding((18f * dm).toInt(), (4f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (24f * dm).toInt())
     }
 
     fun setInsets(top: Int, bottom: Int) {

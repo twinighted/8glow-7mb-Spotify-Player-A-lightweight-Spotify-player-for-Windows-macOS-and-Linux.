@@ -59,7 +59,11 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
     }
 
     protected open fun applyInsets() {
-        content.setPadding((20f * dm).toInt(), topInset + (14f * dm).toInt(), (20f * dm).toInt(), bottomInset + (16f * dm).toInt())
+        // The ScrollView starts below the status bar/cutout and clips there, so
+        // scrolled rows never draw under the clock, battery or top row.
+        scroll.clipToPadding = true
+        scroll.setPadding(0, topInset, 0, 0)
+        content.setPadding((20f * dm).toInt(), (14f * dm).toInt(), (20f * dm).toInt(), bottomInset + (16f * dm).toInt())
     }
 
     open fun onShown() {
@@ -372,7 +376,8 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         if (current.playlists.size > 4) {
             content.addView(sectionTitle("Your playlists"))
             for (p in current.playlists.drop(4)) {
-                content.addView(simpleRow(p.name, "Playlist · ${p.trackCount} songs", p.artUrl, p.colorHex, accent) {
+                val subtitle = if (p.trackCount > 0) "Playlist · ${p.trackCount} songs" else "Playlist · ${p.owner.ifEmpty { "Spotify" }}"
+                content.addView(simpleRow(p.name, subtitle, p.artUrl, p.colorHex, accent) {
                     activity.openDetail("playlist", p.id)
                 })
             }
@@ -787,7 +792,9 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
     }
 
     private fun applyInsets() {
-        content.setPadding((20f * dm).toInt(), topInset + (10f * dm).toInt(), (20f * dm).toInt(), bottomInset + (18f * dm).toInt())
+        scroll.clipToPadding = true
+        scroll.setPadding(0, topInset, 0, 0)
+        content.setPadding((20f * dm).toInt(), (10f * dm).toInt(), (20f * dm).toInt(), bottomInset + (18f * dm).toInt())
     }
 
     private fun headerRow(kind: String): LinearLayout {
@@ -940,7 +947,8 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
                 row.addView(thumb, LinearLayout.LayoutParams((58f * dm).toInt(), (58f * dm).toInt()))
                 val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
                 col.addView(Ui.label(context, a.name, 15f, Color.WHITE))
-                col.addView(Ui.label(context, "${a.releaseDate.take(4)} · ${a.totalTracks} songs", 12.5f, Color.WHITE, 0.66f))
+                val meta = listOf(a.releaseDate.take(4), if (a.totalTracks > 0) "${a.totalTracks} songs" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+                if (meta.isNotEmpty()) col.addView(Ui.label(context, meta, 12.5f, Color.WHITE, 0.66f))
                 val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 lp.leftMargin = (10f * dm).toInt()
                 row.addView(col, lp)

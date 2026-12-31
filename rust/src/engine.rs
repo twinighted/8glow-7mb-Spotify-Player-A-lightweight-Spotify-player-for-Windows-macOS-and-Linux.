@@ -358,7 +358,7 @@ pub fn login_poll() -> String {
             if session.username.is_none() {
                 session.username = engine
                     .rt
-                    .block_on(login::fetch_current_username(&session.access_token));
+                    .block_on(fetch_username_for_token(&session.access_token));
             }
             let username = session.username.clone().unwrap_or_default();
             let configured = set_session(
@@ -476,6 +476,66 @@ pub fn token_status() -> String {
 fn engine_session(engine: &Engine) -> Option<(AuthSession, u64)> {
     let inner = lock_inner(engine);
     inner.session.clone().map(|session| (session, inner.generation))
+}
+
+/// What the catalog data layer needs from the signed-in engine.
+pub struct DataContext {
+    pub handle: tokio::runtime::Handle,
+    pub session: AuthSession,
+    pub generation: u64,
+    pub username: String,
+}
+
+pub fn data_context() -> Option<DataContext> {
+    let engine = ENGINE.get()?;
+    // One lock scope so session, generation and username always match.
+    let (session, generation, username) = {
+        let inner = lock_inner(engine);
+        let session = inner.session.clone()?;
+        (session, inner.generation, inner.username.clone().unwrap_or_default())
+    };
+    Some(DataContext {
+        handle: engine.rt.handle().clone(),
+        session,
+        generation,
+        username,
+    })
+}
+
+/// Drops the session only if it is still the generation that failed auth.
+pub fn drop_session_generation(generation: u64) {
+    if let Some(engine) = ENGINE.get() {
+        drop_session_if(engine, generation);
+    }
+}
+
+/// Reads the account name without calling the public Web API: that host rate-limits
+/// the desktop pairing client, while the spclient Liked Songs playlist carries the
+/// owner name. The GraphQL profile is the fallback.
+async fn fetch_username_for_token(token: &str) -> Option<String> {
+    let api = ApiClient::new(token);
+    let sp = SpClient::new(api.clone());
+    if let Ok(v) = sp.playlist_v2_json("37i9dQZF1F5p3rmiWPIYgZ").await {
+        if let Some(user) = v
+            .get("ownerUsername")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(user.to_string());
+        }
+    }
+    rustify_core::actions::load_profile(&api)
+        .await
+        .ok()
+        .and_then(|p| {
+            if !p.username.is_empty() {
+                Some(p.username)
+            } else if !p.display_name.is_empty() {
+                Some(p.display_name)
+            } else {
+                None
+            }
+        })
 }
 
 fn store_access_token(engine: &Engine, generation: u64, token: &str) -> bool {

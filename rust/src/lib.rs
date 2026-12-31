@@ -23,6 +23,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "engine")]
 mod engine;
 
+#[cfg(feature = "engine")]
+mod data;
+
+mod data_format;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
@@ -708,6 +713,13 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
     }
     if let Err(e) = validate_api_path(path) {
         return err(&e);
+    }
+    // Home, Search, Library, detail and Likes go through the desktop catalog
+    // layer (api-partner GraphQL and spclient). The public Web API rate-limits
+    // the desktop pairing client with HTTP 429, even on a fresh sign-in.
+    #[cfg(feature = "engine")]
+    if let Some(out) = crate::data::request(&method, path, body) {
+        return out;
     }
     // Back off after a 429: keep answering with the remaining wait instead of
     // sending more requests Spotify will reject.
