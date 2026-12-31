@@ -52,8 +52,12 @@ class RustifyApp : Application() {
         AppState.loadFromCore()
         ImageLoader.init(cacheDir)
 
-        if (nativeReady && !store.demoMode) {
+        // Demo preview is never restored across starts. If encrypted tokens exist,
+        // the real session wins; otherwise the app starts signed out.
+        store.demoMode = false
+        if (nativeReady) {
             val restored = Repo.restoreSession()
+            if (restored) store.demoMode = false
             AppState.signedIn = restored
         }
     }

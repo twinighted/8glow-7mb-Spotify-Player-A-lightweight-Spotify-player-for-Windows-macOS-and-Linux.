@@ -472,7 +472,8 @@ class ArtView(context: Context) : View(context) {
     private val rect = RectF()
     private var bitmap: Bitmap? = null
     private var currentUrl: String? = null
-    private var targetPx = 512
+    private var targetPx = 0
+    private var requestedPx = 0
     private var cachedW = 0
     private var cachedH = 0
     private var cachedAccent = 0
@@ -492,21 +493,34 @@ class ArtView(context: Context) : View(context) {
             currentUrl = url
             bitmap = null
             artShader = null
-            if (url.isNotEmpty()) ImageLoader.get(url, targetPx) { bmp ->
-                // Drop late results from an earlier track so the art always matches the title.
-                if (currentUrl == url) {
-                    bitmap = bmp
-                    artShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
-                    invalidate()
-                }
-            }
+            requestedPx = 0
+            // Wait for layout so the first load already uses the real display size.
+            if (url.isNotEmpty() && width > 0 && height > 0) loadArt(url)
         }
         invalidate()
     }
 
+    /** Loads the bitmap decoded near the real display size in pixels. */
+    private fun loadArt(url: String) {
+        val px = targetPx
+        requestedPx = px
+        ImageLoader.get(url, px) { bmp ->
+            // Drop late results from an earlier track or size so the art always matches.
+            if (currentUrl == url && requestedPx == px) {
+                bitmap = bmp
+                artShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+                invalidate()
+            }
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        targetPx = (maxOf(w, h) / dm).toInt().coerceIn(256, 640)
+        val px = maxOf(w, h).coerceIn(48, 1024)
+        targetPx = px
+        val url = currentUrl
+        // Load once per laid-out size, even when the first size equals a default.
+        if (!url.isNullOrEmpty() && requestedPx != px) loadArt(url)
     }
 
     override fun onDraw(canvas: Canvas) {

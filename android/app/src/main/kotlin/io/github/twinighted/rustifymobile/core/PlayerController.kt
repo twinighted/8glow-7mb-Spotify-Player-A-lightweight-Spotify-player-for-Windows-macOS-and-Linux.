@@ -28,6 +28,10 @@ class PlayerController(private val app: RustifyApp) {
         fun onLyricsChanged() {}
         fun onQueueChanged() {}
         fun onError(message: String) {}
+        /** Playback failed (for example HTTP 429). The UI shows a retry card. */
+        fun onPlaybackErrorChanged() {}
+        /** A short one-off message that must not cover the lyrics (for example end of queue). */
+        fun onNotice() {}
     }
 
     val listeners = CopyOnWriteArrayList<Listener>()
@@ -48,10 +52,21 @@ class PlayerController(private val app: RustifyApp) {
     var queue: List<Track> = emptyList()
         private set
 
+    /** Short message for the current playback failure, or null when all is well. */
+    @Volatile
+    var playbackError: String? = null
+        private set
+
+    /** Latest one-off notice (for example "End of queue."). */
+    @Volatile
+    var notice: String? = null
+        private set
+
     var visible: Boolean = false
         private set
 
-    val isDemo: Boolean get() = app.store.demoMode
+    /** Demo preview is only possible while signed out. */
+    val isDemo: Boolean get() = Repo.isDemo
 
     private val handler = Handler(Looper.getMainLooper())
     private var ticking = false
@@ -60,6 +75,11 @@ class PlayerController(private val app: RustifyApp) {
     private var lyricsTrackId: String? = null
     private var sessionEpoch = 0
     private var lastErrorSerial = 0L
+    private var lastEndSerial = 0L
+    private var lastOrder: List<Track> = emptyList()
+    private var lastIndex: Int = 0
+    private var lastLabel: String = "Queue"
+    private var lastContextUri: String? = null
     private var canvasTrackId: String? = null
     private var canvasResolvedUrl: String? = null
     private var serviceRunning = false
@@ -124,9 +144,29 @@ class PlayerController(private val app: RustifyApp) {
     private fun notifyProgress() { for (l in listeners) l.onProgress() }
     private fun notifyLyrics() { for (l in listeners) l.onLyricsChanged() }
     private fun notifyQueue() { for (l in listeners) l.onQueueChanged() }
+    private fun notifyPlaybackError() { for (l in listeners) l.onPlaybackErrorChanged() }
+    private fun notifyNotice() { for (l in listeners) l.onNotice() }
 
     private fun error(message: String) {
         for (l in listeners) l.onError(message)
+    }
+
+    /** Shares a short one-off message with the UI (shown in the player, not over lyrics). */
+    fun postNotice(message: String) {
+        if (message.isEmpty()) return
+        notice = message
+        notifyNotice()
+    }
+
+    private fun clearPlaybackError() {
+        if (playbackError == null) return
+        playbackError = null
+        notifyPlaybackError()
+    }
+
+    private fun failPlayback(message: String) {
+        playbackError = message.ifBlank { "Couldn't play this song. Tap Retry." }
+        notifyPlaybackError()
     }
 
     // ---- Position ----
@@ -247,11 +287,21 @@ class PlayerController(private val app: RustifyApp) {
             if (next.isPlaying) startTicker() else stopTicker()
         }
         if (next.isPlaying && visible && !ticking) startTicker()
-        snap.error?.let {
+        val snapError = snap.error
+        if (snapError != null) {
             if (snap.errorSerial != lastErrorSerial) {
                 lastErrorSerial = snap.errorSerial
-                error(it)
+                playbackError = snapError
+                notifyPlaybackError()
             }
+        } else if (next.isPlaying && playbackError != null) {
+            playbackError = null
+            notifyPlaybackError()
+        }
+        if (snap.endSerial != lastEndSerial) {
+            val grew = snap.endSerial > lastEndSerial
+            lastEndSerial = snap.endSerial
+            if (grew && snap.endSerial > 0L) postNotice("End of queue.")
         }
         notifyProgress()
     }
@@ -382,6 +432,7 @@ class PlayerController(private val app: RustifyApp) {
         } else {
             startIndex.coerceIn(0, valid.size - 1)
         }
+        clearPlaybackError()
         if (demoMode) {
             val ordered = if (AppState.settings.smartShuffle && valid.size > 1) {
                 val picked = valid[start]
@@ -409,6 +460,16 @@ class PlayerController(private val app: RustifyApp) {
             playIndex = start
         }
         val label = if (ordered.size == 1) "Single" else "Queue"
+        startPlayback(ordered, playIndex, label, contextUri)
+    }
+
+    /** Sends a real play request to the Rust engine and remembers it for Retry. */
+    private fun startPlayback(ordered: List<Track>, playIndex: Int, label: String, contextUri: String?) {
+        lastOrder = ordered
+        lastIndex = playIndex.coerceIn(0, (ordered.size - 1).coerceAtLeast(0))
+        lastLabel = label
+        lastContextUri = contextUri
+        clearPlaybackError()
         // Start the foreground service right away while the screen is still in front;
         // if the user leaves before the network call returns, audio still has a service.
         syncService(true)
@@ -418,9 +479,31 @@ class PlayerController(private val app: RustifyApp) {
                 handler.postDelayed(delayedRefresh, 900L)
             }.onFailure {
                 if (!state.isPlaying) syncService(false)
-                error(it.message ?: "Couldn't start playback.")
+                failPlayback(it.message ?: "Couldn't start playback. Tap Retry.")
             }
         }
+    }
+
+    /** Retries the failed song, or the queue around the current song. */
+    fun retryPlayback() {
+        if (isDemo) return
+        val current = state.track
+        var ordered = lastOrder
+        var index = if (current != null) ordered.indexOfFirst { it.uri == current.uri } else -1
+        if (ordered.isEmpty()) {
+            val fallback = ArrayList<Track>()
+            if (current != null && isPlayableTrack(current)) fallback.add(current)
+            for (t in queue) {
+                if (isPlayableTrack(t) && fallback.none { it.uri == t.uri }) fallback.add(t)
+            }
+            if (fallback.isEmpty()) return
+            ordered = fallback
+            index = 0
+        } else if (index < 0) {
+            index = lastIndex.coerceIn(0, ordered.size - 1)
+        }
+        val label = lastLabel.ifBlank { if (ordered.size == 1) "Single" else "Queue" }
+        startPlayback(ordered, index, label, lastContextUri)
     }
 
     fun togglePlay() {
@@ -440,6 +523,11 @@ class PlayerController(private val app: RustifyApp) {
                 demoPlaying = true
             }
             applyState(demoState())
+            return
+        }
+        if (!state.isPlaying && playbackError != null) {
+            // Pressing play after a failure retries the song instead of sending a pause toggle to a dead queue.
+            retryPlayback()
             return
         }
         val pause = state.isPlaying
@@ -462,7 +550,7 @@ class PlayerController(private val app: RustifyApp) {
             } else if (demoRepeat == "context") {
                 demoIndex = 0
             } else {
-                error("End of queue.")
+                postNotice("End of queue.")
                 return
             }
             demoPosBase = 0L
@@ -473,6 +561,7 @@ class PlayerController(private val app: RustifyApp) {
         }
         Repo.playerNext { res ->
             res.onSuccess {
+                clearPlaybackError()
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 800L)
             }.onFailure { error(it.message ?: "Couldn't skip this song.") }
@@ -495,6 +584,7 @@ class PlayerController(private val app: RustifyApp) {
         }
         Repo.playerPrevious { res ->
             res.onSuccess {
+                clearPlaybackError()
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 800L)
             }.onFailure { error(it.message ?: "Couldn't go back.") }
@@ -652,6 +742,13 @@ class PlayerController(private val app: RustifyApp) {
         state = PlaybackState()
         fetchedAtElapsed = 0L
         lastErrorSerial = 0L
+        lastEndSerial = 0L
+        playbackError = null
+        notice = null
+        lastOrder = emptyList()
+        lastIndex = 0
+        lastLabel = "Queue"
+        lastContextUri = null
         canvasTrackId = null
         canvasResolvedUrl = null
         lyrics = null
@@ -671,6 +768,7 @@ class PlayerController(private val app: RustifyApp) {
         notifyLyrics()
         notifyQueue()
         notifyProgress()
+        notifyPlaybackError()
     }
 
     companion object {

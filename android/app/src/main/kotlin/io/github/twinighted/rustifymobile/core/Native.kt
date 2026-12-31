@@ -134,7 +134,8 @@ data class ApiResult(
     val ok: Boolean,
     val status: Int,
     val data: Any?,
-    val error: String?
+    val error: String?,
+    val retryAfter: Int = 0
 ) {
     fun asObject(): JSONObject? = data as? JSONObject
 }
@@ -211,7 +212,8 @@ object Core {
             ok = res.optBoolean("ok", false),
             status = res.optInt("status", 0),
             data = res.opt("data"),
-            error = if (res.has("error") && !res.isNull("error")) res.optString("error") else null
+            error = if (res.has("error") && !res.isNull("error")) res.optString("error") else null,
+            retryAfter = res.optString("retryAfter").toIntOrNull() ?: 0
         )
     }
 

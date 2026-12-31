@@ -23,7 +23,7 @@ class SleepTimerReceiver : BroadcastReceiver() {
         val main = Handler(Looper.getMainLooper())
         Thread {
             runCatching {
-                if (!app.nativeReady || store.demoMode) return@runCatching
+                if (!app.nativeReady || Repo.isDemo) return@runCatching
                 val status = Core.tokenStatus()
                 if (!status.optBoolean("active", false)) {
                     // The process may have been started by this alarm: restore the saved session first.

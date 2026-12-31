@@ -113,9 +113,12 @@ object ImageLoader {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        // Pick the smallest power-of-two sample that still covers the display size.
+        // A 54dp thumbnail decodes near 160px instead of a full 640px bitmap.
         var sample = 1
         if (targetPx > 0) {
-            while (minOf(bounds.outWidth, bounds.outHeight) / sample > targetPx * 2) sample *= 2
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / (sample * 2) >= targetPx) sample *= 2
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample

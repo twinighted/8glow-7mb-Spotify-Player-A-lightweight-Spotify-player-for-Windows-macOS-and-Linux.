@@ -14,9 +14,19 @@ class Store(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences("rustify_store", Context.MODE_PRIVATE)
 
+    // Demo preview is a signed-out-only browsing mode. It lives in memory only,
+    // so a stale flag can never survive a restart or override a real sign-in.
+    @Volatile
+    private var demo = false
+
     var demoMode: Boolean
-        get() = prefs.getBoolean("demo", false)
-        set(value) = prefs.edit().putBoolean("demo", value).apply()
+        get() = demo
+        set(value) { demo = value }
+
+    init {
+        // Drop the old persisted demo flag from earlier versions.
+        if (prefs.contains("demo")) prefs.edit().remove("demo").apply()
+    }
 
     var clientId: String
         get() = prefs.getString("client_id", "") ?: ""

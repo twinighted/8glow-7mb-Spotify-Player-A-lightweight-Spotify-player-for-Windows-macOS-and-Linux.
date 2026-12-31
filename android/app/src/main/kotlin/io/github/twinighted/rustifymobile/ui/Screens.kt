@@ -156,6 +156,9 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
 
     protected fun messageCard(text: String): View = messageCardView(context, accent, text)
 
+    protected fun errorCard(text: String, retryLabel: String = "Retry", onRetry: () -> Unit): View =
+        messageCardView(context, accent, text, retryLabel, onRetry)
+
     protected fun header(title: String, subtitle: String, actionIcon: String?, actionDesc: String?, onAction: (() -> Unit)?): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -241,7 +244,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
     override fun refresh() {
         if (loading) return
         val signedIn = AppState.signedIn
-        val demo = activity.app.store.demoMode
+        val demo = Repo.isDemo
         if (!signedIn && !demo) {
             // Signed out: the screen shows the sign-in card, so no network calls are needed.
             loading = false
@@ -259,7 +262,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
             loading = false
             result.onSuccess {
                 data = it
-                error = null
+                error = it.warning
                 lastLoadedAt = System.currentTimeMillis()
             }.onFailure {
                 error = it.message ?: "Couldn't reach Spotify. Check your connection."
@@ -280,9 +283,10 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
     }
 
     private fun render() {
+        applyInsets()
         content.removeAllViews()
         val signedIn = AppState.signedIn
-        val demo = activity.app.store.demoMode
+        val demo = Repo.isDemo
         content.addView(
             header(
                 "Rustify", when {
@@ -336,11 +340,12 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         val current = data
         val err = error
         if (current == null) {
-            if (err != null) content.addView(messageCard(err))
+            if (err != null) content.addView(errorCard(err) { refresh() })
             else content.addView(messageCard("Loading your music…"))
+            content.addView(spacer(8))
             return
         }
-        if (err != null) content.addView(messageCard("Couldn't refresh. Showing the previous result."))
+        if (err != null) content.addView(errorCard(err) { refresh() })
 
         if (current.playlists.isNotEmpty()) {
             content.addView(sectionTitle("Jump back in"))
@@ -497,6 +502,13 @@ class SearchScreen(context: Context, activity: MainActivity) : Screen(context, a
     }
 
     private fun doSearch(q: String) {
+        if (!AppState.signedIn && !Repo.isDemo) {
+            results = null
+            loading = false
+            error = null
+            render()
+            return
+        }
         val seq = ++searchSeq
         loading = true
         error = null
@@ -516,7 +528,12 @@ class SearchScreen(context: Context, activity: MainActivity) : Screen(context, a
     }
 
     private fun render() {
+        applyInsets()
         resultsColumn.removeAllViews()
+        if (!AppState.signedIn && !Repo.isDemo) {
+            resultsColumn.addView(errorCard("Sign in with Spotify to search songs, artists, albums and playlists.", "Sign in") { activity.openLogin() })
+            return
+        }
         val q = query.trim()
         if (q.isEmpty()) {
             val recents = activity.app.store.recentSearches
@@ -540,7 +557,7 @@ class SearchScreen(context: Context, activity: MainActivity) : Screen(context, a
         }
         val err = error
         if (err != null) {
-            resultsColumn.addView(messageCard(err))
+            resultsColumn.addView(errorCard(err) { doSearch(q) })
             return
         }
         val r = results ?: return
@@ -646,6 +663,14 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
     }
 
     private fun load() {
+        if (!AppState.signedIn && !Repo.isDemo) {
+            requestSeq++
+            loading = false
+            error = null
+            data = null
+            render()
+            return
+        }
         val seq = ++requestSeq
         loading = true
         error = null
@@ -666,14 +691,19 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
     }
 
     private fun render() {
+        applyInsets()
         listColumn.removeAllViews()
+        if (!AppState.signedIn && !Repo.isDemo) {
+            listColumn.addView(errorCard("Sign in with Spotify to see your library.", "Sign in") { activity.openLogin() })
+            return
+        }
         if (loading && data == null) {
             listColumn.addView(messageCard("Loading…"))
             return
         }
         val err = error
         if (err != null && data == null) {
-            listColumn.addView(messageCard(err))
+            listColumn.addView(errorCard(err) { load() })
             return
         }
         val d = data ?: return
@@ -681,7 +711,7 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
         if (d.tracks.isNotEmpty()) {
             val list = d.tracks
             if (kind == "downloads") {
-                listColumn.addView(smallTitle("${list.size} SAVED FOR OFFLINE VIEW"))
+                listColumn.addView(smallTitle("${list.size} SAVED FOR OFFLINE LISTENING"))
             }
             for ((i, t) in list.withIndex()) {
                 listColumn.addView(trackRow(t, accent) { activity.playTracks(list, i) })
@@ -783,7 +813,11 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
             content.removeAllViews()
             content.addView(headerRow(kind))
             result.onSuccess { d -> render(d) }
-            result.onFailure { content.addView(messageCardView(context, accent, it.message ?: "Couldn't load this item. Check your connection and try again.")) }
+            result.onFailure {
+                content.addView(
+                    messageCardView(context, accent, it.message ?: "Couldn't load this item. Check your connection and try again.", "Retry") { show(kind, id) }
+                )
+            }
         }
     }
 
@@ -840,6 +874,9 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
                 val p = (10f * dm).toInt()
                 setPadding(p, p, p, p)
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        if (d.warning != null) {
+            content.addView(messageCardView(context, accent, d.warning, "Retry") { show(lastKind, d.id) })
         }
 
         if (d.tracks.isNotEmpty()) {
@@ -914,20 +951,44 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
     }
 }
 
-/** Shared glass card with a short status message (loading, empty or error). */
-private fun messageCardView(context: Context, accent: Int, text: String): View {
+/** Shared glass card with a short status message (loading, empty or error) and an optional Retry. */
+private fun messageCardView(
+    context: Context,
+    accent: Int,
+    text: String,
+    retryLabel: String? = null,
+    onRetry: (() -> Unit)? = null
+): View {
     val dm = context.resources.displayMetrics.density
     val card = GlassCard(context).apply {
         cornerDp = 22f
         this.accent = accent
     }
-    val tv = Ui.label(context, text, 14.5f, Color.WHITE, 0.80f).apply {
+    val col = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        maxLines = 4
         val p = (20f * dm).toInt()
         setPadding(p, p, p, p)
     }
-    card.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+    val tv = Ui.label(context, text, 14.5f, Color.WHITE, 0.80f).apply {
+        gravity = Gravity.CENTER
+        maxLines = 5
+        ellipsize = null
+    }
+    col.addView(tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    if (retryLabel != null && onRetry != null) {
+        val icon = if (retryLabel == "Sign in") "spotify" else "repeat"
+        val retry = GlassButton(context).apply {
+            configure(icon, retryLabel, 42f, false, accent, 16f)
+            textSp = 13.5f
+            contentDescription = retryLabel
+            action = onRetry
+        }
+        val lpRetry = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpRetry.topMargin = (10f * dm).toInt()
+        col.addView(retry, lpRetry)
+    }
+    card.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     lp.topMargin = (8f * dm).toInt()
     card.layoutParams = lp

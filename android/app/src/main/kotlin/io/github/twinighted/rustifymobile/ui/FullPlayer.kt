@@ -51,6 +51,11 @@ class FullPlayer(
     private val contextLabel = Ui.label(context, "NOW PLAYING", 11f, Color.WHITE, 0.75f).apply { letterSpacing = 0.14f }
     private val deviceLabel = Ui.label(context, "", 12.5f, Color.WHITE, 0.64f)
     private val badge = Ui.pill(context, "SPOTIFY CONNECT", Ui.GREEN, 11f)
+    private val noticeView = Ui.pill(context, "", Ui.GREEN, 12f).apply {
+        visibility = View.GONE
+        gravity = Gravity.CENTER
+    }
+    private val noticeHide = Runnable { noticeView.visibility = View.GONE }
     private val art = ArtView(context).apply { cornerDp = 30f }
     private val titleView = TextView(context).apply {
         typeface = Ui.font(context)
@@ -205,6 +210,13 @@ class FullPlayer(
         timesRow.addView(remainingView, lpRemaining)
         column.addView(timesRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+        // Short notices (end of queue, like/download feedback) sit in the column so
+        // they push the layout instead of covering the lyrics panel.
+        val lpNotice = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpNotice.gravity = Gravity.CENTER_HORIZONTAL
+        lpNotice.topMargin = (6f * dm).toInt()
+        column.addView(noticeView, lpNotice)
+
         // Transport controls: round glass pills with glow and bright rims.
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -310,6 +322,7 @@ class FullPlayer(
     fun bindTrack() {
         val state = controller.state
         val t = state.track
+        hideNotice()
         accent = resolveAccent(t)
         bg.applyAccent(accent)
         art.accent = accent
@@ -373,6 +386,20 @@ class FullPlayer(
         djChip.setAccentColor(accent)
         panelCard.applyAccent(accent)
         djPanel.applyAccent(accent)
+    }
+
+    /** Shows a small inline notice under the times; it never overlaps the lyrics. */
+    fun showNotice(message: String) {
+        if (message.isEmpty() || !isOpen) return
+        noticeView.text = message
+        noticeView.visibility = View.VISIBLE
+        removeCallbacks(noticeHide)
+        postDelayed(noticeHide, 2800L)
+    }
+
+    private fun hideNotice() {
+        removeCallbacks(noticeHide)
+        noticeView.visibility = View.GONE
     }
 
     fun updatePlayback() {
@@ -522,6 +549,7 @@ class FullPlayer(
         isOpen = false
         draggingDown = false
         tracking = false
+        hideNotice()
         val distance = if (height > 0) height.toFloat() else 1200f * dm
         animate().translationY(distance).alpha(0f).setDuration(210L).setInterpolator(AccelerateInterpolator()).withEndAction {
             if (!isOpen) {

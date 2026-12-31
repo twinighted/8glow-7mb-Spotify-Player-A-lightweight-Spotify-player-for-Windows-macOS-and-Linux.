@@ -64,6 +64,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var snackbar: TextView? = null
     private var snackbarHide: Runnable? = null
     private var lastSnackMessage = ""
+    private var playbackDialog: FrameLayout? = null
+    private var playbackDialogMessage: TextView? = null
 
     private val settingsListener: () -> Unit = { applyLook() }
 
@@ -152,7 +154,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
         root.addView(tabBar)
 
-        player = FullPlayer(this, app, { onPlayerMinimized() }, { showSnack(it) })
+        player = FullPlayer(this, app, { onPlayerMinimized() }, { msg ->
+            if (::player.isInitialized && player.isOpen) player.showNotice(msg) else showSnack(msg)
+        })
         root.addView(player, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         login = LoginScreen(this, this)
@@ -169,20 +173,30 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
         setContentView(root)
         tabBar.setSelected(currentTab, animate = false)
+        root.requestApplyInsets()
+        root.post { applyInsets() }
     }
 
     private fun applyInsets() {
         if (!::tabBar.isInitialized) return
         tabBar.bottomInsetPx = bottomInset
         tabBar.requestLayout()
+        val tabBarDp = 78f
+        val miniDp = 66f
+        val gapDp = 8f
         (mini.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.setMargins((12f * dm).toInt(), 0, (12f * dm).toInt(), bottomInset + (76f * dm).toInt())
+            lp.setMargins((12f * dm).toInt(), 0, (12f * dm).toInt(), bottomInset + (tabBarDp * dm).toInt())
             mini.layoutParams = lp
         }
-        val chromeBottom = if (imeBottom > 0) imeBottom + (8f * dm).toInt() else bottomInset + (76f * dm + 66f * dm).toInt()
+        // Screens add 16dp of their own bottom padding on top of this, so the last
+        // row always scrolls clear of the mini player and the glass tab bar. Never
+        // shrink it when an IME inset is reported: some ROMs report a small bottom
+        // IME inset for gesture navigation, which used to cut the last rows.
+        val chromeBase = bottomInset + ((tabBarDp + miniDp + gapDp) * dm).toInt()
+        val chromeBottom = maxOf(chromeBase, imeBottom + (8f * dm).toInt())
         for (s in screens) s.setInsets(topInset, chromeBottom)
-        detail.setInsets(topInset, if (imeBottom > 0) imeBottom else bottomInset + (72f * dm).toInt())
-        login.setInsets(topInset, bottomInset + imeBottom)
+        detail.setInsets(topInset, chromeBottom)
+        login.setInsets(topInset, maxOf(bottomInset, imeBottom) + (8f * dm).toInt())
         player.setInsets(topInset, bottomInset)
     }
 
@@ -233,6 +247,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Called by the login screen after the browser pairing is approved. */
     fun onSignedIn(username: String) {
+        // A real session always ends demo preview, even if a stale flag existed.
+        app.store.demoMode = false
         AppState.signedIn = true
         if (username.isNotBlank()) AppState.profileName = username
         login.cancelLogin()
@@ -296,6 +312,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun signOut() {
         Repo.signOut()
+        app.store.demoMode = false
         AppState.signedIn = false
         AppState.profileName = ""
         DemoCatalogBridge.clearLikes()
@@ -312,6 +329,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun onSessionChanged() {
+        dismissPlaybackError()
         AppState.notifyChanged()
         home.reload()
         screens[2].markDirty()
@@ -322,7 +340,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun refreshProfileIfNeeded() {
-        if (!AppState.signedIn || app.store.demoMode || !app.nativeReady) return
+        if (!AppState.signedIn || Repo.isDemo || !app.nativeReady) return
         Repo.bg {
             val res = Repo.api("GET", "/me")
             val name = res.asObject()?.optString("display_name").orEmpty()
@@ -540,6 +558,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     private fun handleBack() {
         when {
+            playbackDialog != null -> dismissPlaybackError()
             overlay != null -> dismissOverlay()
             login.visibility == View.VISIBLE -> closeLogin()
             player.isOpen -> player.minimize()
@@ -630,7 +649,81 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onError(message: String) {
-        showSnack(message)
+        if (::player.isInitialized && player.isOpen) player.showNotice(message) else showSnack(message)
+    }
+
+    override fun onPlaybackErrorChanged() {
+        val message = controller.playbackError
+        if (message == null) dismissPlaybackError() else showPlaybackError(message)
+    }
+
+    override fun onNotice() {
+        val message = controller.notice ?: return
+        if (::player.isInitialized && player.isOpen) player.showNotice(message) else showSnack(message)
+    }
+
+    /** Clear card for a failed song, with a Retry button. */
+    private fun showPlaybackError(message: String) {
+        if (isFinishing || isDestroyed) return
+        if (playbackDialog != null) {
+            playbackDialogMessage?.text = message
+            return
+        }
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(0xBB000000.toInt())
+            isClickable = true
+            setOnClickListener { }
+        }
+        val card = GlassCard(this).apply { cornerDp = 26f; accent = Ui.GREEN }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (18f * dm).toInt()
+            setPadding(p, p, p, p)
+        }
+        col.addView(Ui.label(this, "Playback problem", 20f, Color.WHITE))
+        val msg = Ui.label(this, message, 14f, Color.WHITE, 0.82f).apply {
+            maxLines = 5
+            ellipsize = null
+            setLineSpacing(2f * dm, 1f)
+            setPadding(0, (8f * dm).toInt(), 0, (12f * dm).toInt())
+        }
+        playbackDialogMessage = msg
+        col.addView(msg, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val retry = GlassButton(this).apply {
+            configure("repeat", "Retry", 46f, true, Ui.GREEN, 18f)
+            textSp = 14f
+            contentDescription = "Retry playback"
+            action = {
+                dismissPlaybackError()
+                controller.retryPlayback()
+            }
+        }
+        row.addView(retry)
+        val close = GlassButton(this).apply {
+            configure(null, "Close", 42f, false, Ui.GREEN)
+            textSp = 13f
+            contentDescription = "Close playback message"
+            action = { dismissPlaybackError() }
+        }
+        val lpClose = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpClose.leftMargin = (6f * dm).toInt()
+        row.addView(close, lpClose)
+        col.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(col)
+        val lpCard = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER
+            setMargins((20f * dm).toInt(), topInset + (20f * dm).toInt(), (20f * dm).toInt(), bottomInset + (20f * dm).toInt())
+        }
+        scrim.addView(card, lpCard)
+        root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        playbackDialog = scrim
+    }
+
+    private fun dismissPlaybackError() {
+        playbackDialog?.let { runCatching { root.removeView(it) } }
+        playbackDialog = null
+        playbackDialogMessage = null
     }
 }
 

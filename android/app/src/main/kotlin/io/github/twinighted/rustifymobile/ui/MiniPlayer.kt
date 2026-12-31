@@ -123,7 +123,11 @@ class MiniPlayer(context: Context, private val controller: PlayerController, pri
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (66f * dm).toInt())
+        // Measure the children too: skipping super left the row at zero size, so the
+        // glass pill showed no title, artist, art or buttons.
+        val w = MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY)
+        val h = MeasureSpec.makeMeasureSpec((66f * dm).toInt(), MeasureSpec.EXACTLY)
+        super.onMeasure(w, h)
     }
 
     private var cachedW = 0

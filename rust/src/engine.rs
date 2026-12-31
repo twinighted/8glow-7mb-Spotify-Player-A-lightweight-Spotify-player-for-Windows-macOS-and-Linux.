@@ -25,8 +25,6 @@ use rustify_player::{Player, PlayerCommand, RepeatMode};
 /// First-party desktop client id used by the Rustify fork for the device login
 /// flow and the audio endpoints.
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-/// Desktop login scopes plus the Web API scopes the browsable app uses.
-const SCOPES: &str = "streaming playlist-read-private playlist-modify-private playlist-modify-public ugc-image-upload user-read-private user-read-email user-library-read user-follow-read user-follow-modify user-read-playback-state user-modify-playback-state app-remote-control user-read-currently-playing user-read-recently-played user-top-read user-library-modify playlist-read-collaborative";
 /// Size cap for the local audio cache (streamed files; pinned downloads live
 /// outside this limit in `pinned/`).
 const CACHE_BYTES: u64 = 512 * 1024 * 1024;
@@ -216,7 +214,7 @@ fn persist_tokens_to_kotlin(refresh: &str, access: &str, expires_at_ms: u64, seq
 fn friendly_error(e: &rustify_core::SpotifyError) -> String {
     let text = e.to_string();
     if text.contains("http status 429") || text.contains("rate-limited") {
-        "Spotify rate limit reached. Wait a minute and try again.".into()
+        crate::rate_limit_message(crate::retry_after_secs(&text))
     } else if text.contains("http status 403") {
         "Spotify refused this request for your account.".into()
     } else if text.contains("http status 401") {
@@ -286,7 +284,7 @@ pub fn login_start() -> String {
     let Some(engine) = ENGINE.get() else {
         return crate::err("Playback engine is not ready");
     };
-    match engine.rt.block_on(login::start_device_login(SCOPES)) {
+    match engine.rt.block_on(login::start_device_login(crate::LOGIN_SCOPES)) {
         Ok(code) => {
             let expires_in = code.expires_in.clamp(60, 3600);
             let interval = code.interval.clamp(1, 60);
@@ -344,6 +342,19 @@ pub fn login_poll() -> String {
         }
         Ok(DevicePoll::Approved(mut session)) => {
             clear_login_flow();
+            // Spotify lists the scopes it really granted on the token response.
+            // Without the data and playback scopes the signed-in screens cannot
+            // load the library or play music, so stop here with a clear reason.
+            let granted = session.scope.as_deref();
+            let missing = crate::missing_scopes(granted);
+            if !missing.is_empty() {
+                return json!({
+                    "ok": true,
+                    "status": "scope_missing",
+                    "missingScopes": missing,
+                })
+                .to_string();
+            }
             if session.username.is_none() {
                 session.username = engine
                     .rt
@@ -367,6 +378,7 @@ pub fn login_poll() -> String {
                 "refreshToken": session.refresh_token,
                 "expiresAtMs": expires_at_ms,
                 "username": username,
+                "missingScopes": missing,
             })
             .to_string()
         }
@@ -416,6 +428,7 @@ pub fn set_session(access: &str, refresh: &str, expires_at_ms: i64, username: &s
     if let Some(player) = old_player {
         player.stop();
     }
+    crate::clear_api_cooldown();
     json!({ "ok": true }).to_string()
 }
 
@@ -437,6 +450,7 @@ pub fn clear_session() -> String {
         }
     }
     clear_login_flow();
+    crate::clear_api_cooldown();
     json!({ "ok": true }).to_string()
 }
 
@@ -801,6 +815,7 @@ pub fn state() -> String {
         .take(MAX_UPCOMING)
         .map(|item| track_json(&item.track, &inner.originals))
         .collect();
+    let error = snap.error.as_deref().map(crate::playback_error_info);
     json!({
         "ok": true,
         "active": true,
@@ -816,8 +831,9 @@ pub fn state() -> String {
         "repeat": repeat_name(snap.repeat),
         "contextUri": snap.context_uri,
         "contextLabel": snap.context_label,
-        "error": snap.error,
+        "error": error,
         "errorSerial": snap.error_serial,
+        "emptyNextSerial": snap.empty_next_serial,
         "audioBackend": snap.audio_backend,
         "formatLabel": snap.format_label,
         "playbackGeneration": snap.playback_generation,

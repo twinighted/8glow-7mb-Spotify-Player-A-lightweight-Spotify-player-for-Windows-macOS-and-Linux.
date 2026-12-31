@@ -28,7 +28,8 @@ data class DetailData(
     val colorHex: String?,
     val demo: Boolean,
     val tracks: List<Track> = emptyList(),
-    val albums: List<Album> = emptyList()
+    val albums: List<Album> = emptyList(),
+    val warning: String? = null
 )
 
 data class LibraryData(
@@ -43,7 +44,8 @@ data class PlayerSnapshot(
     val state: PlaybackState,
     val queue: List<Track>,
     val error: String? = null,
-    val errorSerial: Long = 0L
+    val errorSerial: Long = 0L,
+    val endSerial: Long = 0L
 )
 
 /** Data layer: routes calls to the Rust core (Spotify Web API) or the offline preview catalog. */
@@ -61,12 +63,31 @@ object Repo {
     lateinit var app: RustifyApp
     private val store: Store get() = app.store
 
+    /** Demo preview is only possible while signed out. A signed-in session never uses it. */
+    val isDemo: Boolean get() = store.demoMode && !AppState.signedIn
+
+    /** Short, user-facing text for a failed Web API call. */
+    fun apiError(res: ApiResult, fallback: String = "Couldn't reach Spotify. Check your connection."): String {
+        val raw = res.error?.trim().orEmpty()
+        return when (res.status) {
+            429 -> raw.ifEmpty {
+                if (res.retryAfter > 0) "Spotify is busy. Wait ${res.retryAfter} seconds and try again."
+                else "Spotify is busy. Try again in a minute."
+            }
+            0 -> raw.ifEmpty { "Couldn't reach Spotify. Check your connection." }
+            401 -> raw.ifEmpty { "Spotify session expired. Sign in again." }
+            403 -> raw.ifEmpty { "Spotify refused this request for your account." }
+            404 -> raw.ifEmpty { "Spotify could not find this item." }
+            else -> raw.ifEmpty { fallback }
+        }
+    }
+
     fun api(method: String, path: String, body: String = ""): ApiResult {
-        if (store.demoMode) return DemoCatalog.handle(method, path, body)
+        if (isDemo) return DemoCatalog.handle(method, path, body)
         val res = Core.api(method, path, body)
         // The Rust core may have refreshed the access token; mirror it into encrypted storage.
         syncSessionToStore()
-        if (!res.ok && res.status == 401 && !hasCoreTokens()) expireLocalSession()
+        if (!res.ok && res.status == 401 && AppState.signedIn && !hasCoreTokens()) expireLocalSession()
         return res
     }
 
@@ -86,9 +107,11 @@ object Repo {
             savedTokenSeq = -1L
             app.tokenStore.clear()
         }
-        AppState.signedIn = false
-        AppState.profileName = ""
         main.post {
+            // Session flags belong to the main thread, like every other UI read.
+            store.demoMode = false
+            AppState.signedIn = false
+            AppState.profileName = ""
             // Also stop the player and foreground service when no activity is alive.
             runCatching { app.controller.resetForSession() }
             AppState.notifyChanged()
@@ -122,16 +145,18 @@ object Repo {
         plRes.asObject()?.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) Json.parsePlaylist(arr.optJSONObject(i))?.let { playlists.add(it) }
         }
-        if (recent.isEmpty() && top.isEmpty() && playlists.isEmpty() && !recentRes.ok && !topRes.ok && !plRes.ok) {
-            throw IllegalStateException(recentRes.error ?: topRes.error ?: plRes.error ?: "Couldn't reach Spotify.")
+        val failed = listOf(recentRes, topRes, plRes).filter { !it.ok }
+        if (failed.size == 3 && recent.isEmpty() && top.isEmpty() && playlists.isEmpty()) {
+            throw IllegalStateException(apiError(failed[0], "Couldn't reach Spotify."))
         }
-        HomeData(recent = recent, topTracks = top, playlists = playlists)
+        val warning = failed.firstOrNull()?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
+        HomeData(recent = recent, topTracks = top, playlists = playlists, warning = warning)
     }, cb)
 
     fun search(query: String, cb: (Result<SearchResults>) -> Unit) = bgResult({
         val res = get("/search?q=${enc(query)}&type=track,artist,album,playlist&limit=12")
-        if (!res.ok) throw IllegalStateException(res.error ?: "Search failed")
-        val root = res.asObject() ?: throw IllegalStateException("Search failed")
+        if (!res.ok) throw IllegalStateException(apiError(res, "Search failed."))
+        val root = res.asObject() ?: throw IllegalStateException("Search failed.")
         val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
         val artists = ArrayList<Artist>()
         root.optJSONObject("artists")?.optJSONArray("items")?.let { arr ->
@@ -150,15 +175,15 @@ object Repo {
 
     fun loadLibrary(kind: String, cb: (Result<LibraryData>) -> Unit) = bgResult({
         when (kind) {
-            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks().filter { store.demoMode || !it.demo })
+            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks().filter { isDemo || !it.demo })
             "liked" -> {
                 val res = get("/me/tracks?limit=50")
-                if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't load your library.")
+                if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
                 LibraryData(kind, tracks = Json.parseTrackList(res.asObject()?.optJSONArray("items")))
             }
             "albums" -> {
                 val res = get("/me/albums?limit=50")
-                if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't load your library.")
+                if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
                 val out = ArrayList<Album>()
                 res.asObject()?.optJSONArray("items")?.let { arr ->
                     for (i in 0 until arr.length()) Json.parseAlbum(arr.optJSONObject(i)?.optJSONObject("album"))?.let { out.add(it) }
@@ -167,7 +192,7 @@ object Repo {
             }
             "artists" -> {
                 val res = get("/me/following?type=artist&limit=50")
-                if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't load your library.")
+                if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
                 val out = ArrayList<Artist>()
                 res.asObject()?.optJSONObject("artists")?.optJSONArray("items")?.let { arr ->
                     for (i in 0 until arr.length()) Json.parseArtist(arr.optJSONObject(i))?.let { out.add(it) }
@@ -176,7 +201,7 @@ object Repo {
             }
             else -> {
                 val res = get("/me/playlists?limit=50")
-                if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't load your library.")
+                if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
                 val out = ArrayList<Playlist>()
                 res.asObject()?.optJSONArray("items")?.let { arr ->
                     for (i in 0 until arr.length()) Json.parsePlaylist(arr.optJSONObject(i))?.let { out.add(it) }
@@ -191,7 +216,7 @@ object Repo {
             "playlist" -> {
                 val res = get("/playlists/$id?limit=100")
                 val root = res.asObject()
-                if (!res.ok || root == null) throw IllegalStateException(res.error ?: "Couldn't load this playlist.")
+                if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this playlist."))
                 val pl = Json.parsePlaylist(root) ?: throw IllegalStateException("Couldn't load this playlist.")
                 val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
                 DetailData(kind, id, pl.uri, pl.name, "Playlist · ${pl.owner.ifEmpty { "Spotify" }} · ${tracks.size} songs", pl.artUrl, pl.description, pl.colorHex, pl.demo, tracks = tracks)
@@ -199,7 +224,7 @@ object Repo {
             "album" -> {
                 val res = get("/albums/$id?market=from_token")
                 val root = res.asObject()
-                if (!res.ok || root == null) throw IllegalStateException(res.error ?: "Couldn't load this album.")
+                if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this album."))
                 val al = Json.parseAlbum(root) ?: throw IllegalStateException("Couldn't load this album.")
                 val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
                     .map { it.copy(album = al.name, albumId = al.id, artUrl = it.artUrl.ifEmpty { al.artUrl }, colorHex = it.colorHex ?: al.colorHex) }
@@ -209,7 +234,7 @@ object Repo {
             "artist" -> {
                 val res = get("/artists/$id")
                 val root = res.asObject()
-                if (!res.ok || root == null) throw IllegalStateException(res.error ?: "Couldn't load this artist.")
+                if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this artist."))
                 val ar = Json.parseArtist(root) ?: throw IllegalStateException("Couldn't load this artist.")
                 val topRes = get("/artists/$id/top-tracks?market=from_token")
                 val tracks = ArrayList<Track>()
@@ -221,8 +246,10 @@ object Repo {
                 albumsRes.asObject()?.optJSONArray("items")?.let { arr ->
                     for (i in 0 until arr.length()) Json.parseAlbum(arr.optJSONObject(i))?.let { albums.add(it) }
                 }
+                val failed = listOf(topRes, albumsRes).firstOrNull { !it.ok }
+                val warning = failed?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
                 val followers = if (ar.followers > 0) " · ${"%,d".format(ar.followers)} listeners" else ""
-                DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, ar.demo, tracks = tracks, albums = albums)
+                DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, ar.demo, tracks = tracks, albums = albums, warning = warning)
             }
             else -> throw IllegalStateException("Unknown item")
         }
@@ -267,7 +294,7 @@ object Repo {
             }
         }
         val error = if (res.isNull("error")) null else res.optString("error").takeIf { it.isNotEmpty() }
-        PlayerSnapshot(state, upcoming, error, res.optLong("errorSerial", 0L))
+        PlayerSnapshot(state, upcoming, error, res.optLong("errorSerial", 0L), res.optLong("emptyNextSerial", 0L))
     }, cb)
 
     fun playContext(tracks: List<Track>, start: Int, label: String, contextUri: String?, cb: (Result<Unit>) -> Unit) = bgResult({
@@ -325,7 +352,7 @@ object Repo {
         ?: (if (track.demo) track.id in store.demoLikedIds else track.id in store.likedIds)
 
     fun refreshLiked(track: Track, cb: ((Boolean) -> Unit)? = null) {
-        if (store.demoMode || track.demo) {
+        if (isDemo || track.demo) {
             val v = track.id in store.demoLikedIds
             rememberLiked(track.id, v)
             DemoCatalog.likedIds = store.demoLikedIds
@@ -349,7 +376,7 @@ object Repo {
     fun toggleLike(track: Track, cb: (Result<Boolean>) -> Unit) = bgResult({
         val now = liked(track)
         val next = !now
-        if (store.demoMode || track.demo) {
+        if (isDemo || track.demo) {
             val ids = store.demoLikedIds
             if (next) ids.add(track.id) else ids.remove(track.id)
             store.demoLikedIds = ids
@@ -358,7 +385,7 @@ object Repo {
             next
         } else {
             val res = api(if (next) "PUT" else "DELETE", "/me/tracks?ids=${enc(track.id)}")
-            if (!res.ok) throw IllegalStateException(res.error ?: "Couldn't update Liked Songs.")
+            if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't update Liked Songs."))
             rememberLiked(track.id, next)
             val ids = store.likedIds
             if (next) ids.add(track.id) else ids.remove(track.id)
@@ -425,7 +452,7 @@ object Repo {
     fun toggleDownload(track: Track, cb: (Result<Boolean>) -> Unit) {
         if (track.id in store.downloadIds) {
             store.removeDownload(track.id)
-            if (!track.demo && !store.demoMode) Core.removeDownload(track.uri)
+            if (!track.demo && !isDemo) Core.removeDownload(track.uri)
             cb(Result.success(false))
             return
         }
@@ -437,7 +464,7 @@ object Repo {
         }
         val epoch = downloadEpoch
         downloadIo.execute {
-            val demoOnly = store.demoMode || track.demo
+            val demoOnly = isDemo || track.demo
             var pinned = false
             val result = runCatching {
                 if (!demoOnly) {
@@ -515,10 +542,17 @@ object Repo {
 
     fun buildDjMix(cb: (Result<List<Track>>) -> Unit) = bgResult({
         val pool = LinkedHashMap<String, Track>()
-        Json.parseTrackList(get("/me/player/recently-played?limit=20").asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
-        Json.parseTrackList(get("/me/top/tracks?limit=20&time_range=medium_term").asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
-        Json.parseTrackList(get("/me/tracks?limit=20").asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
-        if (pool.isEmpty()) throw IllegalStateException("DJ found no playable tracks.")
+        val recentRes = get("/me/player/recently-played?limit=20")
+        val topRes = get("/me/top/tracks?limit=20&time_range=medium_term")
+        val likedRes = get("/me/tracks?limit=20")
+        Json.parseTrackList(recentRes.asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
+        Json.parseTrackList(topRes.asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
+        Json.parseTrackList(likedRes.asObject()?.optJSONArray("items")).forEach { pool[it.id] = it }
+        if (pool.isEmpty()) {
+            val failed = listOf(recentRes, topRes, likedRes).firstOrNull { !it.ok }
+            if (failed != null) throw IllegalStateException(apiError(failed, "Couldn't reach Spotify."))
+            throw IllegalStateException("DJ found no playable tracks.")
+        }
         smartShuffleOrder(pool.values.toList()).take(20)
     }, cb)
 
@@ -646,6 +680,8 @@ object Repo {
             signedOut = false
             sessionExpiryNotified = false
         }
+        // A restored real session always ends demo preview.
+        store.demoMode = false
         return true
     }
 

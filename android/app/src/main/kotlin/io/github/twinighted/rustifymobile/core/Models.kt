@@ -116,6 +116,8 @@ data class HomeData(
     val recent: List<Track> = emptyList(),
     val topTracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
+    /** Set when one of the Home requests failed but other sections loaded. */
+    val warning: String? = null,
 )
 
 object Json {

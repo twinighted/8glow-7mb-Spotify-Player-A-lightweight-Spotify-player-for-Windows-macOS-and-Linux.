@@ -80,6 +80,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     }
 
     private fun render() {
+        applyInsets()
         val s = AppState.settings
         // Keep any unsaved text and the scroll position across a settings refresh.
         val draftCss = cssInput?.text?.toString()
@@ -275,7 +276,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         // ---- Account ----
         val account = card("ACCOUNT")
         val signedIn = AppState.signedIn
-        val demo = activity.app.store.demoMode
+        val demo = Repo.isDemo
         val statusText = when {
             demo -> "Demo preview · no audio (browsing only)"
             signedIn -> "Signed in${if (AppState.profileName.isNotEmpty()) " as ${AppState.profileName}" else ""} · plays on this phone"
@@ -574,7 +575,7 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         addView(codeView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
     private val statusView = Ui.label(context, "", 12.5f, Color.WHITE, 0.78f).apply {
-        maxLines = 5
+        maxLines = 8
         ellipsize = null
         gravity = Gravity.CENTER
     }
@@ -656,19 +657,6 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         val lpCard = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpCard.topMargin = (14f * dm).toInt()
         content.addView(card, lpCard)
-
-        val demoBtn = GlassButton(context).apply {
-            configure(null, "Continue with demo preview", 46f, false, Ui.GREEN)
-            textSp = 14f
-            contentDescription = "Continue with the demo preview"
-            action = {
-                activity.enterDemo()
-                activity.closeLogin()
-            }
-        }
-        val lpDemo = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpDemo.topMargin = (10f * dm).toInt()
-        content.addView(demoBtn, lpDemo)
     }
 
     fun setInsets(top: Int, bottom: Int) {
@@ -763,6 +751,20 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         val gen = generation
         Repo.loginPoll { result ->
             val res = result.getOrNull()
+            if (res != null) {
+                val missing = missingScopesText(res)
+                if (missing != null) {
+                    // Spotify granted fewer permissions than the real screens need.
+                    // The engine keeps any previous session untouched; show what is missing.
+                    // Ignore results from an older closed login attempt.
+                    if (gen != generation) return@loginPoll
+                    waiting = false
+                    handler.removeCallbacks(pollRunnable)
+                    statusView.text = missing
+                    resetButtons()
+                    return@loginPoll
+                }
+            }
             if (res != null && res.optString("status") == "approved") {
                 // Approval already created the native session, so save it even if this
                 // screen was closed while the poll was in flight.
@@ -816,5 +818,18 @@ class LoginScreen(context: Context, private val activity: MainActivity) : FrameL
         codeBox.visibility = View.GONE
         setCodeHint(false)
         openBtn?.visibility = View.GONE
+    }
+
+    /** Text to show when the token grant line did not include a needed scope. */
+    private fun missingScopesText(res: JSONObject): String? {
+        val arr = res.optJSONArray("missingScopes") ?: return null
+        if (arr.length() == 0) return null
+        val names = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val name = arr.optString(i).trim()
+            if (name.isNotEmpty()) names.add(name)
+        }
+        if (names.isEmpty()) return null
+        return "Spotify did not grant access to: ${names.joinToString(", ")}. Open spotify.com/account/apps, remove Rustify Mobile, then sign in again."
     }
 }

@@ -29,6 +29,118 @@ const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const CRASH_LIMIT: usize = 64 * 1024;
 const WATCHDOG_STALL_MS: u64 = 12_000;
 
+/// Scopes requested in the browser pairing flow. They cover on-device playback
+/// plus every Spotify Web API endpoint the signed-in screens read or write.
+pub(crate) const LOGIN_SCOPES: &str = "streaming playlist-read-private playlist-modify-private playlist-modify-public ugc-image-upload user-read-private user-read-email user-library-read user-follow-read user-follow-modify user-read-playback-state user-modify-playback-state app-remote-control user-read-currently-playing user-read-recently-played user-top-read user-library-modify playlist-read-collaborative";
+
+/// Scopes the real Home, Search, Library and player need to work.
+/// Only scopes that an actual endpoint or the player uses are listed here, so a
+/// grant line that drops an unused permission does not block sign in.
+pub(crate) const REQUIRED_SCOPES: &[&str] = &[
+    "streaming",
+    "user-library-read",
+    "user-library-modify",
+    "user-follow-read",
+    "user-read-recently-played",
+    "user-top-read",
+    "playlist-read-private",
+    "playlist-read-collaborative",
+];
+
+/// Returns the required scopes Spotify did not grant. A token response without
+/// a `scope` field is treated as granting everything that was requested.
+#[cfg_attr(not(any(test, feature = "engine")), allow(dead_code))]
+pub(crate) fn missing_scopes(granted: Option<&str>) -> Vec<String> {
+    let Some(granted) = granted else { return Vec::new() };
+    let granted: Vec<&str> = granted.split_whitespace().collect();
+    REQUIRED_SCOPES
+        .iter()
+        .filter(|scope| !granted.contains(scope))
+        .map(|scope| scope.to_string())
+        .collect()
+}
+
+/// Reads the wait in seconds from a Spotify rate-limit message, for example
+/// `PlayPlay license rate-limited; retry in 37s`.
+pub(crate) fn retry_after_secs(text: &str) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    let start = lower.find("retry in ")? + "retry in ".len();
+    let digits: String = lower[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let secs = digits.parse::<u64>().ok()?;
+    (secs > 0).then_some(secs)
+}
+
+/// Short, clear message for a Spotify rate limit. Shows the wait when known.
+pub(crate) fn rate_limit_message(secs: Option<u64>) -> String {
+    match secs {
+        Some(s) if s > 0 => format!("Spotify is busy. Wait {s} seconds and try again."),
+        _ => "Spotify is busy. Try again in a minute.".into(),
+    }
+}
+
+/// Turns a raw native player error into a short message so the phone can show
+/// a clear notice with a retry.
+#[cfg_attr(not(any(test, feature = "engine")), allow(dead_code))]
+pub(crate) fn playback_error_info(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("429") || lower.contains("rate-limit") || lower.contains("rate limit") {
+        return match retry_after_secs(raw) {
+            Some(s) => format!("Spotify is busy. Wait {s} seconds, then tap Retry."),
+            None => "Spotify is busy. Wait a minute, then tap Retry.".into(),
+        };
+    }
+    if lower.contains("403") || lower.contains("restriction") || lower.contains("cannot be played") {
+        return "Spotify won't play this track on your account. Try another song.".into();
+    }
+    if lower.contains("http error")
+        || lower.contains("network")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns")
+        || lower.contains("connect")
+    {
+        return "Couldn't reach Spotify. Check your connection and tap Retry.".into();
+    }
+    if lower.contains("audio output") {
+        return "Audio output failed. Check the volume and tap Retry.".into();
+    }
+    if lower.contains("decode") {
+        return "This song's audio could not be decoded. Tap Retry or pick another song.".into();
+    }
+    "Playback failed. Tap Retry.".into()
+}
+
+fn api_cooldown() -> &'static Mutex<Option<std::time::Instant>> {
+    static UNTIL: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+    UNTIL.get_or_init(|| Mutex::new(None))
+}
+
+/// Seconds left in the Web API backoff after Spotify answered HTTP 429.
+fn api_cooldown_remaining_secs() -> u64 {
+    let Ok(guard) = api_cooldown().lock() else { return 0 };
+    let Some(until) = *guard else { return 0 };
+    let now = std::time::Instant::now();
+    if until <= now {
+        return 0;
+    }
+    let ms = (until - now).as_millis() as u64;
+    ((ms + 999) / 1000).max(1)
+}
+
+fn set_api_cooldown(secs: u64) {
+    if let Ok(mut guard) = api_cooldown().lock() {
+        *guard = Some(std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 300)));
+    }
+}
+
+/// Drops any Web API backoff. A new or cleared session must not inherit an old wait.
+#[cfg_attr(not(any(test, feature = "engine")), allow(dead_code))]
+pub(crate) fn clear_api_cooldown() {
+    if let Ok(mut guard) = api_cooldown().lock() {
+        *guard = None;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -464,7 +576,20 @@ fn https_request(
     }
 }
 
-fn spotify_error_message(status: u16, body: &str) -> String {
+fn spotify_error_message(status: u16, body: &str, retry_after: Option<&str>) -> String {
+    if status == 429 {
+        let secs = retry_after.and_then(|s| s.trim().parse::<u64>().ok()).filter(|s| *s > 0);
+        return rate_limit_message(secs);
+    }
+    if matches!(status, 502 | 503 | 504) {
+        return "Spotify is busy. Try again in a minute.".into();
+    }
+    match status {
+        401 => return "Spotify session expired. Sign in again.".into(),
+        403 => return "Spotify refused this request for your account.".into(),
+        404 => return "Spotify could not find this item.".into(),
+        _ => {}
+    }
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         if let Some(msg) = v.pointer("/error/message").and_then(|m| m.as_str()) {
             return format!("Spotify error {status}: {msg}");
@@ -477,11 +602,7 @@ fn spotify_error_message(status: u16, body: &str) -> String {
         }
     }
     match status {
-        401 => "Spotify session expired. Sign in again.".into(),
-        403 => "Spotify denied this request.".into(),
-        404 => "Spotify could not find this item.".into(),
-        429 => "Spotify is busy. Try again in a minute.".into(),
-        502 | 503 | 504 => "Spotify is busy. Try again in a minute.".into(),
+        400 => "Spotify could not understand this request.".into(),
         _ => format!("Spotify error {status}"),
     }
 }
@@ -588,6 +709,18 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
     if let Err(e) = validate_api_path(path) {
         return err(&e);
     }
+    // Back off after a 429: keep answering with the remaining wait instead of
+    // sending more requests Spotify will reject.
+    let wait = api_cooldown_remaining_secs();
+    if wait > 0 {
+        return json!({
+            "ok": false,
+            "status": 429,
+            "error": rate_limit_message(Some(wait)),
+            "retryAfter": wait.to_string()
+        })
+        .to_string();
+    }
     let mut token = match valid_access_token() {
         Ok(t) => t,
         Err(e) => return token_error_json(e),
@@ -606,7 +739,14 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
         }
         let reply = match https_request(&snap.agent, &method, &url, &headers, payload) {
             Ok(r) => r,
-            Err(e) => return json!({ "ok": false, "status": 0, "error": e }).to_string(),
+            Err(_) => {
+                return json!({
+                    "ok": false,
+                    "status": 0,
+                    "error": "Couldn't reach Spotify. Check your connection and tap Retry."
+                })
+                .to_string()
+            }
         };
         if reply.status == 401 && attempt == 0 {
             // The access token was rejected: refresh once, outside the core lock.
@@ -637,10 +777,22 @@ fn api_request(method: &str, path: &str, body: &str) -> String {
             }
             return out.to_string();
         }
+        let header_wait = reply.retry_after.as_deref().and_then(|s| s.trim().parse::<u64>().ok()).filter(|s| *s > 0);
+        if reply.status == 429 {
+            let wait = header_wait.unwrap_or(60).clamp(1, 300);
+            set_api_cooldown(wait);
+            return json!({
+                "ok": false,
+                "status": 429,
+                "error": rate_limit_message(Some(wait)),
+                "retryAfter": wait.to_string()
+            })
+            .to_string();
+        }
         let mut out = json!({
             "ok": false,
             "status": reply.status,
-            "error": spotify_error_message(reply.status, &reply.body)
+            "error": spotify_error_message(reply.status, &reply.body, reply.retry_after.as_deref())
         });
         if let Some(retry) = reply.retry_after {
             if let Some(obj) = out.as_object_mut() {
@@ -1603,5 +1755,63 @@ mod tests {
         let snap = settings_snapshot().expect("settings");
         assert!(snap.auto_advance);
         assert_eq!(snap.download_quality, "auto");
+    }
+
+    #[test]
+    fn rate_limit_errors_are_friendly() {
+        assert_eq!(rate_limit_message(Some(42)), "Spotify is busy. Wait 42 seconds and try again.");
+        assert_eq!(rate_limit_message(None), "Spotify is busy. Try again in a minute.");
+        let body = r#"{"error":{"status":429,"message":"API rate limit exceeded"}}"#;
+        assert_eq!(
+            spotify_error_message(429, body, Some("120")),
+            "Spotify is busy. Wait 120 seconds and try again."
+        );
+        assert_eq!(
+            spotify_error_message(429, body, None),
+            "Spotify is busy. Try again in a minute."
+        );
+        assert_eq!(spotify_error_message(503, "", None), "Spotify is busy. Try again in a minute.");
+        assert_eq!(spotify_error_message(403, "", None), "Spotify refused this request for your account.");
+        assert_eq!(retry_after_secs("PlayPlay license rate-limited; retry in 37s"), Some(37));
+        assert_eq!(retry_after_secs("no wait info"), None);
+    }
+
+    #[test]
+    fn playback_errors_are_friendly_with_a_retry_hint() {
+        let msg = playback_error_info("Playback error: http status 429: PlayPlay license rate-limited; retry in 37s");
+        assert!(msg.contains("37 seconds"));
+        assert!(msg.contains("Retry"));
+        let first = playback_error_info("PlayPlay license endpoint rate-limited this session; try again in a minute");
+        assert!(first.contains("Spotify is busy"));
+        assert!(first.contains("Retry"));
+        assert!(playback_error_info("Playback error: http status 403: restricted").contains("won't play this track"));
+        assert!(playback_error_info("Playback error: http error: dns error").contains("Couldn't reach Spotify"));
+        assert!(playback_error_info("Audio output error: boom").contains("Audio output failed"));
+        assert!(playback_error_info("Decode error: bad stream").contains("could not be decoded"));
+        assert_eq!(playback_error_info("something odd"), "Playback failed. Tap Retry.");
+    }
+
+    #[test]
+    fn api_cooldown_clears_when_session_changes() {
+        set_api_cooldown(120);
+        let left = api_cooldown_remaining_secs();
+        assert!(left > 0 && left <= 120, "cooldown should be active after a 429, got {left}");
+        clear_api_cooldown();
+        assert_eq!(api_cooldown_remaining_secs(), 0, "a new or cleared session starts with no wait");
+    }
+
+    #[test]
+    fn pairing_request_covers_every_required_scope() {
+        let requested: Vec<&str> = LOGIN_SCOPES.split_whitespace().collect();
+        for scope in REQUIRED_SCOPES {
+            assert!(requested.contains(scope), "pairing request is missing scope {scope}");
+        }
+        assert!(missing_scopes(None).is_empty(), "absent scope line means all requested scopes");
+        assert!(missing_scopes(Some(LOGIN_SCOPES)).is_empty());
+        assert_eq!(missing_scopes(Some("")).len(), REQUIRED_SCOPES.len(), "an empty grant line grants nothing");
+        let missing = missing_scopes(Some("streaming user-top-read"));
+        assert!(missing.contains(&"user-read-recently-played".to_string()));
+        assert!(missing.contains(&"user-library-read".to_string()));
+        assert!(!missing.contains(&"streaming".to_string()));
     }
 }
