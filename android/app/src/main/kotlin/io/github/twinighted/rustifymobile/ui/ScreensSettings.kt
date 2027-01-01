@@ -635,7 +635,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         discord.addView(labelRow(
             "Discord connection",
-            "Rich Presence uses the official Discord Social SDK bundled in this app. On Android it first tries local RPC without sign-in: the SDK talks to the Discord app installed and signed in on this phone. If local RPC fails and you are signed in below, it falls back to the signed-in SDK client using the token saved on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and Discord's SDK, and is never logged. No client secret is ever used."
+            "Rich Presence uses the official Discord Social SDK bundled in this app. It first tries the signed-in SDK client with the token saved on this phone: UpdateToken, Connect, wait for Ready, then send. If that fails, it falls back to local RPC without sign-in: the SDK talks to the Discord app installed and signed in on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional but needed for the primary signed-in path: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and Discord's SDK, and is never logged. No client secret is ever used."
         ))
         discord.addView(Ui.label(context, "Discord Application ID", 14.5f, Color.WHITE).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
@@ -824,7 +824,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             DiscordPresenceProtocol.diagnosticsSnapshot().text(),
             12.5f, Color.WHITE, 0.78f
         ).apply {
-            maxLines = 10
+            maxLines = 16
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -1256,7 +1256,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
         about.addView(labelRow(
             "Patch notes · ${RustifyApp.VERSION_NAME}",
-            "0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics. Known issue: Discord card still may not appear on some phones; the diagnostics show the installed state, SDK client state, last result and last error.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
+            "0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Known issue: Discord card still may not appear on some phones; the diagnostics now show which path sent and the exact fields and client state.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
         ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
@@ -1264,7 +1264,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app. It first tries local RPC without sign-in through the Discord app installed and signed in on this phone; if that fails, it falls back to the signed-in SDK client using the saved token on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
+            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app. It first tries the signed-in SDK client with the saved token on this phone: UpdateToken, then Connect, then waits for Status::Ready before sending. If that fails, it falls back to local RPC without sign-in through the Discord app installed and signed in on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText
@@ -1284,7 +1284,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             crashSummary + "\n\n" + DiscordPresenceProtocol.diagnosticsSnapshot().text(),
             12.5f, Color.WHITE, 0.78f
         ).apply {
-            maxLines = 16
+            maxLines = 26
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)

@@ -29,7 +29,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.7.3";
+const VERSION: &str = "0.2.7.4";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -2088,6 +2088,7 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordUpdate<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
+    name: JString<'l>,
     details: JString<'l>,
     state: JString<'l>,
     start_sec: jlong,
@@ -2095,9 +2096,11 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     gen: jint,
 ) -> jstring {
     ffi(&mut env, |env| {
+        let name = jstring_arg(env, &name);
         let details = jstring_arg(env, &details);
         let state = jstring_arg(env, &state);
         discord::update(
+            &name,
             &details,
             &state,
             start_sec.max(0) as u64,

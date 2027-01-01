@@ -98,6 +98,9 @@ object DiscordCard {
      * Builds a payload for the real track, or the idle card when paused/stopped
      * and idle text is set. Returns null when nothing should be shown (cleared).
      */
+    /** Registered Discord application name for the built-in app id; empty lets the SDK use its default. */
+    fun appNameFor(appId: String): String = if (appId == DISCORD_DEFAULT_APP_ID) DISCORD_APP_NAME else ""
+
     fun build(
         o: Options,
         track: Track?,

@@ -46,18 +46,30 @@ object DiscordPresenceProtocol {
     const val KEY_DIAG_CLIENT_STATE = "diagClientState"
     const val KEY_DIAG_LAST_RESULT = "diagLastResult"
     const val KEY_DIAG_LAST_ERROR = "diagLastError"
+    const val KEY_DIAG_PATH = "diagPath"
+    const val KEY_DIAG_SEND_STATUS = "diagSendStatus"
+    const val KEY_DIAG_ACTIVITY = "diagActivity"
+    const val KEY_DIAG_SIGNED_IN = "diagSignedIn"
 
     /** Plain-English diagnostics; read-only and updated only when the service reports a change. */
     data class Diagnostics(
         val installed: String = "Unknown",
         val clientState: String = "Off",
         val lastResult: String = "No update sent yet.",
-        val lastError: String = "None."
+        val lastError: String = "None.",
+        val path: String = "Not sent yet.",
+        val sendStatus: String = "No send yet.",
+        val activity: String = "No activity sent yet.",
+        val signedInAttempt: String = "Not tried."
     ) {
         fun text(): String =
             "Discord app installed: $installed\n" +
                 "SDK client state: $clientState\n" +
+                "Send path: $path\n" +
+                "Client status at last send: $sendStatus\n" +
                 "Last update result: $lastResult\n" +
+                "Activity fields sent: $activity\n" +
+                "Signed-in attempt: $signedInAttempt\n" +
                 "Last error message: $lastError"
     }
 

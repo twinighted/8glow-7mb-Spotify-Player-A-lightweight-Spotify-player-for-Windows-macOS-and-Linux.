@@ -6,18 +6,24 @@
 //! (`com.discord.socialsdk.DiscordSocialSdkInit`). This module opens the same
 //! library with `dlopen` and uses the official two Rich Presence paths:
 //!
-//! 1. Local RPC without authentication (Android SDK 1.10+): set the
-//!    application id, wait for `IsDiscordAppInstalled`, then call
-//!    `UpdateRichPresence` without `Connect()`. The client stays `Disconnected`
-//!    by design; this path does not need a WebSocket `Status::Ready`.
-//! 2. Signed-in SDK client fallback: `UpdateToken(Bearer, ...)`, then
+//! 1. Signed-in SDK client (primary): `UpdateToken(Bearer, ...)`, then
 //!    `Connect()`, then wait for `Client::Status::Ready` before sending
-//!    `UpdateRichPresence`. This path never sends before `Ready`.
+//!    `UpdateRichPresence`. This path never sends before `Ready`. A token,
+//!    status or ready-timeout failure is recorded with the exact state and
+//!    error code.
+//! 2. Local RPC without authentication (fallback, Android SDK 1.10+): only
+//!    after the signed-in path fails, or when no saved token exists, and only
+//!    when `IsDiscordAppInstalled` says the Discord app is installed. It calls
+//!    `UpdateRichPresence` without `Connect()`, so the SDK WebSocket stays
+//!    `Disconnected` by design. Its `Successful()` result only means the RPC
+//!    frame was accepted, not that Discord displayed the card.
 //!
 //! Both paths send `ActivityTypes::Playing` (0) with `SupportedPlatforms`
-//! set to Android (16), timestamps in Unix seconds and no external image URLs.
-//! The optional Discord OAuth token is passed from the phone's private
-//! preferences into this module only for the fallback path; it is never
+//! set to Android (16), valid details/state (2..128 chars), optional name from
+//! the Discord app, Unix-second timestamps that are not in the future and no
+//! external image URLs. Invalid fields are dropped instead of failing the
+//! card. The optional Discord OAuth token is passed from the phone's private
+//! preferences into this module only for the signed-in path; it is never
 //! returned to Kotlin, logged or stored in diagnostics.
 //!
 //! Host (Linux) builds have no SDK library, so every function reports that the
@@ -47,14 +53,14 @@ pub fn set_token(token: &str) -> String {
     }
 }
 
-pub fn update(details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
+pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
     #[cfg(target_os = "android")]
     {
-        imp::update(details, state, start_sec, end_sec, gen)
+        imp::update(name, details, state, start_sec, end_sec, gen)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (details, state, start_sec, end_sec, gen);
+        let _ = (name, details, state, start_sec, end_sec, gen);
         "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
     }
 }
@@ -77,7 +83,7 @@ pub fn pump() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        "{\"ok\":true,\"status\":0,\"statusName\":\"Disconnected\",\"statusError\":0,\"statusErrorName\":\"None\",\"statusDetail\":0,\"installed\":-1,\"path\":\"none\",\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\",\"resultGen\":0,\"resultOk\":false,\"resultType\":0,\"resultTypeName\":\"None\",\"errorCode\":0,\"httpStatus\":0,\"resultTime\":0,\"lastError\":\"\",\"statusTrail\":\"\"}".to_string()
+        "{\"ok\":true,\"status\":0,\"statusName\":\"Disconnected\",\"statusError\":0,\"statusErrorName\":\"None\",\"statusDetail\":0,\"installed\":-1,\"path\":\"none\",\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\",\"resultGen\":0,\"resultOk\":false,\"resultType\":0,\"resultTypeName\":\"None\",\"errorCode\":0,\"httpStatus\":0,\"resultTime\":0,\"lastError\":\"\",\"statusTrail\":\"\",\"sendPath\":\"\",\"sendStatus\":0,\"sendStatusName\":\"Disconnected\",\"sendStatusError\":0,\"sendStatusErrorName\":\"None\",\"sendStatusDetail\":0,\"sendTime\":0,\"activityFields\":\"\",\"sendTrail\":\"\",\"signedInFailure\":\"\"}".to_string()
     }
 }
 
@@ -184,6 +190,7 @@ mod imp {
         Discord_Activity_Init: fn(*mut Opaque) -> ();
         Discord_Activity_Drop: fn(*mut Opaque) -> ();
         Discord_Activity_SetType: fn(*mut Opaque, c_int) -> ();
+        Discord_Activity_SetName: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetDetails: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetState: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetSupportedPlatforms: fn(*mut Opaque, c_int) -> ();
@@ -203,10 +210,21 @@ mod imp {
     #[derive(Clone)]
     struct Request {
         gen: u64,
+        name: String,
         details: String,
         state: String,
         start_sec: u64,
         end_sec: u64,
+    }
+
+    struct PreparedActivity {
+        gen: u64,
+        name: Option<String>,
+        details: Option<String>,
+        state: Option<String>,
+        start: Option<u64>,
+        end: Option<u64>,
+        summary: String,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -238,7 +256,9 @@ mod imp {
         auth_state: AuthState,
         connect_requested: bool,
         auth_wait_ticks: u32,
+        token_attempt: u64,
         unauth_failed: bool,
+        signed_in_failure: String,
         auth_error: String,
         pending: Option<Request>,
         gen: u64,
@@ -253,6 +273,13 @@ mod imp {
         http_status: i32,
         result_time: u64,
         last_error: String,
+        send_path: String,
+        send_status: i32,
+        send_status_error: i32,
+        send_status_detail: i32,
+        send_time: u64,
+        last_activity: String,
+        send_trail: Vec<String>,
     }
 
     impl State {
@@ -271,7 +298,9 @@ mod imp {
                 auth_state: AuthState::None,
                 connect_requested: false,
                 auth_wait_ticks: 0,
+                token_attempt: 0,
                 unauth_failed: false,
+                signed_in_failure: String::new(),
                 auth_error: String::new(),
                 pending: None,
                 gen: 0,
@@ -286,6 +315,13 @@ mod imp {
                 http_status: 0,
                 result_time: 0,
                 last_error: String::new(),
+                send_path: String::new(),
+                send_status: 0,
+                send_status_error: 0,
+                send_status_detail: 0,
+                send_time: 0,
+                last_activity: String::new(),
+                send_trail: Vec::new(),
             }
         }
     }
@@ -301,6 +337,10 @@ mod imp {
 
     fn now_sec() -> u64 {
         SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+
+    fn hhmmss(epoch: u64) -> String {
+        format!("{:02}:{:02}:{:02}", (epoch / 3600) % 24, (epoch / 60) % 60, epoch % 60)
     }
 
     fn status_name(status: i32) -> &'static str {
@@ -497,6 +537,9 @@ mod imp {
         let (ok, rtype, code, http, msg) = unsafe { read_result(&lib, result) };
         if let Ok(mut guard) = STATE.lock() {
             if let Some(st) = guard.as_mut() {
+                if gen == 0 || gen != st.gen {
+                    return;
+                }
                 if !ok {
                     log_transition(
                         st,
@@ -515,12 +558,16 @@ mod imp {
         }
     }
 
-    extern "C" fn on_token(result: *mut Opaque, _user_data: *mut c_void) {
+    extern "C" fn on_token(result: *mut Opaque, user_data: *mut c_void) {
+        let attempt = user_data as usize as u64;
         let lib_opt = STATE.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.lib));
         let Some(lib) = lib_opt else { return };
         let (ok, rtype, code, _http, msg) = unsafe { read_result(&lib, result) };
         if let Ok(mut guard) = STATE.lock() {
             if let Some(st) = guard.as_mut() {
+                if attempt == 0 || attempt != st.token_attempt {
+                    return;
+                }
                 if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenPending {
                     if ok {
                         st.auth_state = AuthState::TokenOk;
@@ -632,19 +679,33 @@ mod imp {
         let next = token.trim().to_string();
         if st.token != next {
             st.token = next;
-            if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenFailed && !st.token.is_empty() {
+            // A fresh token always gets a fresh signed-in primary attempt, even if
+            // the old token failed, the client was ready, or local RPC was used.
+            if !st.token.is_empty() && (st.mode == Mode::LocalRpc || st.mode == Mode::SignedIn) {
+                st.mode = Mode::SignedIn;
                 st.auth_state = AuthState::None;
                 st.connect_requested = false;
                 st.auth_wait_ticks = 0;
+                st.token_attempt = 0;
+                st.unauth_failed = false;
+                st.signed_in_failure.clear();
                 st.sent_gen = 0;
                 st.event_gen = 0;
+                st.event_ok = false;
                 st.event_error.clear();
+                st.result_gen = 0;
+                st.result_ok = false;
+                st.result_type = 0;
+                st.error_code = 0;
+                st.http_status = 0;
+                st.result_time = 0;
+                st.last_error.clear();
             }
         }
         "{\"ok\":true}".to_string()
     }
 
-    pub fn update(details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
+    pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
         let mut guard = match STATE.lock() {
             Ok(g) => g,
             Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
@@ -662,8 +723,9 @@ mod imp {
         st.event_error.clear();
         st.pending = Some(Request {
             gen,
-            details: details.chars().take(128).collect(),
-            state: state.chars().take(128).collect(),
+            name: name.chars().take(128).collect(),
+            details: details.chars().take(256).collect(),
+            state: state.chars().take(256).collect(),
             start_sec,
             end_sec,
         });
@@ -684,28 +746,37 @@ mod imp {
         if st.gen > 0 && st.event_gen == st.gen {
             return Action::None;
         }
-        if st.installed < 0 && st.mode == Mode::None {
-            // Wait for IsDiscordAppInstalled before choosing the path.
+        if st.installed < 0 && st.mode == Mode::None && st.token.is_empty() {
+            // Only local RPC needs the installed check. The signed-in primary path
+            // must start at once even if IsDiscordAppInstalled never answers.
+            st.auth_wait_ticks = st.auth_wait_ticks.saturating_add(1);
+            if st.auth_wait_ticks >= AUTH_WAIT_MAX_TICKS {
+                fail_without_update(st, 3, "Discord app installed check timed out (state Unknown).");
+            }
             return Action::None;
         }
         if st.mode == Mode::None {
-            if !st.unauth_failed && st.installed == 1 {
-                st.mode = Mode::LocalRpc;
-                st.sent_gen = req.gen;
-                log_transition(st, format!("{}: trying local RPC without sign-in", now_sec()));
-                return Action::Send(req);
-            }
             if !st.token.is_empty() {
                 st.mode = Mode::SignedIn;
                 st.auth_state = AuthState::TokenPending;
                 st.connect_requested = false;
                 st.auth_wait_ticks = 0;
                 st.auth_error.clear();
-                log_transition(st, format!("{}: trying signed-in SDK client fallback", now_sec()));
+                st.token_attempt = st.token_attempt.saturating_add(1);
+                log_transition(st, format!("{}: trying signed-in SDK client primary path", now_sec()));
                 return Action::UpdateToken(st.token.clone());
             }
-            let msg = if st.installed == 1 && st.unauth_failed {
-                "Discord local RPC did not accept the card. Sign in with Discord to use the signed-in SDK client path."
+            if !st.unauth_failed && st.installed == 1 {
+                st.mode = Mode::LocalRpc;
+                st.sent_gen = req.gen;
+                if st.signed_in_failure.is_empty() {
+                    st.signed_in_failure = "Not tried: no saved Discord sign-in token.".to_string();
+                }
+                log_transition(st, format!("{}: no saved token; trying local RPC fallback", now_sec()));
+                return Action::Send(req);
+            }
+            let msg = if st.installed == 1 && !st.signed_in_failure.is_empty() {
+                "Discord did not accept the card on the local RPC fallback."
             } else {
                 "Discord app is not installed on this phone. Install and sign in to Discord, or sign in to Discord in Rustify."
             };
@@ -728,6 +799,7 @@ mod imp {
                 } else {
                     st.auth_state = AuthState::TokenPending;
                     st.connect_requested = false;
+                    st.token_attempt = st.token_attempt.saturating_add(1);
                     Action::UpdateToken(st.token.clone())
                 }
             }
@@ -736,6 +808,8 @@ mod imp {
                 if !st.connect_requested {
                     st.connect_requested = true;
                     st.auth_wait_ticks = 0;
+                    st.status_error = 0;
+                    st.status_detail = 0;
                     Action::Connect
                 } else if st.status_error != 0 {
                     let msg = format!(
@@ -774,27 +848,6 @@ mod imp {
     fn post_process() {
         if let Ok(mut guard) = STATE.lock() {
             if let Some(st) = guard.as_mut() {
-                // If local RPC failed and a token exists, fall back to the signed-in
-                // client before reporting the failure to Settings.
-                if st.mode == Mode::LocalRpc
-                    && st.gen > 0
-                    && st.result_gen == st.gen
-                    && !st.result_ok
-                    && st.event_gen == st.gen
-                {
-                    if !st.token.is_empty() {
-                        st.unauth_failed = true;
-                        st.mode = Mode::SignedIn;
-                        st.auth_state = AuthState::None;
-                        st.connect_requested = false;
-                        st.auth_wait_ticks = 0;
-                        st.sent_gen = 0;
-                        st.event_gen = 0;
-                        st.event_ok = false;
-                        st.event_error.clear();
-                        log_transition(st, format!("{}: local RPC failed; falling back to signed-in SDK client", now_sec()));
-                    }
-                }
                 if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenFailed && st.event_gen != st.gen {
                     let msg = if st.auth_error.trim().is_empty() {
                         "Discord rejected the saved sign-in token.".to_string()
@@ -803,11 +856,101 @@ mod imp {
                     };
                     set_result(st, st.gen, false, 8, 0, 0, msg);
                 }
+                // The signed-in client is primary. Only after it reaches a final
+                // failure (token rejected, status error, stuck non-Ready, or update
+                // rejected) fall back to local RPC when the Discord app is installed.
+                if st.mode == Mode::SignedIn
+                    && st.gen > 0
+                    && st.result_gen == st.gen
+                    && !st.result_ok
+                    && st.event_gen == st.gen
+                    && !st.unauth_failed
+                    && st.installed == 1
+                {
+                    st.signed_in_failure = if st.last_error.trim().is_empty() {
+                        format!(
+                            "Signed-in client {} (error {} code {}, detail {}).",
+                            status_name(st.status),
+                            client_error_name(st.status_error),
+                            st.status_error,
+                            st.status_detail
+                        )
+                    } else {
+                        st.last_error.clone()
+                    };
+                    st.unauth_failed = true;
+                    st.mode = Mode::LocalRpc;
+                    st.sent_gen = 0;
+                    st.event_gen = 0;
+                    st.event_ok = false;
+                    st.event_error.clear();
+                    log_transition(
+                        st,
+                        format!("{}: signed-in path failed ({}); falling back to local RPC", now_sec(), st.signed_in_failure),
+                    );
+                }
             }
         }
     }
 
-    unsafe fn send_activity(lib: &Lib, client: &mut Opaque, req: &Request) -> bool {
+    fn clean_text(raw: &str, min: usize, max: usize) -> Option<String> {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let len = cleaned.chars().count();
+        if len < min || len > max {
+            None
+        } else {
+            Some(cleaned)
+        }
+    }
+
+    fn prepare_activity(req: &Request, now: u64) -> PreparedActivity {
+        let name = clean_text(&req.name, 1, 128);
+        let details = clean_text(&req.details, 2, 128);
+        let state = clean_text(&req.state, 2, 128);
+        let start = if req.start_sec > 0 && req.start_sec <= now {
+            Some(req.start_sec)
+        } else {
+            None
+        };
+        let end = if req.end_sec > now && start.map_or(true, |s| req.end_sec > s) {
+            Some(req.end_sec)
+        } else {
+            None
+        };
+        let mut dropped: Vec<&str> = Vec::new();
+        if name.is_none() && !req.name.trim().is_empty() {
+            dropped.push("name");
+        }
+        if details.is_none() && !req.details.trim().is_empty() {
+            dropped.push("details");
+        }
+        if state.is_none() && !req.state.trim().is_empty() {
+            dropped.push("state");
+        }
+        if start.is_none() && req.start_sec > 0 {
+            dropped.push("start(future or zero)");
+        }
+        if end.is_none() && req.end_sec > 0 {
+            dropped.push("end(not in future)");
+        }
+        let summary = format!(
+            "type=Playing(0); supportedPlatforms=Android(16); name={}; details={}; state={}; start={}; end={}; assets=omitted; dropped={}",
+            name.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "SDK default (Discord app name)".to_string()),
+            details.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "omitted".to_string()),
+            state.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "omitted".to_string()),
+            start.map(|v| v.to_string()).unwrap_or_else(|| "omitted".to_string()),
+            end.map(|v| v.to_string()).unwrap_or_else(|| "omitted".to_string()),
+            if dropped.is_empty() { "none".to_string() } else { dropped.join(",") }
+        );
+        PreparedActivity { gen: req.gen, name, details, state, start, end, summary }
+    }
+
+    unsafe fn send_activity(lib: &Lib, client: &mut Opaque, prepared: &PreparedActivity) -> bool {
         let mut activity = Opaque { opaque: ptr::null_mut() };
         (lib.Discord_Activity_Init)(&mut activity);
         if activity.opaque.is_null() {
@@ -816,23 +959,27 @@ mod imp {
         // Only ActivityTypes::Playing is supported by the SDK.
         (lib.Discord_Activity_SetType)(&mut activity, ACTIVITY_TYPE_PLAYING);
         (lib.Discord_Activity_SetSupportedPlatforms)(&mut activity, PLATFORM_ANDROID);
-        if !req.details.is_empty() {
-            let mut s = dstring(&req.details);
+        if let Some(name) = prepared.name.as_deref() {
+            let mut s = dstring(name);
+            (lib.Discord_Activity_SetName)(&mut activity, &mut s);
+        }
+        if let Some(details) = prepared.details.as_deref() {
+            let mut s = dstring(details);
             (lib.Discord_Activity_SetDetails)(&mut activity, &mut s);
         }
-        if !req.state.is_empty() {
-            let mut s = dstring(&req.state);
+        if let Some(state) = prepared.state.as_deref() {
+            let mut s = dstring(state);
             (lib.Discord_Activity_SetState)(&mut activity, &mut s);
         }
-        if req.start_sec > 0 || req.end_sec > 0 {
+        if prepared.start.is_some() || prepared.end.is_some() {
             let mut ts = Opaque { opaque: ptr::null_mut() };
             (lib.Discord_ActivityTimestamps_Init)(&mut ts);
             if !ts.opaque.is_null() {
-                if req.start_sec > 0 {
-                    (lib.Discord_ActivityTimestamps_SetStart)(&mut ts, req.start_sec);
+                if let Some(start) = prepared.start {
+                    (lib.Discord_ActivityTimestamps_SetStart)(&mut ts, start);
                 }
-                if req.end_sec > 0 {
-                    (lib.Discord_ActivityTimestamps_SetEnd)(&mut ts, req.end_sec);
+                if let Some(end) = prepared.end {
+                    (lib.Discord_ActivityTimestamps_SetEnd)(&mut ts, end);
                 }
                 (lib.Discord_Activity_SetTimestamps)(&mut activity, &mut ts);
                 (lib.Discord_ActivityTimestamps_Drop)(&mut ts);
@@ -845,7 +992,7 @@ mod imp {
             &mut activity,
             Some(on_presence),
             None,
-            req.gen as usize as *mut c_void,
+            prepared.gen as usize as *mut c_void,
         );
         (lib.Discord_Activity_Drop)(&mut activity);
         true
@@ -853,7 +1000,7 @@ mod imp {
 
     fn diagnostics_json(st: &State, live_status: i32) -> String {
         format!(
-            "{{\"ok\":true,\"status\":{},\"statusName\":\"{}\",\"statusError\":{},\"statusErrorName\":\"{}\",\"statusDetail\":{},\"installed\":{},\"path\":\"{}\",\"authState\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\",\"resultGen\":{},\"resultOk\":{},\"resultType\":{},\"resultTypeName\":\"{}\",\"errorCode\":{},\"httpStatus\":{},\"resultTime\":{},\"lastError\":\"{}\",\"statusTrail\":\"{}\"}}",
+            "{{\"ok\":true,\"status\":{},\"statusName\":\"{}\",\"statusError\":{},\"statusErrorName\":\"{}\",\"statusDetail\":{},\"installed\":{},\"path\":\"{}\",\"authState\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\",\"resultGen\":{},\"resultOk\":{},\"resultType\":{},\"resultTypeName\":\"{}\",\"errorCode\":{},\"httpStatus\":{},\"resultTime\":{},\"lastError\":\"{}\",\"statusTrail\":\"{}\",\"sendPath\":\"{}\",\"sendStatus\":{},\"sendStatusName\":\"{}\",\"sendStatusError\":{},\"sendStatusErrorName\":\"{}\",\"sendStatusDetail\":{},\"sendTime\":{},\"activityFields\":\"{}\",\"sendTrail\":\"{}\",\"signedInFailure\":\"{}\"}}",
             live_status,
             status_name(live_status),
             st.status_error,
@@ -873,7 +1020,17 @@ mod imp {
             st.http_status,
             st.result_time,
             json_escape(&st.last_error),
-            json_escape(&st.status_trail.join(" → "))
+            json_escape(&st.status_trail.join(" → ")),
+            json_escape(&st.send_path),
+            st.send_status,
+            status_name(st.send_status),
+            st.send_status_error,
+            client_error_name(st.send_status_error),
+            st.send_status_detail,
+            st.send_time,
+            json_escape(&st.last_activity),
+            json_escape(&st.send_trail.join(" | ")),
+            json_escape(&st.signed_in_failure)
         )
     }
 
@@ -893,20 +1050,47 @@ mod imp {
             match action {
                 Action::None => {}
                 Action::UpdateToken(token) => {
+                    let attempt = STATE.lock().ok().and_then(|g| g.as_ref().map(|s| s.token_attempt)).unwrap_or(0);
                     (lib.Discord_Client_UpdateToken)(
                         &mut client,
                         TOKEN_BEARER,
                         dstring(&token),
                         Some(on_token),
                         None,
-                        ptr::null_mut(),
+                        attempt as usize as *mut c_void,
                     );
                 }
                 Action::Connect => {
                     (lib.Discord_Client_Connect)(&mut client);
                 }
                 Action::Send(req) => {
-                    if !send_activity(&lib, &mut client, &req) {
+                    let prepared = prepare_activity(&req, now_sec());
+                    if let Ok(mut guard) = STATE.lock() {
+                        if let Some(st) = guard.as_mut() {
+                            let now = now_sec();
+                            st.send_path = path_name(st.mode).to_string();
+                            st.send_status = st.status;
+                            st.send_status_error = st.status_error;
+                            st.send_status_detail = st.status_detail;
+                            st.send_time = now;
+                            st.last_activity = prepared.summary.clone();
+                            st.send_trail.push(format!(
+                                "{} UTC path={} status={}({}) error={}({}) detail={}",
+                                hhmmss(now),
+                                st.send_path,
+                                status_name(st.status),
+                                st.status,
+                                client_error_name(st.status_error),
+                                st.status_error,
+                                st.status_detail
+                            ));
+                            if st.send_trail.len() > 4 {
+                                let cut = st.send_trail.len() - 4;
+                                st.send_trail.drain(0..cut);
+                            }
+                        }
+                    }
+                    if !send_activity(&lib, &mut client, &prepared) {
                         if let Ok(mut guard) = STATE.lock() {
                             if let Some(st) = guard.as_mut() {
                                 st.sent_gen = 0;
@@ -984,7 +1168,15 @@ mod imp {
                 st.connect_requested = false;
                 st.auth_wait_ticks = 0;
                 st.unauth_failed = false;
+                st.signed_in_failure.clear();
                 st.auth_error.clear();
+                st.send_path.clear();
+                st.last_activity.clear();
+                st.send_trail.clear();
+                st.send_status = 0;
+                st.send_status_error = 0;
+                st.send_status_detail = 0;
+                st.send_time = 0;
                 st.token.clear();
                 st.installed = -1;
                 st.status = STATUS_DISCONNECTED;

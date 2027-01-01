@@ -162,6 +162,7 @@ object Native {
 
     @JvmStatic
     external fun nativeDiscordUpdate(
+        name: String,
         details: String,
         state: String,
         startSec: Long,
@@ -320,12 +321,13 @@ object Core {
     fun discordSetToken(token: String): JSONObject = call { Native.nativeDiscordSetToken(token) }
 
     fun discordUpdate(
+        name: String,
         details: String,
         state: String,
         startSec: Long,
         endSec: Long,
         gen: Int
-    ): JSONObject = call { Native.nativeDiscordUpdate(details, state, startSec, endSec, gen) }
+    ): JSONObject = call { Native.nativeDiscordUpdate(name, details, state, startSec, endSec, gen) }
 
     fun discordClear(): JSONObject = call { Native.nativeDiscordClear() }
 

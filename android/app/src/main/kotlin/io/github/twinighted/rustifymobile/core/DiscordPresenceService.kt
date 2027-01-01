@@ -35,9 +35,9 @@ import java.util.Locale
  * SDK aborts in JNI_OnLoad or anywhere else, only this process dies; the main
  * app detects the binder death and keeps running with Rich Presence off.
  *
- * The optional Discord OAuth token is read from this app's private
- * SharedPreferences only to hand to the SDK fallback path. It is never logged
- * and never included in status or diagnostics messages.
+ * The optional Discord OAuth token is handed over the phone-local Messenger
+ * only for the signed-in SDK path. It is never logged or included in status
+ * or diagnostics messages.
  */
 class DiscordPresenceService : Service() {
     private data class PendingState(
@@ -109,8 +109,14 @@ class DiscordPresenceService : Service() {
                 ackedGen = eventGen
                 changed = true
                 if (res.optBoolean("eventOk", false)) {
-                    presenceShown = true
-                    status = "Sent to Discord: $pendingLabel"
+                    val local = res.optString("sendPath", res.optString("path", "")) == "local_rpc"
+                    // Local RPC success is unconfirmed, so it does not count as shown.
+                    presenceShown = !local
+                    status = if (local) {
+                        "Local RPC fallback reported success (unconfirmed): $pendingLabel"
+                    } else {
+                        "Sent to Discord (via signed-in client): $pendingLabel"
+                    }
                 } else {
                     val err = res.optString("eventError", "").trim().ifEmpty { "Discord did not accept the update." }
                     status = "Discord did not accept the card: $err"
@@ -171,6 +177,10 @@ class DiscordPresenceService : Service() {
         data.putString(DiscordPresenceProtocol.KEY_DIAG_CLIENT_STATE, diagnostics.clientState)
         data.putString(DiscordPresenceProtocol.KEY_DIAG_LAST_RESULT, diagnostics.lastResult)
         data.putString(DiscordPresenceProtocol.KEY_DIAG_LAST_ERROR, diagnostics.lastError)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_PATH, diagnostics.path)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_SEND_STATUS, diagnostics.sendStatus)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_ACTIVITY, diagnostics.activity)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_SIGNED_IN, diagnostics.signedInAttempt)
     }
 
     private fun onActivate(msg: Message) {
@@ -210,7 +220,11 @@ class DiscordPresenceService : Service() {
                 installed = "Unknown (checking…)",
                 clientState = "Not connected",
                 lastResult = "No update sent yet.",
-                lastError = "None."
+                lastError = "None.",
+                path = "Not sent yet.",
+                sendStatus = "No send yet.",
+                activity = "No activity sent yet.",
+                signedInAttempt = "Not tried."
             )
             sendActivateResult(true)
             // Wait for the client's first state message; do not emit an empty-state status here.
@@ -240,8 +254,9 @@ class DiscordPresenceService : Service() {
             lastToken = token
             runCatching { Core.discordSetToken(token) }
         }
-        // Only a real sign-in change or a fresh token can unlock the signed-in fallback path.
-        if ((stateChanged || (tokenChanged && token.isNotEmpty())) && !presenceShown && pendingState != null) {
+        // A real sign-in change or a fresh token re-runs the signed-in primary path.
+        if ((stateChanged || (tokenChanged && token.isNotEmpty())) && pendingState != null) {
+            if (tokenChanged && token.isNotEmpty()) presenceShown = false
             lastKey = ""
             evaluateState()
         }
@@ -341,7 +356,14 @@ class DiscordPresenceService : Service() {
         ackedGen = 0
         pendingLabel = payload.label
         val res = runCatching {
-            Core.discordUpdate(payload.details, payload.state, payload.startSec, payload.endSec, gen)
+            Core.discordUpdate(
+                DiscordCard.appNameFor(appId.toString()),
+                payload.details,
+                payload.state,
+                payload.startSec,
+                payload.endSec,
+                gen
+            )
         }.getOrDefault(JSONObject())
         if (!res.optBoolean("ok", false)) {
             val err = res.optString("error", "update failed")
@@ -369,6 +391,31 @@ class DiscordPresenceService : Service() {
         val statusDetail = res.optInt("statusDetail", 0)
         val path = res.optString("path", "none")
         val authState = res.optInt("authState", 0)
+        val sendPathRaw = res.optString("sendPath", "")
+        val sendPathLabel = when (sendPathRaw) {
+            "signed_in" -> "Signed-in SDK client"
+            "local_rpc" -> "Local RPC fallback"
+            else -> "Not sent yet"
+        }
+        val sendTime = res.optLong("sendTime", 0L)
+        val sendTrail = res.optString("sendTrail", "").trim()
+        val sendStatusLabel = if (sendTime <= 0L) {
+            "No send yet."
+        } else {
+            val at = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(sendTime * 1000L))
+            val sendError = res.optInt("sendStatusError", 0)
+            val sendDetail = res.optInt("sendStatusDetail", 0)
+            val sendErrorName = res.optString("sendStatusErrorName", "None")
+            "At send: ${res.optString("sendStatusName", "Disconnected")} (error $sendErrorName ($sendError), detail $sendDetail) at $at" +
+                if (sendTrail.isNotEmpty()) "; sends: $sendTrail" else ""
+        }
+        val activityFields = res.optString("activityFields", "").trim().ifEmpty { "No activity sent yet." }
+        val signedInFailure = res.optString("signedInFailure", "").trim()
+        val signedInAttempt = when {
+            signedInFailure.isNotEmpty() -> signedInFailure
+            sendPathRaw == "signed_in" && res.optBoolean("resultOk", false) -> "Ready and used for the last send."
+            else -> "Not tried."
+        }
         val errPart = if (statusError != 0) {
             " — error $statusErrorName ($statusError), detail $statusDetail"
         } else ""
@@ -388,16 +435,20 @@ class DiscordPresenceService : Service() {
         } else {
             val at = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(time * 1000L))
             if (res.optBoolean("resultOk", false)) {
-                "Success (error code 0) at $at"
+                val unconfirmed = if (sendPathRaw == "local_rpc") " (unconfirmed)" else ""
+                "Success (error code 0)$unconfirmed at $at via $sendPathLabel"
             } else {
                 val typeName = res.optString("resultTypeName", "Error")
                 val code = res.optInt("errorCode", 0)
                 val http = res.optInt("httpStatus", 0)
-                "Failed — $typeName, error code $code" + (if (http > 0) ", HTTP $http" else "") + " at $at"
+                "Failed — $typeName, error code $code" + (if (http > 0) ", HTTP $http" else "") + " at $at via $sendPathLabel"
             }
         }
-        val lastError = res.optString("lastError", "").trim().ifEmpty { "None." }.take(240)
-        return DiscordPresenceProtocol.Diagnostics(installed, clientState, lastResult, lastError)
+        val lastError = res.optString("lastError", "").trim().ifEmpty { "None." }.take(300)
+        return DiscordPresenceProtocol.Diagnostics(
+            installed, clientState, lastResult, lastError,
+            sendPathLabel, sendStatusLabel, activityFields.take(500), signedInAttempt.take(300)
+        )
     }
 
     private fun shutdownClient(newStatus: String?) {

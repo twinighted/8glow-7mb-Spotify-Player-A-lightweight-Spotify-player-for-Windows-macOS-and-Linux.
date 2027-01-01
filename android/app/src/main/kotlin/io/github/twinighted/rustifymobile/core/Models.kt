@@ -6,6 +6,7 @@ import org.json.JSONObject
 
 /** Public Discord app values shown as defaults in Settings; safe to embed, never secrets. */
 const val DISCORD_DEFAULT_APP_ID = "1588358877445882008"
+const val DISCORD_APP_NAME = "Spotify"
 const val DISCORD_DEFAULT_PUBLIC_KEY = "de6ed3a02f6edf8a36aa546147b58433a899923adcdf366b1462544835f05799"
 
 data class Track(
