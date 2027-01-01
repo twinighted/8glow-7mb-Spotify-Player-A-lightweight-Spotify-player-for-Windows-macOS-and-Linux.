@@ -3,12 +3,12 @@
 //! decode, then stops. No FFT, no per-frame heap work and no timers: once the
 //! estimate is done the decoder thread does not touch it again.
 
-const ENV_HZ: f32 = 100.0;
-const MIN_BUCKETS: usize = 500; // 5 s
-const MAX_BUCKETS: usize = 1600; // 16 s
-const REESTIMATE_EVERY: usize = 200; // 2 s
-const MIN_BPM: usize = 60;
-const MAX_BPM: usize = 180;
+const ENV_HZ: f32 = 200.0;
+const MIN_BUCKETS: usize = 1000; // 5 s
+const MAX_BUCKETS: usize = 3200; // 16 s
+const REESTIMATE_EVERY: usize = 400; // 2 s
+const MIN_BPM: usize = 40;
+const MAX_BPM: usize = 600;
 
 pub struct BeatEstimator {
     channels: usize,
@@ -145,14 +145,19 @@ impl BeatEstimator {
             if count == 0 {
                 continue;
             }
-            // A mild preference for normal song tempos settles remaining half/double ties.
+            // A very mild preference keeps ordinary tempos stable while still letting
+            // fast click tracks and breakcore up to 600 BPM win when their beats line up.
             let prior = (-0.5 * (bpm_f / 112.).ln().powi(2) / 0.42f32.powi(2)).exp();
-            prior_v[bpm] = 0.72 + 0.28 * prior;
+            prior_v[bpm] = 0.90 + 0.10 * prior;
             max_w[bpm] = max_score / count as f32 * prior_v[bpm];
             lin_w[bpm] = lin_score / count as f32 * prior_v[bpm];
         }
-        let mut best_bpm = 0usize;
+        // The max view keeps full strength when a sharp onset lands between two
+        // buckets, so it detects fast harmonics. It treats a whole one-bucket lag
+        // window as equal, though, which would bias toward the slow edge. Use the
+        // sharp linear view to find the true peak inside each strong max window.
         let mut best_score = 0f32;
+        let mut best_bpm = 0usize;
         for bpm in MIN_BPM..=MAX_BPM {
             if max_w[bpm] > best_score {
                 best_score = max_w[bpm];
@@ -162,9 +167,23 @@ impl BeatEstimator {
         if best_bpm == 0 || best_score <= 1e-5 {
             return;
         }
-        // Refine to the sharp linear peak within a few BPM around the octave-safe pick.
-        let lo = best_bpm.saturating_sub(3).max(MIN_BPM);
-        let hi = (best_bpm + 3).min(MAX_BPM);
+        // A fast click track also correlates at its slower subharmonics (600 BPM
+        // matches at 300, 200, 150, 120 and so on). Pick the highest strong local
+        // peak instead of the old low-tempo prior so 200-600 BPM stays true tempo.
+        let threshold = best_score * 0.68;
+        let mut chosen = best_bpm;
+        for bpm in (MIN_BPM..=MAX_BPM).rev() {
+            if max_w[bpm] >= threshold {
+                chosen = bpm;
+                break;
+            }
+        }
+        // Refine to the sharp linear peak near the octave-safe pick. The window grows
+        // a little with tempo because one 5 ms envelope bucket is a wider BPM span
+        // at fast tempos.
+        let span = (chosen / 20).max(3);
+        let lo = chosen.saturating_sub(span).max(MIN_BPM);
+        let hi = (chosen + span).min(MAX_BPM);
         let mut refined = best_bpm;
         let mut refined_score = 0f32;
         for bpm in lo..=hi {
@@ -173,7 +192,7 @@ impl BeatEstimator {
                 refined = bpm;
             }
         }
-        self.bpm = if refined_score > 1e-5 { refined as f32 } else { best_bpm as f32 };
+        self.bpm = if refined_score > 1e-5 { refined as f32 } else { chosen as f32 };
     }
 }
 
@@ -203,7 +222,7 @@ mod tests {
 
     #[test]
     fn finds_click_track_tempos() {
-        for bpm in [84f32, 100., 120., 140., 152.] {
+        for bpm in [60f32, 84., 100., 120., 140., 152., 180.] {
             let mut est = BeatEstimator::new(8000, 1);
             let samples = clicks(bpm, 10., 8000);
             for chunk in samples.chunks(1024) {
@@ -212,6 +231,52 @@ mod tests {
             let got = est.bpm();
             assert!((got - bpm).abs() <= 3., "expected {bpm}, got {got}");
         }
+    }
+
+    #[test]
+    fn finds_fast_click_track_tempos_up_to_600() {
+        for bpm in [200f32, 240., 300., 360., 400., 480., 500., 600.] {
+            let mut est = BeatEstimator::new(8000, 1);
+            let samples = clicks(bpm, 10., 8000);
+            for chunk in samples.chunks(1024) {
+                est.push(chunk);
+            }
+            let got = est.bpm();
+            assert!((got - bpm).abs() <= 4., "expected {bpm}, got {got}");
+        }
+    }
+
+    #[test]
+    fn fast_breakcore_pattern_stays_true_tempo() {
+        // 600 BPM kicks with alternating accents: the beat clock must still land on
+        // the fast pulse, not fold down to a 120 or 150 BPM half-time feel.
+        let rate = 8000u32;
+        let seconds = 10f32;
+        let total = (rate as f32 * seconds) as usize;
+        let mut out = vec![0f32; total];
+        let beat = rate as f32 * 60. / 600.;
+        let mut index = 0usize;
+        let mut start = rate as f32 * 0.2;
+        while (start as usize) < total {
+            let accent = if index % 4 == 0 { 0.9 } else { 0.42 };
+            let len = (rate as f32 * 0.03) as usize;
+            for i in 0..len {
+                let at = start as usize + i;
+                if at >= total {
+                    break;
+                }
+                let fade = 1. - i as f32 / len as f32;
+                out[at] += accent * fade * (std::f32::consts::TAU * 880. * i as f32 / rate as f32).sin();
+            }
+            start += beat;
+            index += 1;
+        }
+        let mut est = BeatEstimator::new(rate, 1);
+        for chunk in out.chunks(1024) {
+            est.push(chunk);
+        }
+        let got = est.bpm();
+        assert!((got - 600.).abs() <= 4., "expected 600, got {got}");
     }
 
     #[test]

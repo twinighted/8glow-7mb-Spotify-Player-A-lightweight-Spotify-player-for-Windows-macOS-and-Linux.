@@ -26,7 +26,7 @@ object ImageLoader {
     private val main = Handler(Looper.getMainLooper())
     private val paletteLock = Any()
     private val executor = Executors.newFixedThreadPool(2) { r -> Thread(r, "rustify-art").apply { isDaemon = true } }
-    private val memory = object : LruCache<String, Bitmap>(10 * 1024 * 1024) {
+    private val memory = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
     private val palettes = ConcurrentHashMap<String, SongPalette>()
@@ -52,6 +52,19 @@ object ImageLoader {
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             memory.trimToSize(memory.size() / 2)
         }
+    }
+
+    /** Clears only artwork memory and disk files; palettes and saved songs stay. */
+    fun clearArtworkCache(): Long {
+        memory.evictAll()
+        var freed = 0L
+        runCatching {
+            cacheDir?.listFiles()?.forEach { f ->
+                freed += f.length()
+                f.delete()
+            }
+        }
+        return freed
     }
 
     /** Clears all in-memory and on-disk artwork plus the saved song palettes. Returns freed bytes. */
@@ -308,7 +321,20 @@ object ImageLoader {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        if (targetPx <= 0) return decoded
+        // inSampleSize only halves in powers of two, so finish with one exact display-size
+        // scale-down. This keeps small views (thumb 96 px, mini 160 px) from holding a
+        // 2x larger bitmap in the heap, which is the biggest native/RAM cost.
+        val crop = targetPx.coerceIn(32, 2048)
+        val longest = maxOf(decoded.width, decoded.height)
+        if (longest <= crop + (crop / 8)) return decoded
+        val ratio = crop.toFloat() / longest.toFloat()
+        val nw = (decoded.width * ratio).toInt().coerceAtLeast(1)
+        val nh = (decoded.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = runCatching { Bitmap.createScaledBitmap(decoded, nw, nh, true) }.getOrNull() ?: return decoded
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
     }
 
     private fun diskFile(url: String): File? {
@@ -348,7 +374,7 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.7.8")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.8")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null

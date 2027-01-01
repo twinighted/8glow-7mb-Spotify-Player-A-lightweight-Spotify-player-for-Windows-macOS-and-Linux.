@@ -20,6 +20,7 @@ import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.ImageLoader
 
 /**
@@ -180,7 +181,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         val cy = pill.centerY()
         nextZone.set(nextCx - iconSize / 2f, cy - iconSize / 2f, nextCx + iconSize / 2f, cy + iconSize / 2f)
         playZone.set(playCx - iconSize / 2f, cy - iconSize / 2f, playCx + iconSize / 2f, cy + iconSize / 2f)
-        progressRail.set(thumb.right + 10f * dm, pill.bottom - 9f * dm, playZone.left - 8f * dm, pill.bottom - 6.5f * dm)
+        progressRail.set(thumb.right + 10f * dm, pill.bottom - 10f * dm, playZone.left - 8f * dm, pill.bottom - 6f * dm)
     }
 
     private fun loadArtIfNeeded() {
@@ -353,14 +354,15 @@ class MiniPlayerBar(context: Context) : View(context) {
             Icons.draw(canvas, if (playing) "pause" else "play", playZone.centerX(), playZone.centerY(), 20f * dm, iconPaint)
             Icons.draw(canvas, "next", nextZone.centerX(), nextZone.centerY(), 20f * dm, iconPaint)
 
-            // Thin progress line along the bottom.
-            rail.color = Ui.withAlpha(Color.WHITE, 0.18f)
-            canvas.drawRoundRect(progressRail, 1.5f * dm, 1.5f * dm, rail)
+            // Clear thin progress bar along the bottom of the pill.
+            val barR = 2f * dm
+            rail.color = Ui.withAlpha(Color.WHITE, 0.28f)
+            canvas.drawRoundRect(progressRail, barR, barR, rail)
             val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             if (frac > 0.002f) {
-                rail.color = accent
-                val rr = RectF(progressRail.left, progressRail.top, progressRail.left + (progressRail.width() * frac).coerceAtLeast(3f * dm), progressRail.bottom)
-                canvas.drawRoundRect(rr, 1.5f * dm, 1.5f * dm, rail)
+                rail.color = Ui.mix(accent, Color.WHITE, 0.18f)
+                val rr = RectF(progressRail.left, progressRail.top, progressRail.left + (progressRail.width() * frac).coerceAtLeast(4f * dm), progressRail.bottom)
+                canvas.drawRoundRect(rr, barR, barR, rail)
             }
             canvas.restoreToCount(saveContent)
         }
@@ -397,6 +399,9 @@ class MiniPlayerBar(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downZone = zoneAt(event.x, event.y)
+                if (downZone != 0 && AppState.settings.hapticEverywhere && AppState.settings.animations) {
+                    runCatching { BeatHaptic.tick() }
+                }
                 pressed = downZone != 0
                 invalidate()
                 return true

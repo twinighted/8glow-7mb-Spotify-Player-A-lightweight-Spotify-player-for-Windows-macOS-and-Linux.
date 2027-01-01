@@ -70,10 +70,33 @@ class FullPlayer(
         gravity = Gravity.CENTER_HORIZONTAL
     }
     private val closeBtn = GlassButton(context)
+    private val topRow = LinearLayout(context)
+    private val titleRow = LinearLayout(context)
     private val coverHost = FrameLayout(context).apply {
         clipChildren = false
         clipToPadding = false
     }
+    private val artScrim = View(context)
+    private val artRim = ArtRimView(context)
+    private val noteRow = LinearLayout(context)
+    private val noteView = Ui.label(context, "", 11.5f, Color.WHITE, 0.66f).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val bcTransportRow = LinearLayout(context)
+    private val bcBottomRow = LinearLayout(context)
+    private val bcPrev = BcIconButton(context)
+    private val bcPlay = BcIconButton(context)
+    private val bcNext = BcIconButton(context)
+    private val bcClose = BcIconButton(context)
+    private val bcMore = BcIconButton(context)
+    private val bcLyrics = BcIconButton(context)
+    private val bcDevice = BcIconButton(context)
+    private val bcQueue = BcIconButton(context)
+    private var lastStyleBitchord: Boolean? = null
+    private var lastStyleGlass: Boolean? = null
+    private var lastStyleVfx: String? = null
+    private var lastPlayingFade: Boolean? = null
     private val coverArt = ArtView(context).apply {
         cornerDp = 26f
         insetDp = 8f
@@ -216,10 +239,8 @@ class FullPlayer(
         addView(backdrop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // Top row: a small clean down button to minimise the player.
-        val topRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        topRow.orientation = LinearLayout.HORIZONTAL
+        topRow.gravity = Gravity.CENTER_VERTICAL
         closeBtn.configure("chevron_down", null, 38f, false, accent, 17f)
         closeBtn.contentDescription = "Close player"
         closeBtn.action = { minimize() }
@@ -230,28 +251,59 @@ class FullPlayer(
         // Centred cover: the host takes the free height, the cover stays a centred square.
         content.addView(coverHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         coverHost.addView(coverArt, FrameLayout.LayoutParams((200f * dm).toInt(), (200f * dm).toInt(), Gravity.CENTER))
+        artScrim.visibility = View.GONE
+        coverHost.addView(artScrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (150f * dm).toInt().coerceAtLeast(1), Gravity.BOTTOM))
+        artRim.visibility = View.GONE
+        coverHost.addView(artRim, FrameLayout.LayoutParams((200f * dm).toInt(), (200f * dm).toInt(), Gravity.CENTER))
+        bcClose.configure("chevron_down", 40f, 18f, false)
+        bcClose.contentDescription = "Close player"
+        bcClose.action = { minimize() }
+        bcClose.visibility = View.GONE
         val lpHint = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START)
         lpHint.leftMargin = (14f * dm).toInt()
         coverHost.addView(seekHint, lpHint)
+        coverHost.addView(bcClose, FrameLayout.LayoutParams((48f * dm).toInt(), (48f * dm).toInt(), Gravity.TOP or Gravity.START).apply {
+            leftMargin = (10f * dm).toInt()
+            topMargin = (8f * dm).toInt()
+        })
         coverHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val side = minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
-            if (side > (48f * dm).toInt()) {
-                val lp = coverArt.layoutParams
-                if (lp != null && lp.width != side) {
-                    lp.width = side
-                    lp.height = side
-                    coverArt.layoutParams = lp
+            val bc = AppState.settings.bitchordPlayer
+            val rawLp = coverArt.layoutParams
+            val lp = rawLp as? FrameLayout.LayoutParams
+            if (lp != null) {
+                if (bc) {
+                    if (lp.width != FrameLayout.LayoutParams.MATCH_PARENT || lp.height != FrameLayout.LayoutParams.MATCH_PARENT) {
+                        lp.width = FrameLayout.LayoutParams.MATCH_PARENT
+                        lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        coverArt.layoutParams = lp
+                    }
+                } else {
+                    val side = minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
+                    if (side > (48f * dm).toInt() && lp.width != side) {
+                        lp.width = side
+                        lp.height = side
+                        lp.gravity = Gravity.CENTER
+                        coverArt.layoutParams = lp
+                    }
                 }
             }
+            syncArtRim()
         }
 
+        // Tiny note row under the art in BitChord style.
+        noteRow.orientation = LinearLayout.HORIZONTAL
+        noteRow.gravity = Gravity.CENTER_VERTICAL
+        noteRow.setPadding((16f * dm).toInt(), (5f * dm).toInt(), (16f * dm).toInt(), (1f * dm).toInt())
+        noteRow.addView(noteView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        noteRow.visibility = View.GONE
+        content.addView(noteRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
         // Tidy title/artist row with the favourite star on the right.
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.topMargin = (4f * dm).toInt()
-            layoutParams = lp
+        titleRow.orientation = LinearLayout.HORIZONTAL
+        titleRow.gravity = Gravity.CENTER_VERTICAL
+        titleRow.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = (4f * dm).toInt()
         }
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -268,6 +320,11 @@ class FullPlayer(
         likeBtn.contentDescription = "Favourite"
         likeBtn.action = { toggleLike() }
         titleRow.addView(likeBtn)
+        bcMore.configure("more", 38f, 18f, false)
+        bcMore.contentDescription = "More options"
+        bcMore.action = { openSheet("more") }
+        bcMore.visibility = View.GONE
+        titleRow.addView(bcMore)
         content.addView(titleRow, titleRow.layoutParams)
 
         // One even row of round controls: shuffle, repeat, lyrics, queue, sleep moon, more.
@@ -360,6 +417,31 @@ class FullPlayer(
         lpTransport.topMargin = (6f * dm).toInt()
         content.addView(transportRow, lpTransport)
 
+        // BitChord transport: plain white previous, play/pause, next, with an optional glass circle.
+        bcTransportRow.orientation = LinearLayout.HORIZONTAL
+        bcTransportRow.gravity = Gravity.CENTER
+        bcTransportRow.visibility = View.GONE
+        bcPrev.configure("prev", 58f, 29f, false)
+        bcPrev.contentDescription = "Previous song"
+        bcPrev.action = { controller.previous() }
+        bcPlay.configure("play", 72f, 38f, false)
+        bcPlay.contentDescription = "Play or pause"
+        bcPlay.action = { controller.togglePlay() }
+        bcNext.configure("next", 58f, 29f, false)
+        bcNext.contentDescription = "Next song"
+        bcNext.action = { if (!nextLongHold) controller.next() }
+        setupBcNextButton()
+        val lpBcPrev = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpBcPrev.rightMargin = (22f * dm).toInt()
+        bcTransportRow.addView(bcPrev, lpBcPrev)
+        bcTransportRow.addView(bcPlay)
+        val lpBcNext = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpBcNext.leftMargin = (22f * dm).toInt()
+        bcTransportRow.addView(bcNext, lpBcNext)
+        val lpBcTransport = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (72f * dm).toInt())
+        lpBcTransport.topMargin = (2f * dm).toInt()
+        content.addView(bcTransportRow, lpBcTransport)
+
         // Volume slider with speaker icons at both ends, fully visible.
         volumeRow.orientation = LinearLayout.HORIZONTAL
         volumeRow.gravity = Gravity.CENTER_VERTICAL
@@ -374,6 +456,29 @@ class FullPlayer(
         val lpVolume = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (42f * dm).toInt())
         lpVolume.topMargin = (2f * dm).toInt()
         content.addView(volumeRow, lpVolume)
+
+        // BitChord bottom row: lyrics, device/sleep and queue only (no cast icon).
+        bcBottomRow.orientation = LinearLayout.HORIZONTAL
+        bcBottomRow.gravity = Gravity.CENTER
+        bcBottomRow.visibility = View.GONE
+        bcLyrics.configure("lyrics", 46f, 22f, true)
+        bcLyrics.contentDescription = "Lyrics"
+        bcLyrics.action = { openSheet("lyrics") }
+        bcDevice.configure("speaker", 46f, 22f, true)
+        bcDevice.contentDescription = "Device and sleep timer"
+        bcDevice.action = { toggleSleepTimer() }
+        bcDevice.onLongAction = { openSheet("sleep") }
+        bcQueue.configure("queue", 46f, 22f, true)
+        bcQueue.contentDescription = "Queue"
+        bcQueue.action = { openSheet("queue") }
+        for (b in arrayOf(bcLyrics, bcDevice, bcQueue)) {
+            val cell = FrameLayout(context)
+            cell.addView(b, FrameLayout.LayoutParams((46f * dm).toInt(), (46f * dm).toInt(), Gravity.CENTER))
+            bcBottomRow.addView(cell, LinearLayout.LayoutParams(0, (46f * dm).toInt(), 1f))
+        }
+        val lpBcBottom = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46f * dm).toInt())
+        lpBcBottom.topMargin = (0f * dm).toInt()
+        content.addView(bcBottomRow, lpBcBottom)
 
         addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
@@ -496,6 +601,44 @@ class FullPlayer(
         }
     }
 
+    /** Same hold-to-seek gesture as Next, for the BitChord next button. */
+    private fun setupBcNextButton() {
+        bcNext.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    nextTouchDownX = ev.x
+                    nextTouchDownY = ev.y
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    if (controller.state.isPlaying) mainHandler.postDelayed(nextHoldStart, 360L)
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!nextHoldActive && Math.abs(ev.x - nextTouchDownX) + Math.abs(ev.y - nextTouchDownY) > touchSlop) {
+                        mainHandler.removeCallbacks(nextHoldStart)
+                    }
+                    false
+                }
+                MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    if (nextHoldActive) {
+                        endNextHold()
+                        v.post { nextLongHold = false }
+                    } else {
+                        nextLongHold = false
+                    }
+                    false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    endNextHold()
+                    v.post { nextLongHold = false }
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun startNextHold() {
         if (!isOpen || !controller.state.isPlaying || controller.state.track == null) return
         nextHoldActive = true
@@ -522,14 +665,22 @@ class FullPlayer(
     }
 
     private fun updateLayoutMetrics() {
-        if (width <= 0 || height <= 0) {
-            content.setPadding((18f * dm).toInt(), topInsetPx + (2f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (6f * dm).toInt())
+        if (AppState.settings.bitchordPlayer) {
+            // Art reaches the top and side edges edge to edge in BitChord style.
+            content.setPadding(0, 0, 0, bottomInsetPx + (8f * dm).toInt())
         } else {
             content.setPadding((18f * dm).toInt(), topInsetPx + (2f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (6f * dm).toInt())
         }
         (sheetCard.layoutParams as? LayoutParams)?.let {
             it.setMargins((8f * dm).toInt(), topInsetPx + (18f * dm).toInt(), (8f * dm).toInt(), bottomInsetPx + (8f * dm).toInt())
             sheetCard.layoutParams = it
+        }
+        (bcClose.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val top = topInsetPx + (6f * dm).toInt()
+            if (it.topMargin != top) {
+                it.topMargin = top
+                bcClose.layoutParams = it
+            }
         }
     }
 
@@ -559,6 +710,9 @@ class FullPlayer(
         }
         titleView.text = t?.title ?: "Nothing playing"
         artistView.text = t?.artist ?: "Choose a song to begin."
+        val note = t?.album?.trim().orEmpty().ifEmpty { t?.artist?.trim().orEmpty().ifEmpty { "Now playing" } }
+        noteView.text = "\u266a  " + note
+        applyStyle()
         applyAccent()
         trackKey = t?.id ?: ""
         liked = t != null && Repo.liked(t)
@@ -616,6 +770,122 @@ class FullPlayer(
         sheetCard.applyAccent(accent)
         djPanel.applyAccent(accent)
         noticeView.setTextColor(Ui.withAlpha(accent, 0.95f))
+        artRim.accent = accent
+        artRim.invalidate()
+        for (b in arrayOf(bcPrev, bcPlay, bcNext, bcClose, bcMore, bcLyrics, bcDevice, bcQueue)) {
+            b.accent = accent
+            b.invalidate()
+        }
+        seek.thin = AppState.settings.bitchordPlayer
+        applyStyle()
+    }
+
+    /** Applies the normal or BitChord player layout and the four Glass VFX switches. */
+    private fun applyStyle(force: Boolean = false) {
+        val s = AppState.settings
+        val bc = s.bitchordPlayer
+        val circle = s.bitchordGlassCircle
+        val vfx = s.glassVfxMode
+        val vfxKey = vfx + "|" + s.vfxBassRim + "|" + s.vfxPlayFade
+        if (!force && lastStyleBitchord == bc && lastStyleGlass == circle && lastStyleVfx == vfxKey) return
+        lastStyleBitchord = bc
+        lastStyleGlass = circle
+        lastStyleVfx = vfxKey
+
+        topRow.visibility = if (bc) View.GONE else View.VISIBLE
+        noteRow.visibility = if (bc) View.VISIBLE else View.GONE
+        actionRow.visibility = if (bc) View.GONE else View.VISIBLE
+        transportRow.visibility = if (bc) View.GONE else View.VISIBLE
+        bcTransportRow.visibility = if (bc) View.VISIBLE else View.GONE
+        bcBottomRow.visibility = if (bc) View.VISIBLE else View.GONE
+        bcClose.visibility = if (bc) View.VISIBLE else View.GONE
+        bcMore.visibility = if (bc) View.VISIBLE else View.GONE
+        artScrim.visibility = if (bc) View.VISIBLE else View.GONE
+        artRim.visibility = if (s.vfxBassRim && vfx != "off") View.VISIBLE else View.GONE
+
+        // Title row lives over the art bottom-left in BitChord style, and in the
+        // original place above the controls otherwise.
+        if (bc) {
+            if (titleRow.parent !== coverHost) {
+                (titleRow.parent as? android.view.ViewGroup)?.removeView(titleRow)
+                coverHost.addView(titleRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                    leftMargin = (16f * dm).toInt()
+                    rightMargin = (12f * dm).toInt()
+                    bottomMargin = (12f * dm).toInt()
+                })
+            }
+            coverHost.bringChildToFront(bcClose)
+            artScrim.background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.TRANSPARENT, 0x66000000.toInt(), 0xCC000000.toInt())
+            )
+        } else {
+            if (titleRow.parent !== content) {
+                (titleRow.parent as? android.view.ViewGroup)?.removeView(titleRow)
+                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.topMargin = (4f * dm).toInt()
+                content.addView(titleRow, content.indexOfChild(actionRow).coerceAtLeast(0), lp)
+            }
+        }
+        // Art fills the host in BitChord style and stays a centred rounded square otherwise.
+        val artLp = coverArt.layoutParams
+        if (artLp is FrameLayout.LayoutParams) {
+            if (bc) {
+                artLp.width = FrameLayout.LayoutParams.MATCH_PARENT
+                artLp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                artLp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            } else {
+                val side = if (coverHost.width > 0 && coverHost.height > 0) {
+                    minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
+                } else (200f * dm).toInt()
+                artLp.width = side
+                artLp.height = side
+                artLp.gravity = Gravity.CENTER
+            }
+            coverArt.layoutParams = artLp
+        }
+        coverArt.insetDp = if (bc) 0f else 8f
+        coverArt.cornerDp = if (bc) 0f else 26f
+        artRim.cornerDp = if (bc) 0f else 26f
+        artRim.insetDp = if (bc) 0f else 8f
+        artRim.insane = vfx == "insane"
+        artRim.visible = s.vfxBassRim && vfx != "off"
+        seek.thin = bc
+        seek.accent = accent
+        titleView.gravity = if (bc) Gravity.START else Gravity.START
+        artistView.gravity = if (bc) Gravity.START else Gravity.START
+        for (b in arrayOf(bcPrev, bcPlay, bcNext)) b.glassCircle = circle
+        // Plain white transport icons; the play button keeps a soft accent glow only when
+        // the optional glass circle is on.
+        bcPrev.iconColor = Color.WHITE
+        bcPlay.iconColor = Color.WHITE
+        bcNext.iconColor = Color.WHITE
+        bcClose.iconColor = Color.WHITE
+        bcMore.iconColor = Color.WHITE
+        bcLyrics.iconColor = Color.WHITE
+        bcDevice.iconColor = Color.WHITE
+        bcQueue.iconColor = Color.WHITE
+        for (b in arrayOf(bcPrev, bcPlay, bcNext, bcClose, bcMore, bcLyrics, bcDevice, bcQueue)) b.invalidate()
+        if (!s.vfxPlayFade || vfx == "off") {
+            playBtn.animate().cancel()
+            bcPlay.animate().cancel()
+            playBtn.alpha = 1f
+            bcPlay.alpha = 1f
+        }
+        applyTextScale()
+        updateLayoutMetrics()
+        syncArtRim()
+        requestLayout()
+        invalidate()
+    }
+
+    /** Keeps the bass rim aligned to the cover art bounds. */
+    private fun syncArtRim() {
+        val lp = artRim.layoutParams as? FrameLayout.LayoutParams ?: return
+        val al = coverArt.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.width != al.width || lp.height != al.height || lp.gravity != al.gravity) {
+            artRim.layoutParams = FrameLayout.LayoutParams(al.width, al.height, al.gravity)
+        }
     }
 
     /** Shows a small inline notice; it pushes the layout and never overlaps the controls. */
@@ -634,8 +904,25 @@ class FullPlayer(
 
     fun updatePlayback() {
         val s = controller.state
+        applyStyle()
         playBtn.iconName = if (s.isPlaying) "pause" else "play"
         playBtn.invalidate()
+        bcPlay.iconName = if (s.isPlaying) "pause" else "play"
+        bcPlay.contentDescription = if (s.isPlaying) "Pause" else "Play"
+        bcPlay.invalidate()
+        val setting = AppState.settings
+        val changed = lastPlayingFade != null && lastPlayingFade != s.isPlaying
+        lastPlayingFade = s.isPlaying
+        if (changed && setting.vfxPlayFade && setting.glassVfxMode != "off" && GlassMotion.enabled()) {
+            // Soft play/pause fade: the transport icon eases back in instead of snapping.
+            val soft = if (setting.glassVfxMode == "insane") 0.62f else 0.76f
+            val dur = GlassMotion.duration(if (setting.glassVfxMode == "insane") 320L else 220L)
+            for (v in arrayOf(playBtn as View, bcPlay as View)) {
+                v.animate().cancel()
+                v.alpha = soft
+                v.animate().alpha(1f).setDuration(dur).start()
+            }
+        }
         shuffleBtn.setActiveState(s.shuffle)
         repeatBtn.iconName = if (s.repeatMode == "track") "repeat1" else "repeat"
         repeatBtn.setActiveState(s.repeatMode != "off")
@@ -939,6 +1226,9 @@ class FullPlayer(
         return 0f
     }
 
+    private fun defaultInsetDp(): Float = if (AppState.settings.bitchordPlayer) 0f else 8f
+    private fun defaultCornerDp(): Float = if (AppState.settings.bitchordPlayer) 0f else 26f
+
     private fun resetMorphVisuals() {
         coverArt.scaleX = 1f
         coverArt.scaleY = 1f
@@ -946,8 +1236,8 @@ class FullPlayer(
         coverArt.translationY = 0f
         coverArt.alpha = 1f
         coverArt.rotation = 0f
-        coverArt.insetDp = 8f
-        coverArt.cornerDp = 26f
+        coverArt.insetDp = defaultInsetDp()
+        coverArt.cornerDp = defaultCornerDp()
         backdrop.alpha = 1f
         setControlsState(1f, 0f)
     }
@@ -961,8 +1251,8 @@ class FullPlayer(
         coverArt.translationX = 0f
         coverArt.translationY = 0f
         coverArt.rotation = 0f
-        coverArt.insetDp = 8f
-        coverArt.cornerDp = 26f
+        coverArt.insetDp = defaultInsetDp()
+        coverArt.cornerDp = defaultCornerDp()
         backdrop.alpha = 1f
         backdrop.translationX = 0f
         setControlsState(1f, 0f)
@@ -981,6 +1271,7 @@ class FullPlayer(
         coverArt.alpha = 0f
         setControlsState(0f, 18f * dm)
         endNextHold()
+        applyStyle(force = true)
         applyTextScale()
         nextLongHold = false
         bindTrack()
@@ -1005,6 +1296,15 @@ class FullPlayer(
         cancelAllMotion()
         translationY = 0f
         alpha = 1f
+        if (AppState.settings.bitchordPlayer) {
+            // BitChord art is full-bleed edge to edge, so it does not grow out of the mini thumb.
+            resetTransforms()
+            resetMorphVisuals()
+            applyStyle(force = true)
+            host?.onPlayerOpened()
+            host?.onArtMorphEnd()
+            return
+        }
         if (!on) {
             resetTransforms()
             resetMorphVisuals()
@@ -1144,6 +1444,11 @@ class FullPlayer(
         if (canMorph) host?.onArtMorphStart(dragMorph)
         onMinimize()
         cancelAllMotion()
+        if (AppState.settings.bitchordPlayer) {
+            // Full-bleed art does not shrink into the pill thumb.
+            finishMinimize()
+            return
+        }
         if (!GlassMotion.transitions()) {
             finishMinimize()
             return
@@ -1350,10 +1655,12 @@ class FullPlayer(
 
     /** Re-applies the Settings text size to the player's labels. */
     fun applyTextScale() {
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * Ui.textScale)
-        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * Ui.textScale)
-        elapsedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
-        remainingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
+        val bc = AppState.settings.bitchordPlayer
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (bc) 22f else 20f) * Ui.textScale)
+        titleView.maxLines = if (bc) 2 else 1
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (bc) 13.5f else 13f) * Ui.textScale)
+        elapsedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (bc) 11.5f else 12f) * Ui.textScale)
+        remainingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (bc) 11.5f else 12f) * Ui.textScale)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -1561,6 +1868,8 @@ class FullPlayer(
 /** Thick rounded progress bar with a white thumb, accent fill and BPM glow. */
 private class PlayerSeekBar(context: Context) : View(context) {
     var accent: Int = Color.WHITE
+    /** Thin rail for the BitChord style player. */
+    var thin: Boolean = false
     var onSeek: ((Long) -> Unit)? = null
     var onScrub: ((Long?) -> Unit)? = null
     private val dm = resources.displayMetrics.density
@@ -1586,7 +1895,8 @@ private class PlayerSeekBar(context: Context) : View(context) {
         if (dragging && durationMs > 0) (durationMs * dragFraction).toLong() else positionMs
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(resolveSize((240f * dm).toInt(), widthMeasureSpec), resolveSize((42f * dm).toInt(), heightMeasureSpec))
+        val h = if (thin) 26f else 42f
+        setMeasuredDimension(resolveSize((240f * dm).toInt(), widthMeasureSpec), resolveSize((h * dm).toInt(), heightMeasureSpec))
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1594,7 +1904,7 @@ private class PlayerSeekBar(context: Context) : View(context) {
         val cy = height / 2f
         val left = pad
         val right = width - pad
-        val h = 11f * dm
+        val h = (if (thin) 4f else 11f) * dm
         val fraction = if (dragging) dragFraction else if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         rect.set(left, cy - h / 2f, right, cy + h / 2f)
         rail.color = Ui.withAlpha(Color.WHITE, 0.22f)
@@ -1612,7 +1922,7 @@ private class PlayerSeekBar(context: Context) : View(context) {
             fill.shader = null
         }
         val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
-        val thumbR = (if (dragging) 10.5f else 8f) * dm
+        val thumbR = (if (thin) (if (dragging) 7f else 5.5f) else (if (dragging) 10.5f else 8f)) * dm
         val maxR = minOf(cy, x, width - x) - 1f * dm
         val glowR = (thumbR + (5f + 4f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(thumbR)
         thumb.color = Ui.withAlpha(accent, (0.40f + 0.40f * pulse).coerceIn(0.2f, 0.85f))
@@ -1701,6 +2011,174 @@ private class PlayerSeekBar(context: Context) : View(context) {
     }
 
     override fun performClick(): Boolean = super.performClick()
+}
+
+/** Bass-driven rim and glow around the album cover. Draws one rounded outline; no blur pass. */
+private class ArtRimView(context: Context) : View(context) {
+    var accent: Int = Color.WHITE
+    var cornerDp: Float = 26f
+    var insetDp: Float = 8f
+    var insane: Boolean = false
+    var visible: Boolean = true
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+    private val dm = resources.displayMetrics.density
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        if (!visible || !AppState.settings.vfxBassRim || AppState.settings.glassVfxMode == "off") return
+        val inset = insetDp * dm
+        rect.set(inset, inset, width - inset, height - inset)
+        if (rect.width() <= 4f || rect.height() <= 4f) return
+        val r = cornerDp * dm
+        val pulse = if (AppState.settings.animations && AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val gain = if (insane) 1.7f else 1f
+        if (pulse > 0.01f) {
+            glow.strokeWidth = ((4.5f + 7f * pulse) * dm * gain).coerceAtMost(rect.width() * 0.12f)
+            glow.color = Ui.withAlpha(accent, (0.20f + 0.34f * pulse).coerceIn(0f, 0.62f) * gain.coerceAtMost(1.3f))
+            canvas.drawRoundRect(rect, r, r, glow)
+        }
+        rim.strokeWidth = ((1.4f + 1.4f * pulse) * dm * gain).coerceAtMost(rect.width() * 0.06f)
+        rim.color = Ui.withAlpha(accent, (0.30f + 0.62f * pulse).coerceIn(0f, 0.96f))
+        canvas.drawRoundRect(rect, r, r, rim)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this) { AppState.settings.vfxBassRim && AppState.settings.glassVfxMode != "off" }
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
+    }
+}
+
+/** Plain transport or glyph icon with an optional glass circle behind it. */
+private class BcIconButton(context: Context) : View(context) {
+    var iconName: String = "play"
+    var iconColor: Int = Color.WHITE
+    var accent: Int = Color.WHITE
+    var glassCircle: Boolean = false
+    var action: (() -> Unit)? = null
+    var onLongAction: (() -> Unit)? = null
+    private val dm = resources.displayMetrics.density
+    private var sizeDp = 58f
+    private var glyphDp = 28f
+    private var pressed = false
+    private var longFired = false
+    private val downRaw = FloatArray(2)
+    private val longRunnable = Runnable {
+        if (longFired) return@Runnable
+        longFired = true
+        onLongAction?.invoke()
+    }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun configure(icon: String, size: Float, glyph: Float, circle: Boolean) {
+        iconName = icon
+        sizeDp = size
+        glyphDp = glyph
+        glassCircle = circle
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val s = (sizeDp * dm).toInt()
+        setMeasuredDimension(resolveSize(s, widthMeasureSpec), resolveSize(s, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        if (glassCircle) {
+            val r = minOf(width, height) * 0.43f
+            rect.set(cx - r, cy - r, cx + r, cy + r)
+            val s = AppState.settings
+            val pulse = if (s.animations && s.bpmPulse) BpmPulse.value else 0f
+            val insane = s.glassVfxMode == "insane"
+            if (pulse > 0.01f) {
+                glow.color = Ui.withAlpha(accent, (0.16f + 0.22f * pulse).coerceIn(0f, 0.38f) * if (insane) 1.4f else 1f)
+                val g = (1.5f + 2f * pulse) * dm
+                canvas.drawRoundRect(rect.left - g, rect.top - g, rect.right + g, rect.bottom + g, r + g, r + g, glow)
+            }
+            fill.color = Ui.withAlpha(Color.WHITE, if (s.transparentGlass) 0.08f else 0.14f)
+            canvas.drawRoundRect(rect, r, r, fill)
+            rim.strokeWidth = (if (pressed) 1.8f else 1.1f) * dm
+            rim.color = Ui.withAlpha(Color.WHITE, if (pressed) 0.5f else 0.28f)
+            canvas.drawRoundRect(rect, r, r, rim)
+        }
+        iconPaint.color = Ui.withAlpha(iconColor, if (pressed) 0.72f else 1f)
+        Icons.draw(canvas, iconName, cx, cy, glyphDp * dm * (if (pressed) 0.94f else 1f), iconPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressed = true
+                longFired = false
+                downRaw[0] = event.rawX
+                downRaw[1] = event.rawY
+                if (onLongAction != null) {
+                    removeCallbacks(longRunnable)
+                    postDelayed(longRunnable, 420L)
+                }
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (Math.abs(event.rawX - downRaw[0]) + Math.abs(event.rawY - downRaw[1]) > 24f * dm) {
+                    removeCallbacks(longRunnable)
+                    if (pressed) { pressed = false; invalidate() }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longRunnable)
+                val wasPressed = pressed
+                pressed = false
+                invalidate()
+                if (wasPressed && !longFired) {
+                    if (AppState.settings.hapticEverywhere) {
+                        io.github.twinighted.rustifymobile.core.BeatHaptic.tick()
+                    }
+                    performClick()
+                    action?.invoke()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longRunnable)
+                pressed = false
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longRunnable)
+        super.onDetachedFromWindow()
+    }
 }
 
 /** Small static speaker glyph for the volume row. */

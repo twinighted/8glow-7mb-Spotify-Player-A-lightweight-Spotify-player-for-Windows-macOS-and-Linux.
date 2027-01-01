@@ -20,12 +20,19 @@ import android.util.Log
 object BeatHaptic {
     private const val TAG = "RustifyHaptic"
 
-    /** A short, soft tick: 16 ms at about half motor strength. */
+    /** A short tick: 16 ms, scaled by the light-to-strong strength slider. */
     private const val TICK_MS = 16L
-    private const val TICK_AMPLITUDE = 110
+    private const val MIN_AMPLITUDE = 70
+    private const val MAX_AMPLITUDE = 255
 
     @Volatile
     private var vibrator: Vibrator? = null
+
+    /** Last strength and effect, so repeated beat ticks do not allocate a new effect. */
+    @Volatile
+    private var cachedStrength: Float = -1f
+    @Volatile
+    private var cachedEffect: VibrationEffect? = null
 
     @Volatile
     private var amplitudeControl: Boolean = false
@@ -75,12 +82,23 @@ object BeatHaptic {
         if (!usable) return false
         val v = vibrator ?: return false
         return runCatching {
-            val effect = if (amplitudeControl) {
-                VibrationEffect.createOneShot(TICK_MS, TICK_AMPLITUDE)
+            val strength = AppState.settings.hapticStrength.coerceIn(0f, 1f)
+            if (amplitudeControl) {
+                val cached = cachedEffect
+                val effect = if (cached != null && cachedStrength == strength) {
+                    cached
+                } else {
+                    val amplitude = (MIN_AMPLITUDE + (MAX_AMPLITUDE - MIN_AMPLITUDE) * strength)
+                        .toInt().coerceIn(1, 255)
+                    VibrationEffect.createOneShot(TICK_MS, amplitude).also {
+                        cachedEffect = it
+                        cachedStrength = strength
+                    }
+                }
+                v.vibrate(effect)
             } else {
-                VibrationEffect.createOneShot(TICK_MS, VibrationEffect.DEFAULT_AMPLITUDE)
+                v.vibrate(VibrationEffect.createOneShot(TICK_MS, VibrationEffect.DEFAULT_AMPLITUDE))
             }
-            v.vibrate(effect)
             true
         }.onFailure {
             Log.w(TAG, "Beat tick failed: ${it.javaClass.simpleName}")

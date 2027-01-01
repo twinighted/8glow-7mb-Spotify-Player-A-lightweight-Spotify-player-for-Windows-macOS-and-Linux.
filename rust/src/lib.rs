@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.7.8";
+const VERSION: &str = "0.2.8";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -290,8 +290,28 @@ pub struct Settings {
     pub pulse_all_text: bool,
     /// Beat pulse on the song thumbnail outline.
     pub pulse_thumbnail: bool,
-    /// Soft haptic tick in time with the beat (off by default).
+    /// Soft haptic tick in time with the beat (on by default).
     pub pulse_haptic: bool,
+    /// Haptic strength from light (0.0) to strong (1.0).
+    pub haptic_strength: f32,
+    /// Short haptic feedback on taps, toggles, chips, dock tabs and controls.
+    pub haptic_everywhere: bool,
+    /// Glass VFX level: off, normal or insane.
+    pub glass_vfx_mode: String,
+    /// Bass-driven art rim and glow.
+    pub vfx_bass_rim: bool,
+    /// Beat-bouncing dock icons.
+    pub vfx_dock_bounce: bool,
+    /// Soft play/pause fade.
+    pub vfx_play_fade: bool,
+    /// Cover-colour drift across the player backdrop.
+    pub vfx_color_drift: bool,
+    /// BitChord-style full player layout (off by default).
+    pub bitchord_player: bool,
+    /// Optional glass circle behind the BitChord transport controls.
+    pub bitchord_glass_circle: bool,
+    /// Centre the current lyric line in the lyrics panel.
+    pub lyrics_centered: bool,
     /// Double tap the mini pill to skip to the next song (off by default).
     pub double_tap_mini_skip: bool,
     /// Pause when headphones unplug and resume when they plug back in.
@@ -335,8 +355,6 @@ pub struct Settings {
     pub tab_home: bool,
     pub tab_search: bool,
     pub tab_library: bool,
-    /// First-run setup guide has been shown and finished.
-    pub setup_guide_done: bool,
 }
 
 impl Default for Settings {
@@ -379,7 +397,17 @@ impl Default for Settings {
             pulse_lyrics: true,
             pulse_all_text: false,
             pulse_thumbnail: true,
-            pulse_haptic: false,
+            pulse_haptic: true,
+            haptic_strength: 0.75,
+            haptic_everywhere: false,
+            glass_vfx_mode: "normal".into(),
+            vfx_bass_rim: true,
+            vfx_dock_bounce: true,
+            vfx_play_fade: true,
+            vfx_color_drift: true,
+            bitchord_player: false,
+            bitchord_glass_circle: false,
+            lyrics_centered: false,
             hide_tab_labels: false,
             weather_shader: false,
             weather_type: "off".into(),
@@ -400,7 +428,6 @@ impl Default for Settings {
             tab_home: true,
             tab_search: true,
             tab_library: true,
-            setup_guide_done: false,
         }
     }
 }
@@ -459,6 +486,15 @@ impl Settings {
             self.weather_intensity = 0.6;
         }
         self.weather_intensity = self.weather_intensity.clamp(0.2, 1.0);
+        if !self.haptic_strength.is_finite() {
+            self.haptic_strength = 0.75;
+        }
+        self.haptic_strength = self.haptic_strength.clamp(0.0, 1.0);
+        self.glass_vfx_mode = match self.glass_vfx_mode.trim().to_ascii_lowercase().as_str() {
+            "off" => "off".into(),
+            "insane" => "insane".into(),
+            _ => "normal".into(),
+        };
         // Discord connection values are public; keep valid defaults when a value is malformed.
         let id = self.discord_app_id.trim().to_string();
         self.discord_app_id = if (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) {
@@ -2393,7 +2429,12 @@ mod tests {
         assert_eq!(s["pause_on_unplug"], false);
         let defaults = Settings::default();
         assert_eq!(defaults.pulse_mode, "song");
-        assert!(!defaults.pulse_haptic);
+        assert!(defaults.pulse_haptic);
+        assert!(defaults.haptic_strength > 0.7 && defaults.haptic_strength < 0.8);
+        assert!(!defaults.haptic_everywhere);
+        assert_eq!(defaults.glass_vfx_mode, "normal");
+        assert!(defaults.vfx_bass_rim && defaults.vfx_dock_bounce && defaults.vfx_play_fade && defaults.vfx_color_drift);
+        assert!(!defaults.bitchord_player && !defaults.bitchord_glass_circle && !defaults.lyrics_centered);
         assert!(!defaults.weather_shader);
         assert_eq!(defaults.weather_type, "off");
         assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);

@@ -13,6 +13,7 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 
 /**
  * Rounded liquid-glass pill button with glow and a bright rim. Works as a round
@@ -341,16 +342,25 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val breath = if (idleOn && GlassMotion.press()) 0.5f + 0.5f * kotlin.math.sin(GlassMotion.timeSec * 1.55f) else 0f
         val overlayScale = 0.45f + glass * 0.85f
 
-        // ---- Soft glow: layered translucent rounded rects (cheap, no blur pass). ----
+        // ---- Soft glow/bloom: layered translucent rounded rects (cheap, no blur pass). ----
+        // Glass VFX level: normal adds a richer glow, insane adds a much wider bloom,
+        // off keeps only the bare button body.
+        val vfxMode = settings.glassVfxMode
+        val vfxBoost = when (vfxMode) {
+            "insane" -> 1.85f
+            "off" -> 0f
+            else -> 1.18f
+        }
         val burstGlow = if (burstT > 0.001f && burstT < 0.999f) burstPeak * overlayScale else 0f
         val breathGlow = breath * (if (filled || active) 0.24f else 0.12f) * overlayScale
-        if (filled || active || pressT > 0.01f || pulse > 0.01f || burstGlow > 0.005f || breathGlow > 0.005f) {
-            val strength = (if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f) +
-                pulse * 0.55f + burstGlow + breathGlow
-            for (i in 2 downTo 1) {
-                val grow = (glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f + burstT * 0.35f)).coerceAtMost(maxGrow)
+        if (vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.01f || burstGlow > 0.005f || breathGlow > 0.005f)) {
+            val strength = ((if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f) +
+                pulse * 0.55f + burstGlow + breathGlow) * vfxBoost
+            val layers = if (vfxMode == "insane") 3 else 2
+            for (i in layers downTo 1) {
+                val grow = (glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f + burstT * 0.35f) * (if (vfxMode == "insane") 1.25f else 1f)).coerceAtMost(maxGrow)
                 rect.set(left - grow, top - grow, right + grow, bottom + grow)
-                glowPaint.color = Ui.withAlpha(acc, (0.15f * strength * (3 - i) / 2f).coerceIn(0f, 0.5f))
+                glowPaint.color = Ui.withAlpha(acc, (0.15f * strength * (3 - i).coerceAtLeast(1) / 2f).coerceIn(0f, if (vfxMode == "insane") 0.62f else 0.5f))
                 glowPaint.style = Paint.Style.FILL
                 canvas.drawRoundRect(rect, radius + grow, radius + grow, glowPaint)
             }
@@ -590,6 +600,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun performClick(): Boolean {
         val handled = super.performClick()
+        if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
         clickFeedback()
         action?.invoke()
         return handled || action != null

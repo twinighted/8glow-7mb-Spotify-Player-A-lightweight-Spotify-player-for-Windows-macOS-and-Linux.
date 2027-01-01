@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.8-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.8-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,8 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20708' versionName='0.2.7.8'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20808' versionName='0.2.8'" "Unexpected package name or version in APK"
+require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -178,6 +179,22 @@ if ! grep -q 'rustifymobile' "$CALLBACK_ACTIVITY"; then
 fi
 if ! grep -q 'Last Discord sign-in attempt' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayDiagnostics.kt"; then
   echo "Diagnostics is missing the last Discord sign-in attempt line" >&2
+  exit 1
+fi
+
+if grep -rnE "SetupGuide|setup_guide|setupGuide|UpdateChecker|update_checker|checkForUpdate|chromecast|CastButton|MediaRoute" \
+  "${SOURCE_PATHS[@]}" >/dev/null; then
+  echo "Removed starter guide, update checker or cast reference still exists in active source:" >&2
+  grep -rnE "SetupGuide|setup_guide|setupGuide|UpdateChecker|update_checker|checkForUpdate|chromecast|CastButton|MediaRoute" \
+    "${SOURCE_PATHS[@]}" >&2 || true
+  exit 1
+fi
+if ! grep -q 'status_display_type' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayClient.kt"; then
+  echo "Discord gateway is missing status_display_type for the Listening card" >&2
+  exit 1
+fi
+if ! grep -q 'activity.put("type", 2)' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayClient.kt"; then
+  echo "Discord activity type is not Listening (2)" >&2
   exit 1
 fi
 

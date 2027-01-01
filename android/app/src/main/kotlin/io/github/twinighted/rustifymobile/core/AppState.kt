@@ -75,7 +75,17 @@ object AppState {
         pulseLyrics = o.optBoolean("pulse_lyrics", true),
         pulseAllText = o.optBoolean("pulse_all_text", false),
         pulseThumbnail = o.optBoolean("pulse_thumbnail", true),
-        pulseHaptic = o.optBoolean("pulse_haptic", false),
+        pulseHaptic = o.optBoolean("pulse_haptic", true),
+        hapticStrength = o.optDouble("haptic_strength", 0.75).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.75f },
+        hapticEverywhere = o.optBoolean("haptic_everywhere", false),
+        glassVfxMode = o.optString("glass_vfx_mode", "normal").trim().lowercase().let { if (it == "off" || it == "insane") it else "normal" },
+        vfxBassRim = o.optBoolean("vfx_bass_rim", true),
+        vfxDockBounce = o.optBoolean("vfx_dock_bounce", true),
+        vfxPlayFade = o.optBoolean("vfx_play_fade", true),
+        vfxColorDrift = o.optBoolean("vfx_color_drift", true),
+        bitchordPlayer = o.optBoolean("bitchord_player", false),
+        bitchordGlassCircle = o.optBoolean("bitchord_glass_circle", false),
+        lyricsCentered = o.optBoolean("lyrics_centered", false),
         hideTabLabels = o.optBoolean("hide_tab_labels", false),
         weatherShader = o.optBoolean("weather_shader", false),
         weatherType = parseWeatherTypes(o.optString("weather_type", "off")),
@@ -95,8 +105,7 @@ object AppState {
         discordAppId = o.optString("discord_app_id", "").trim().takeIf { it.matches(Regex("\\d{17,20}")) } ?: DISCORD_DEFAULT_APP_ID,
         tabHome = o.optBoolean("tab_home", true),
         tabSearch = o.optBoolean("tab_search", true),
-        tabLibrary = o.optBoolean("tab_library", true),
-        setupGuideDone = o.optBoolean("setup_guide_done", false)
+        tabLibrary = o.optBoolean("tab_library", true)
         )
     }
 

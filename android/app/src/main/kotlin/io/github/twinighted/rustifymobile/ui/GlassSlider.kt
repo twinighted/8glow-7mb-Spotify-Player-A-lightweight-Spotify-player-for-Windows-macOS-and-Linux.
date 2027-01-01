@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 
 class GlassSlider(context: Context) : View(context) {
     var value: Float = 0f
@@ -125,6 +126,7 @@ class GlassSlider(context: Context) : View(context) {
         val right = width - pad
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
                 dragging = true
                 parent?.requestDisallowInterceptTouchEvent(true)
                 update(event.x, left, right, false)

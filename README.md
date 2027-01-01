@@ -1,11 +1,22 @@
-# Rustify Mobile 0.2.7.8
+# Rustify Mobile 0.2.8
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.7.8` (versionCode `20708`)
+- Version: `0.2.8` (versionCode `20808`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.7.8-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.8-arm64-v8a.apk`
+
+## 0.2.8 highlights (2027-01-01)
+
+- **Discord card**: activity type Listening (2), name `Spotify`, details are the song title and state is the artists joined with `, `. Discord writes the heading "Listening to Spotify". Timestamps are sent while playing so Discord draws the progress bar with times, and they update on pause, resume, seek and song change. `status_display_type` NAME (0) puts "Listening to Spotify" in the member list. OAuth scope, Bearer token on gateway v10 and external-asset cover art are unchanged.
+- **Glass VFX**: Off, Normal and Insane modes with vivid glow, bloom, saturation, deeper particles, bass-driven art rim and glow, beat-bouncing dock icons, soft play/pause fade and cover-colour drift. Each option is a setting.
+- **Settings**: every setting has a plain explanation and an impact badge (Low green, Medium orange, High red, Massive red with a battery warning).
+- **Haptics**: on by default, stronger, with a light-to-strong strength slider and a Haptics everywhere switch for taps, toggles, chips, dock and tabs. The beat clock supports 40 to 600 BPM and skips every other beat above 200 BPM. It stops when the screen is off.
+- **BitChord player style**: off by default. Edge-to-edge top art, blurred and dimmed art behind, title and artist over the art bottom-left with star and dots right, tiny note row, thin progress bar with times, plain white transport with an optional glass circle, volume slider with speaker ends, and a bottom row with lyrics, device and queue. No cast icon and no BitChord assets.
+- **CPU and RAM**: cover art is decoded at display size with a 6 MB memory LRU, the drag-time dock blur and stretch are gone, palette drift stops when disabled or hidden, weather particle caps and allocations are reduced, and blur stays on the bottom strip. Real phone CPU and RAM readings still need a phone measurement.
+- **Patch notes page**: in-app page lists shipped versions 0.2.8 down to 0.2.3 with UI, Stability, Interconnectivity and Performance scores from 0 to 100%, tap-to-show one-line notes and a known-issues block on 0.2.8.
+- **Removed and fixed**: update checker and cast references absent; app label is `Spotify` with the same package and launcher icon; starter guide removed; lyrics can be centred; holding Clear cache chooses songs, artwork or the whole cache while downloads stay; tab glass circle glides cleanly and Transparent mode is see-through; audio output changes pause and resume cleanly; the mini player has a visible progress bar; pill text no longer clips during the pulse.
 
 ## What is in the app
 
@@ -43,7 +54,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 - **Playlist editing depends on Spotify**: adding, removing and reordering songs and creating a playlist use the same Spotify endpoints as the desktop client. Spotify can refuse edits to playlists the account does not own or make read-only; the app shows the returned reason and keeps the old list.
 - **HyperOS island tint is best effort**: the notification uses the standard Android colour calls plus extra fields for HyperOS/MIUI. If HyperOS changes those fields, the standard notification colour still applies.
 - **Song palette timing**: the first frames of a new song use a neutral accent until the artwork is read on the phone; the wash then moves to the real colours (or a cached palette at once).
-- **Discord Rich Presence uses the Discord gateway**: the main-process Kotlin client opens a WebSocket to `gateway.discord.gg` only while the switch is on and a card is active. It needs a saved Discord OAuth token from OAuth2 PKCE sign-in (scopes `openid sdk.social_layer_presence`, redirect URI `rustifymobile://authorize/callback`, sent to the gateway as a `Bearer` token); without one the switch stays off and Settings says plainly what is needed. The card is a real Playing activity with Listening to ... in the details line. It updates directly on track change, stays on the Discord profile while Rustify is in the background or the screen is off with music playing, and clears on switch off, real stop, pause with empty Idle text, sign out or teardown. A dropped socket reconnects with backoff (1 s up to 60 s); close codes 4004, 4009 and 4014 trigger one token refresh and one retry; there is no tight loop, no polling when music is stopped, no wake lock and no extra alarm. The old native SDK and `:discord` path are removed; sign-in needs Public Client on and the redirect URI registered for the app id.
+- **Discord Rich Presence uses the Discord gateway**: the main-process Kotlin client opens a WebSocket to `gateway.discord.gg` only while the switch is on and a card is active. It needs a saved Discord OAuth token from OAuth2 PKCE sign-in (scopes `openid sdk.social_layer_presence`, redirect URI `rustifymobile://authorize/callback`, sent to the gateway as a `Bearer` token); without one the switch stays off and Settings says plainly what is needed. The card is a real Listening activity (type 2) named Spotify, with the song title in details, the artists in state and start/end timestamps while playing; it stays on pause without the moving bar. It updates directly on track change, pause, resume and seek, stays on the Discord profile while Rustify is in the background or the screen is off with music playing, and clears on switch off, real stop, sign out or teardown. A dropped socket reconnects with backoff (1 s up to 60 s); close codes 4004, 4009 and 4014 trigger one token refresh and one retry; there is no tight loop, no polling when music is stopped, no wake lock and no extra alarm. The old native SDK and `:discord` path are removed; sign-in needs Public Client on and the redirect URI registered for the app id.
 
 ## Project layout
 
@@ -70,10 +81,10 @@ preview/                      Rendered icon and splash check (HTML + PNG)
 
 ## Discord gateway path (0.2.7.8, 2027-01-01)
 - **What changed in 0.2.7.8**: the gateway closed with code 4004 because earlier builds sent the raw OAuth token with no `Bearer ` prefix, and the previous build asked only for `openid identify`, which lacks the gateway presence scope. Sign-in now uses OAuth2 authorization code + PKCE (public client, no secret, scopes `openid sdk.social_layer_presence`, redirect URI `rustifymobile://authorize/callback`, Public Client on in the portal), stores access and refresh tokens, and refreshes near expiry or after rejection. The gateway IDENTIFY sends the token as `Bearer <token>` with intents 0 and capabilities 0. A small no-UI callback Activity receives the redirect and returns to the app. Gateway closes 4004, 4009 and 4014 trigger one token refresh and one retry. Cover art registers as a Discord external asset on a background daemon thread with the raw URL fallback. Diagnostics show token stored, scopes, last refresh time, the last sign-in attempt stage, the `users/@me` REST check result and the last IDENTIFY summary, never the token. The old Social SDK jars, native library, `:discord` process, service, host Activity, native bridge, manifest entries and SDK-only settings are removed.
-- **How the gateway works**: it opens a TLS WebSocket to `wss://gateway.discord.gg/?v=10&encoding=json`, waits for HELLO (op 10), sends IDENTIFY (op 2) with the token as `Bearer <token>`, Android properties, intents 0 and capabilities 0, waits for READY, and sends PRESENCE_UPDATE (op 3) with one Playing activity: name `Spotify`, details `Listening to <song>`, state `<song> by <artist>` in the user's field order, start/end timestamps in milliseconds, cover URL as `assets.large_image` when Show song cover is on and the URL is HTTPS of 300 characters or fewer, `platform: android`, `status: online`, `afk: false`, `since: null`. It heartbeats (op 1) with the last sequence and checks ACK (op 11). On drop it reconnects with backoff; close codes 4004, 4009 and 4014 trigger one token refresh and one retry, then stop with an honest error; other fatal close codes stop with an honest error instead of looping.
+- **How the gateway works**: it opens a TLS WebSocket to `wss://gateway.discord.gg/?v=10&encoding=json`, waits for HELLO (op 10), sends IDENTIFY (op 2) with the token as `Bearer <token>`, Android properties, intents 0 and capabilities 0, waits for READY, and sends PRESENCE_UPDATE (op 3) with one Listening activity (type 2): name `Spotify`, details = song title, state = artists joined with `, `, start/end timestamps in milliseconds while playing, cover URL as `assets.large_image` when Show song cover is on and the URL is HTTPS of 300 characters or fewer, `status_display_type` 0 (NAME), `platform: android`, `status: online`, `afk: false`, `since: null`. It heartbeats (op 1) with the last sequence and checks ACK (op 11). On drop it reconnects with backoff; close codes 4004, 4009 and 4014 trigger one token refresh and one retry, then stop with an honest error; other fatal close codes stop with an honest error instead of looping.
 - **Old SDK path removed**: `DiscordRichPresence.kt`, `DiscordPresenceProtocol.kt`, `DiscordPresenceService.kt`, `DiscordHostActivity.kt`, `rust/src/discord.rs`, the jars and the native library are deleted along with all manifest entries, bridge calls, SDK-only settings and dead code. Guard rails in `scripts/verify-apk.sh` check they stay absent and the OAuth redirect and gateway classes stay present.
 - **Diagnostics**: Settings, Copy Discord info and the Crash log row show gateway socket state, gateway session state, whether a token is stored, its scope list, last refresh time, token state (no token value), last presence send result, activity fields sent, last error and last saved step.
-- **Version**: `0.2.7.8` (versionCode `20708`). No 0.2.8 work and no changes outside the Discord path and version/docs strings.
+- **Version at the time**: `0.2.7.8` (versionCode `20708`). Later builds keep this Discord path and change the card activity to Listening (2) with `status_display_type` NAME in 0.2.8.
 
 ## Discord background-persistence fix (0.2.7.6, 2027-01-01)
 
@@ -156,10 +167,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.8-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.8-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.8-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.8-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

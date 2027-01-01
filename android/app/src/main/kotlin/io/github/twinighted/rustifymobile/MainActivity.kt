@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -50,7 +52,6 @@ import io.github.twinighted.rustifymobile.ui.MiniPlayerBar
 import io.github.twinighted.rustifymobile.ui.Screen
 import io.github.twinighted.rustifymobile.ui.SearchScreen
 import io.github.twinighted.rustifymobile.ui.SettingsScreen
-import io.github.twinighted.rustifymobile.ui.SetupGuideView
 import io.github.twinighted.rustifymobile.ui.SongBackgroundView
 import io.github.twinighted.rustifymobile.ui.SplashView
 import io.github.twinighted.rustifymobile.ui.Ui
@@ -76,7 +77,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private val weatherViews = ArrayList<WeatherEffectsView>()
     private lateinit var player: FullPlayer
     private lateinit var login: LoginScreen
-    private lateinit var guide: SetupGuideView
     private lateinit var wrapped: WrappedScreen
 
     private var currentTab = 0
@@ -91,20 +91,82 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var snackbar: TextView? = null
     private var snackbarHide: Runnable? = null
     private var autoPausedByUnplug = false
+    private var routePausedAtMs = 0L
+    private var routeResumePending: Runnable? = null
+    private fun scheduleRouteResume(delayMs: Long) {
+        routeResumePending?.let { main.removeCallbacks(it) }
+        val run = Runnable {
+            routeResumePending = null
+            if (routePausedAtMs <= 0L) return@Runnable
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - routePausedAtMs > 5000L) {
+                routePausedAtMs = 0L
+                return@Runnable
+            }
+            routePausedAtMs = 0L
+            autoPausedByUnplug = false
+            if (!controller.state.isPlaying && controller.state.track != null) controller.onMediaPlay()
+        }
+        routeResumePending = run
+        // Short settle delay so Android finishes routing audio to the new output first.
+        main.postDelayed(run, delayMs)
+    }
+    private val routeCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (routePausedAtMs <= 0L) return
+            if (addedDevices.isNullOrEmpty()) return
+            scheduleRouteResume(300L)
+        }
+    }
     private val headsetReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!AppState.settings.pauseOnUnplug) return
             when (intent.action) {
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
-                    if (controller.state.isPlaying) {
+                    if (!controller.state.isPlaying) return@onReceive
+                    // A real headphone unplug leaves no private output connected. Honour
+                    // the "Pause when headphones unplug" switch: pause and stay paused
+                    // until the headphones return. An output swap between connected
+                    // routes pauses briefly and resumes on the new route.
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val hasPrivateOutput = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
+                        when (it.type) {
+                            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                            AudioDeviceInfo.TYPE_USB_HEADSET,
+                            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                            AudioDeviceInfo.TYPE_BLE_HEADSET,
+                            AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
+                            else -> false
+                        }
+                    } ?: false
+                    if (!hasPrivateOutput) {
+                        if (!AppState.settings.pauseOnUnplug) return@onReceive
+                        routeResumePending?.let { main.removeCallbacks(it) }
+                        routeResumePending = null
+                        routePausedAtMs = 0L
                         autoPausedByUnplug = true
                         controller.onMediaPause()
+                    } else {
+                        routePausedAtMs = android.os.SystemClock.elapsedRealtime()
+                        controller.onMediaPause()
+                        // Some output switches send no device-added callback, so resume
+                        // once on the new route after a short settle delay.
+                        scheduleRouteResume(650L)
                     }
                 }
                 Intent.ACTION_HEADSET_PLUG -> {
+                    if (!AppState.settings.pauseOnUnplug) return@onReceive
                     val plugged = intent.getIntExtra("state", 0) == 1
-                    if (plugged && autoPausedByUnplug) {
+                    if (!plugged) {
+                        // Wired unplug: cancel any pending route resume so audio never
+                        // jumps back through the speaker.
+                        routeResumePending?.let { main.removeCallbacks(it) }
+                        routeResumePending = null
+                        routePausedAtMs = 0L
+                    } else if (autoPausedByUnplug && !controller.state.isPlaying) {
                         autoPausedByUnplug = false
+                        routePausedAtMs = 0L
                         controller.onMediaPlay()
                     }
                 }
@@ -149,6 +211,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             addAction(Intent.ACTION_HEADSET_PLUG)
         }
         runCatching { registerReceiver(headsetReceiver, headsetFilter, Context.RECEIVER_NOT_EXPORTED) }
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.registerAudioDeviceCallback(routeCallback, Handler(Looper.getMainLooper()))
+        }
         buildUi()
         controller.addListener(this)
         app.onSessionExpired = { onExpiredSession() }
@@ -277,7 +343,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         root.addView(mini)
 
         tabBar = GlassTabBar(this).apply {
-            snapshotProvider = { w, h -> captureStrip(w, h) }
             onSelect = { index -> selectTab(index, animate = true) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
@@ -307,16 +372,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         login = LoginScreen(this, this)
         root.addView(login, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-
-        guide = SetupGuideView(this).apply {
-            onClosed = { finished ->
-                guide.hide()
-                AppState.update(JSONObject().put("setup_guide_done", true))
-                if (finished) selectTab(fallbackTab(0), animate = true)
-                updateWeather()
-            }
-        }
-        root.addView(guide, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         wrapped = WrappedScreen(this, this)
         wrapped.visibility = View.GONE
@@ -378,20 +433,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             val canvas = Canvas(bmp)
             canvas.scale(0.5f, 0.5f)
             canvas.translate(-(root.left.toFloat()), -top.toFloat())
-            screenBg.draw(canvas)
-            contentHost.draw(canvas)
-            bmp
-        }.getOrNull()
-    }
-
-    private fun captureStrip(w: Int, h: Int): Bitmap? {
-        if (w <= 0 || h <= 0 || !::root.isInitialized) return null
-        return runCatching {
-            // Captured at half size: the strip is blurred, so half resolution is plenty and uses 4x less memory.
-            val bmp = Bitmap.createBitmap((w + 1) / 2, (h + 1) / 2, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            canvas.scale(0.5f, 0.5f)
-            canvas.translate(0f, -(root.height - h).toFloat())
             screenBg.draw(canvas)
             contentHost.draw(canvas)
             bmp
@@ -465,8 +506,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.resetForSession()
         onSessionChanged()
         showSnack("Signed in · music plays on this phone")
-        // The starter guide opens once after the first sign-in and never changes settings.
-        if (!AppState.settings.setupGuideDone) main.post { showSetupGuide() }
         main.removeCallbacks(resumeTick)
         main.postDelayed(resumeTick, 400L)
     }
@@ -627,14 +666,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.resetForSession()
         onSessionChanged()
         showSnack("Signed out")
-    }
-
-    fun showSetupGuide() {
-        if (!::guide.isInitialized) return
-        dismissPlaybackError()
-        guide.show()
-        guide.bringToFront()
-        updateWeather()
     }
 
     fun showWrapped() {
@@ -861,7 +892,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val s = AppState.settings
         val basePaused = !resumed || splash != null || imeBottom > 0 || sheetOpenForWeather ||
             (::player.isInitialized && player.sheetOpen) ||
-            (::guide.isInitialized && guide.isShowing()) ||
             (::wrapped.isInitialized && wrapped.isShowing()) ||
             (::login.isInitialized && login.visibility == View.VISIBLE)
         val types = if (s.weatherType == "off") emptyList() else AppState.parseWeatherTypes(s.weatherType).split(',').filter { it.isNotBlank() && it != "off" }
@@ -928,9 +958,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         updateWeather()
         if (AppState.signedIn) main.removeCallbacks(resumeTick)
         main.postDelayed(resumeTick, 500L)
-        if (resumed && AppState.signedIn && !AppState.settings.setupGuideDone && login.visibility != View.VISIBLE) {
-            showSetupGuide()
-        }
     }
 
     /** Runs one shared beat clock only while resumed, visible, playing and a tempo is known. */
@@ -940,7 +967,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val visual = settings.animations && settings.bpmPulse
         val haptic = settings.pulseHaptic && BeatHaptic.available()
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
-            (visual || haptic) && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 280f
+            (visual || haptic) && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f
         if (on) {
             BpmPulse.start(s.bpm) { controller.positionMs() }
         } else {
@@ -1109,11 +1136,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
                 wrapped.hide()
                 updateWeather()
             }
-            guide.isShowing() -> {
-                guide.hide()
-                AppState.update(JSONObject().put("setup_guide_done", true))
-                updateWeather()
-            }
             overlay != null -> dismissOverlay()
             login.visibility == View.VISIBLE -> closeLogin()
             player.isOpen -> {
@@ -1202,6 +1224,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.undoToast = null
         AppState.removeListener(settingsListener)
         runCatching { unregisterReceiver(headsetReceiver) }
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.unregisterAudioDeviceCallback(routeCallback)
+        }
+        routeResumePending?.let { main.removeCallbacks(it) }
+        routeResumePending = null
+        routePausedAtMs = 0L
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
         // Keep Rich Presence alive when the Activity closes: detach only the Settings listeners.

@@ -523,8 +523,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             .put("browser_user_agent", "Rustify Mobile")
             .put("browser_version", CLIENT_VERSION)
             .put("client_version", CLIENT_VERSION)
-            .put("client_build_number", 20708)
-            .put("native_build_number", 20708)
+            .put("client_build_number", 20808)
+            .put("native_build_number", 20808)
             .put("release_channel", "unknown")
         val data = JSONObject()
             .put("token", tokenField)
@@ -751,7 +751,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private fun presencePayload(card: Card): JSONObject {
         val activity = JSONObject()
         activity.put("name", activityName(card))
-        activity.put("type", 0)
+        // Type 2 is Listening. With name Spotify, Discord writes "Listening to Spotify".
+        activity.put("type", 2)
         activity.put("details", card.details)
         if (card.state.isNotBlank()) activity.put("state", card.state)
         val numericAppId = card.appId.toLongOrNull()
@@ -770,6 +771,9 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             activity.put("assets", assets)
         }
         activity.put("platform", "android")
+        // NAME (0): the member list reads "Listening to Spotify". This field
+        // belongs on the activity object, beside name, type, details and state.
+        activity.put("status_display_type", 0)
 
         val activities = JSONArray()
         activities.put(activity)
@@ -790,7 +794,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private fun activitySummary(card: Card): String {
         val parts = ArrayList<String>()
         parts.add("name=\"${activityName(card)}\"")
-        parts.add("type=Playing")
+        parts.add("type=Listening")
         parts.add("details=\"${card.details}\"")
         if (card.state.isNotBlank()) parts.add("state=\"${card.state}\"")
         if (card.startMs > 0L || card.endMs > 0L) {
@@ -802,6 +806,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             parts.add("large_image=omitted")
         }
         parts.add("platform=android")
+        parts.add("status_display_type=NAME")
         parts.add("status=online")
         return parts.joinToString(", ")
     }
@@ -1106,7 +1111,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val PORT = 443
         const val PATH = "/?v=10&encoding=json"
         const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        const val CLIENT_VERSION = "0.2.7.8"
+        const val CLIENT_VERSION = "0.2.8"
 
         const val OP_DISPATCH = 0
         const val OP_HEARTBEAT = 1

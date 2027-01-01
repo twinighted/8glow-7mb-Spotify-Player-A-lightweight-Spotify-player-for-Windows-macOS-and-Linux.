@@ -2,6 +2,7 @@ package io.github.twinighted.rustifymobile.ui
 
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
+import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.SongPalette
 
 /**
@@ -45,7 +46,9 @@ class PaletteWash {
         if (target.dominant == toDom && target.accent == toSec && target.base == toBase && washT >= 1f) return
         animator?.cancel()
         animator = null
-        if (!animate || !GlassMotion.wash()) {
+        // Cover-colour drift follows the VFX setting; when it is off, colours snap.
+        val driftOn = AppState.settings.vfxColorDrift && AppState.settings.glassVfxMode != "off"
+        if (!animate || !GlassMotion.wash() || !driftOn) {
             snap(target, onFrame)
             return
         }

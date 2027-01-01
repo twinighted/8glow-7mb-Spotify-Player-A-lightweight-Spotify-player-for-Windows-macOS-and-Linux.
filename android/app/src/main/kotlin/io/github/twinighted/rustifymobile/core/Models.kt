@@ -165,8 +165,28 @@ data class Settings(
     val pulseLyrics: Boolean = true,
     val pulseAllText: Boolean = false,
     val pulseThumbnail: Boolean = true,
-    /** Soft haptic tick in time with the pulse (off by default). */
-    val pulseHaptic: Boolean = false,
+    /** Soft haptic tick in time with the beat (on by default, stronger than earlier builds). */
+    val pulseHaptic: Boolean = true,
+    /** Haptic strength from light (0f) to strong (1f). */
+    val hapticStrength: Float = 0.75f,
+    /** Short haptic feedback on taps, toggles, chips, dock tabs and controls. */
+    val hapticEverywhere: Boolean = false,
+    /** Glass VFX level: \"off\", \"normal\" or \"insane\". */
+    val glassVfxMode: String = "normal",
+    /** Bass-driven art rim and glow. */
+    val vfxBassRim: Boolean = true,
+    /** Beat-bouncing dock icons. */
+    val vfxDockBounce: Boolean = true,
+    /** Soft play/pause fade. */
+    val vfxPlayFade: Boolean = true,
+    /** Cover-colour drift across the player backdrop. */
+    val vfxColorDrift: Boolean = true,
+    /** BitChord-style full player layout (off by default). */
+    val bitchordPlayer: Boolean = false,
+    /** Optional glass circle behind the BitChord transport controls. */
+    val bitchordGlassCircle: Boolean = false,
+    /** Centre the current lyric line in the lyrics panel. */
+    val lyricsCentered: Boolean = false,
     val hideTabLabels: Boolean = false,
     val weatherShader: Boolean = false,
     val weatherType: String = "off",
@@ -186,8 +206,7 @@ data class Settings(
     val discordAppId: String = DISCORD_DEFAULT_APP_ID,
     val tabHome: Boolean = true,
     val tabSearch: Boolean = true,
-    val tabLibrary: Boolean = true,
-    val setupGuideDone: Boolean = false
+    val tabLibrary: Boolean = true
 ) {
     /** Accent used for labels, outlines and glass when no song colour applies. */
     fun accentColor(fallback: Int): Int {

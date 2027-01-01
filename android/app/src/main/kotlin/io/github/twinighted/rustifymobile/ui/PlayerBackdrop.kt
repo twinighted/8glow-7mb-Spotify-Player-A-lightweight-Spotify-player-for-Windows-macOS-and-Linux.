@@ -40,6 +40,8 @@ class PlayerBackdropView(context: Context) : View(context) {
     private var cachedBase = 0
     private var cachedGlass = -1f
     private var cachedDim = -1f
+    private var cachedMode = ""
+    private var cachedVfx = -1
     private var base: LinearGradient? = null
     private var mist: LinearGradient? = null
     private var glowTop: RadialGradient? = null
@@ -178,12 +180,21 @@ class PlayerBackdropView(context: Context) : View(context) {
         val settings = AppState.settings
         val glass = settings.glassOpacity.coerceIn(0f, 0.8f)
         val dim = settings.backdropDim.coerceIn(0f, 1f)
+        val mode = settings.glassVfxMode
+        val vfxKey = (if (settings.vfxBassRim) 1 else 0) or
+            (if (settings.vfxColorDrift) 2 else 0) or
+            (if (settings.vfxPlayFade) 4 else 0)
         // 50% is the original look; lower keeps the backdrop brighter, higher darker.
         val dimK = 0.42f + dim * 1.16f
         fun dimmed(alpha: Float): Float = (alpha * dimK).coerceIn(0f, 1f)
-        val strength = (0.42f + glass * 0.62f).coerceIn(0.38f, 0.92f)
-        val dom = wash.dom
-        val sec = wash.sec
+        val vfx = when (mode) {
+            "insane" -> 1.42f
+            "off" -> 0.72f
+            else -> 1.08f
+        }
+        val strength = ((0.42f + glass * 0.62f) * vfx).coerceIn(0.30f, 1f)
+        val dom = if (mode == "insane") saturated(wash.dom, 1.28f) else wash.dom
+        val sec = if (mode == "insane") saturated(wash.sec, 1.28f) else wash.sec
         val b = wash.base
         // Dark readable veil over the full-screen art: light at the top, deep at the bottom.
         base = LinearGradient(
@@ -200,9 +211,9 @@ class PlayerBackdropView(context: Context) : View(context) {
         mist = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
-                Ui.withAlpha(Ui.lighten(dom, 0.32f), (0.16f * strength).coerceIn(0f, 0.22f)),
+                Ui.withAlpha(Ui.lighten(dom, 0.32f), (0.16f * strength).coerceIn(0f, if (mode == "insane") 0.36f else 0.24f)),
                 Color.TRANSPARENT,
-                Ui.withAlpha(sec, (0.14f * strength).coerceIn(0f, 0.20f)),
+                Ui.withAlpha(sec, (0.14f * strength).coerceIn(0f, if (mode == "insane") 0.32f else 0.22f)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.38f, 0.72f, 1f), Shader.TileMode.CLAMP
@@ -210,8 +221,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         glowTop = RadialGradient(
             w * 0.15f, h * 0.08f, w * 1.15f,
             intArrayOf(
-                Ui.withAlpha(Ui.lighten(dom, 0.26f), (0.34f * strength).coerceIn(0f, 0.46f)),
-                Ui.withAlpha(dom, (0.08f * strength).coerceIn(0f, 0.14f)),
+                Ui.withAlpha(Ui.lighten(dom, 0.26f), (0.34f * strength).coerceIn(0f, if (mode == "insane") 0.72f else 0.48f)),
+                Ui.withAlpha(dom, (0.08f * strength).coerceIn(0f, if (mode == "insane") 0.24f else 0.15f)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
@@ -219,8 +230,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         glowBottom = RadialGradient(
             w * 0.92f, h * 0.82f, w * 1.05f,
             intArrayOf(
-                Ui.withAlpha(sec, (0.22f * strength).coerceIn(0f, 0.30f)),
-                Ui.withAlpha(sec, (0.04f * strength).coerceIn(0f, 0.07f)),
+                Ui.withAlpha(sec, (0.22f * strength).coerceIn(0f, if (mode == "insane") 0.52f else 0.32f)),
+                Ui.withAlpha(sec, (0.04f * strength).coerceIn(0f, if (mode == "insane") 0.14f else 0.08f)),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
@@ -237,16 +248,23 @@ class PlayerBackdropView(context: Context) : View(context) {
             ),
             floatArrayOf(0f, 0.42f, 0.66f, 0.84f, 1f), Shader.TileMode.CLAMP
         )
-        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass; cachedDim = dim
+        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass; cachedDim = dim; cachedMode = mode; cachedVfx = vfxKey
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        val glass = AppState.settings.glassOpacity
-        val dim = AppState.settings.backdropDim.coerceIn(0f, 1f)
-        if (base == null || cachedW != w || cachedH != h || cachedDom != wash.dom || cachedSec != wash.sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim) {
+        val settings = AppState.settings
+        val glass = settings.glassOpacity
+        val dim = settings.backdropDim.coerceIn(0f, 1f)
+        val vfxKey = (if (settings.vfxBassRim) 1 else 0) or
+            (if (settings.vfxColorDrift) 2 else 0) or
+            (if (settings.vfxPlayFade) 4 else 0)
+        val mode = settings.glassVfxMode
+        val dom = if (mode == "insane") saturated(wash.dom, 1.28f) else wash.dom
+        val sec = if (mode == "insane") saturated(wash.sec, 1.28f) else wash.sec
+        if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim || cachedMode != mode || cachedVfx != vfxKey) {
             buildShaders(w, h)
         }
         canvas.drawColor(Color.BLACK)
@@ -280,6 +298,9 @@ class PlayerBackdropView(context: Context) : View(context) {
             dimPaint.color = Color.argb((idleT * 0.82f * 255f).toInt().coerceIn(0, 210), 0, 0, 0)
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), dimPaint)
         }
+        // The bass-driven rim/glow is drawn by the player's small ArtRimView over the
+        // cover art. The full-screen backdrop never redraws at beat rate, so the
+        // expensive full-screen bitmap and gradients stay static while playing.
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -293,5 +314,13 @@ class PlayerBackdropView(context: Context) : View(context) {
         wash.cancel()
         bitmap = null
         super.onDetachedFromWindow()
+    }
+
+    private fun saturated(color: Int, factor: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)
+        return Color.HSVToColor(hsv)
     }
 }

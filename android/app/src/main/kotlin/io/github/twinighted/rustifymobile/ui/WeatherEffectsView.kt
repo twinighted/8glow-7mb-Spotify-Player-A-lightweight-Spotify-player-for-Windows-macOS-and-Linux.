@@ -39,7 +39,8 @@ data class WeatherConfig(
     val lightning: Boolean = true,
     val sunMoon: Boolean = true,
     val fog: Boolean = true,
-    val songPetals: Boolean = true
+    val songPetals: Boolean = true,
+    val vfxMode: String = "normal"
 )
 
 /** Builds the weather overlay configuration from saved Settings. */
@@ -56,7 +57,8 @@ fun weatherConfigFrom(s: Settings): WeatherConfig = WeatherConfig(
     lightning = s.weatherLightning,
     sunMoon = s.weatherSunMoon,
     fog = s.weatherFog,
-    songPetals = s.weatherSongPetals
+    songPetals = s.weatherSongPetals,
+    vfxMode = s.glassVfxMode
 )
 
 /**
@@ -138,7 +140,7 @@ class WeatherEffectsView(context: Context) : View(context) {
             val old = field
             field = value
             if (old.type != value.type || old.direction != value.direction ||
-                old.sakuraTree != value.sakuraTree || old.shader != value.shader) {
+                old.sakuraTree != value.sakuraTree || old.shader != value.shader || old.vfxMode != value.vfxMode) {
                 resetField()
             } else if (old.intensity != value.intensity && value.type != "off") {
                 // Intensity changes the live particle count without restarting the field.
@@ -189,6 +191,9 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val petalPath = Path()
     private val rectTmp = RectF()
     private var fogShader: LinearGradient? = null
+    private var wetShader: LinearGradient? = null
+    private var wetW = 0
+    private var wetH = 0
     private var sunShader: RadialGradient? = null
     private var sunShaderR = 0f
     private var fogH = 0
@@ -218,6 +223,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private val particles = Array(MAX_PARTICLES) { Particle() }
+    private val treeClusters = Array(6) { FloatArray(3) }
 
     init {
         isClickable = false
@@ -251,6 +257,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         fogShader = null
+        wetShader = null
         sunShader = null
         resetField()
     }
@@ -341,17 +348,24 @@ class WeatherEffectsView(context: Context) : View(context) {
         activeCount = want
     }
 
+    private fun insane(): Boolean = config.vfxMode == "insane"
+    private fun vfxOff(): Boolean = config.vfxMode == "off"
+    private fun sizeBoost(): Float = if (insane()) 1.22f else 1f
+
     private fun targetCount(type: String): Int {
+        // Deliberately capped lower than earlier builds: each particle costs Canvas
+        // draw calls every frame. Insane mode adds depth and glow, not a flood of new particles.
         val base = when (type) {
-            "rain" -> 118
-            "snow" -> 96
-            "sakura" -> 82
-            "stars" -> 130
-            "wind" -> 70
-            "fireflies" -> 38
+            "rain" -> 96
+            "snow" -> 78
+            "sakura" -> 68
+            "stars" -> 108
+            "wind" -> 56
+            "fireflies" -> 32
             else -> 0
         }
-        return (base * config.intensity.coerceIn(0.2f, 1f)).toInt().coerceIn(10, MAX_PARTICLES)
+        val modeMul = if (insane()) 1.06f else 1f
+        return (base * modeMul * config.intensity.coerceIn(0.2f, 1f)).toInt().coerceIn(8, MAX_PARTICLES)
     }
 
     private fun speedScale(): Float = config.speed.coerceIn(0.25f, 2f)
@@ -361,6 +375,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     private fun spawn(p: Particle, randomY: Boolean = false) {
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
+        val deep = sizeBoost()
         p.state = 0
         p.stateTime = 0f
         p.landSurface = null
@@ -375,8 +390,8 @@ class WeatherEffectsView(context: Context) : View(context) {
         p.twinkle = rnd.nextFloat() * 6.2832f
         when (config.type) {
             "rain" -> {
-                p.size = (9f + rnd.nextFloat() * 17f) * dm * densityScale()
-                p.depth = 0.25f + rnd.nextFloat() * 0.75f
+                p.size = (9f + rnd.nextFloat() * 17f) * dm * densityScale() * deep
+                p.depth = (0.25f + rnd.nextFloat() * 0.75f) * (if (insane()) 1.08f else 1f).coerceAtMost(1f)
                 p.alpha = 0.25f + p.depth * 0.55f
                 if (sideFlow()) {
                     p.x = -20f * dm
@@ -391,7 +406,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 }
             }
             "snow" -> {
-                p.size = (2.2f + rnd.nextFloat() * 5.6f) * dm * densityScale()
+                p.size = (2.2f + rnd.nextFloat() * 5.6f) * dm * densityScale() * deep
                 if (rnd.nextFloat() < 0.18f) p.size *= 1.45f
                 p.alpha = 0.45f + p.depth * 0.5f
                 if (sideFlow()) {
@@ -408,7 +423,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 p.vr = (rnd.nextFloat() - 0.5f) * 70f
             }
             "sakura" -> {
-                p.size = (5.5f + rnd.nextFloat() * 7.5f) * dm * densityScale()
+                p.size = (5.5f + rnd.nextFloat() * 7.5f) * dm * densityScale() * deep
                 p.alpha = 0.7f + p.depth * 0.3f
                 val fromTree = config.sakuraTree && rnd.nextFloat() < 0.22f
                 if (fromTree) {
@@ -431,7 +446,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 p.vr = (rnd.nextFloat() - 0.5f) * 150f
             }
             "wind" -> {
-                p.size = (2.5f + rnd.nextFloat() * 5f) * dm * densityScale()
+                p.size = (2.5f + rnd.nextFloat() * 5f) * dm * densityScale() * deep
                 p.alpha = 0.35f + p.depth * 0.45f
                 if (sideFlow()) {
                     p.x = -24f * dm - rnd.nextFloat() * 80f * dm
@@ -447,7 +462,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 p.vr = (rnd.nextFloat() - 0.5f) * 190f
             }
             "stars" -> {
-                p.size = (0.8f + rnd.nextFloat() * 2.1f) * dm * densityScale()
+                p.size = (0.8f + rnd.nextFloat() * 2.1f) * dm * densityScale() * deep
                 p.x = rnd.nextFloat() * w
                 p.y = rnd.nextFloat() * h * 0.86f
                 p.alpha = 0.28f + p.depth * 0.68f
@@ -455,7 +470,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 p.vy = 0f
             }
             "fireflies" -> {
-                p.size = (1.8f + rnd.nextFloat() * 2.6f) * dm * densityScale()
+                p.size = (1.8f + rnd.nextFloat() * 2.6f) * dm * densityScale() * deep
                 p.x = rnd.nextFloat() * w
                 p.y = h * (0.30f + rnd.nextFloat() * 0.62f)
                 p.vx = (rnd.nextFloat() - 0.5f) * 26f * dm * speedScale()
@@ -708,7 +723,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun drawSunMoon(canvas: Canvas, w: Float, h: Float, opacity: Float) {
-        if (!config.sunMoon) return
+        if (!config.sunMoon || vfxOff()) return
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val day = hour in 6..18
         val cx = w - 42f * dm
@@ -752,7 +767,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun drawFog(canvas: Canvas, w: Float, h: Float, opacity: Float, strength: Float = 0.24f) {
-        if (!config.fog) return
+        if (!config.fog || vfxOff()) return
         val fogH = (h * 0.22f).toInt().coerceAtLeast(40)
         if (fogShader == null || fogH != this.fogH) {
             this.fogH = fogH
@@ -842,7 +857,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 canvas.drawLine(p.x + 4f * dm, p.y + 5f * dm, p.x + 7f * dm, p.y + 1f * dm, stroke)
             }
         }
-        if (config.wetGlass) drawWetGlass(canvas, w, h, opacity)
+        if (config.wetGlass && !vfxOff()) drawWetGlass(canvas, w, h, opacity)
         drawFog(canvas, w, h, opacity, 0.22f)
     }
 
@@ -850,12 +865,16 @@ class WeatherEffectsView(context: Context) : View(context) {
         // Soft wet-glass reflection across the lower screen and fog only.
         // No per-button overlays: the dock, chips and switches stay one clean shape.
         val bandTop = h * 0.80f
-        val sh = LinearGradient(
-            0f, bandTop, w, h,
-            intArrayOf(al(0xFFDCEEFF.toInt(), 0f), al(0xFFEAF7FF.toInt(), 0.045f * opacity), al(0xFFDCEEFF.toInt(), 0f)),
-            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
-        )
-        haze.shader = sh
+        if (wetShader == null || wetW != width || wetH != height) {
+            wetW = width
+            wetH = height
+            wetShader = LinearGradient(
+                0f, bandTop, w, h,
+                intArrayOf(al(0xFFDCEEFF.toInt(), 0f), al(0xFFEAF7FF.toInt(), 0.045f), al(0xFFDCEEFF.toInt(), 0f)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        haze.shader = wetShader
         canvas.drawRect(0f, bandTop, w, h, haze)
         haze.shader = null
         drawFog(canvas, w, h, opacity, 0.30f)
@@ -894,12 +913,15 @@ class WeatherEffectsView(context: Context) : View(context) {
                 canvas.drawLine(x - rx * r, y - ry * r, x + rx * r, y + ry * r, stroke)
                 val bx = rx * r * 0.58f
                 val by = ry * r * 0.58f
-                for (side in listOf(-0.55f, 0.55f)) {
+                var branch = -1
+                while (branch <= 1) {
+                    val side = branch * 0.55f
                     val bdx = dx * 0.72f + (-dy) * side
                     val bdy = dy * 0.72f + dx * side
                     val brx = bdx * cr - bdy * sr
                     val bry = bdx * sr + bdy * cr
                     canvas.drawLine(x + bx, y + by, x + bx + brx * r * 0.30f, y + by + bry * r * 0.30f, stroke)
+                    branch += 2
                 }
             }
             fill.color = al(0xFFFFFFFF.toInt(), alpha * 0.85f)
@@ -991,14 +1013,13 @@ class WeatherEffectsView(context: Context) : View(context) {
         val playing = isPlaying()
         val accent = accent()
         val pink = if (playing && config.songPetals) mix(0xFFFFC3D4.toInt(), accent, 0.42f) else 0xFFFFC3D4.toInt()
-        val clusterData = arrayOf(
-            floatArrayOf(baseX - 30f, baseY - treeH * 0.66f, 30f),
-            floatArrayOf(baseX + 48f, baseY - treeH * 0.78f, 34f),
-            floatArrayOf(trunkTopX - 8f, baseY - treeH * 0.94f, 42f),
-            floatArrayOf(trunkTopX - 58f, baseY - treeH * 0.86f, 31f),
-            floatArrayOf(trunkTopX + 56f, baseY - treeH * 0.88f, 33f),
-            floatArrayOf(baseX + 10f, baseY - treeH * 0.76f, 38f)
-        )
+        val clusterData = treeClusters
+        clusterData[0][0] = baseX - 30f; clusterData[0][1] = baseY - treeH * 0.66f; clusterData[0][2] = 30f
+        clusterData[1][0] = baseX + 48f; clusterData[1][1] = baseY - treeH * 0.78f; clusterData[1][2] = 34f
+        clusterData[2][0] = trunkTopX - 8f; clusterData[2][1] = baseY - treeH * 0.94f; clusterData[2][2] = 42f
+        clusterData[3][0] = trunkTopX - 58f; clusterData[3][1] = baseY - treeH * 0.86f; clusterData[3][2] = 31f
+        clusterData[4][0] = trunkTopX + 56f; clusterData[4][1] = baseY - treeH * 0.88f; clusterData[4][2] = 33f
+        clusterData[5][0] = baseX + 10f; clusterData[5][1] = baseY - treeH * 0.76f; clusterData[5][2] = 38f
         for (c in clusterData) {
             val cx = c[0] + sway * (0.55f + c[1] / h)
             val cy = c[1] + sway2 * 0.35f
@@ -1140,9 +1161,9 @@ class WeatherEffectsView(context: Context) : View(context) {
             val pulse = 0.40f + 0.60f * (0.5f + 0.5f * sin(elapsed * (1.5f + p.depth * 1.2f) + p.phase))
             val a = p.alpha * pulse * opacity
             val r = p.size
-            glow.color = al(base, a * 0.12f)
-            canvas.drawCircle(p.x, p.y, r * 5.6f, glow)
-            glow.color = al(base, a * 0.22f)
+            glow.color = al(base, a * (if (insane()) 0.18f else 0.12f))
+            canvas.drawCircle(p.x, p.y, r * (if (insane()) 7.2f else 5.6f), glow)
+            glow.color = al(base, a * (if (insane()) 0.30f else 0.22f))
             canvas.drawCircle(p.x, p.y, r * 3.0f, glow)
             fill.color = al(mix(base, Color.WHITE, 0.62f), a * 0.95f)
             canvas.drawCircle(p.x, p.y, r, fill)

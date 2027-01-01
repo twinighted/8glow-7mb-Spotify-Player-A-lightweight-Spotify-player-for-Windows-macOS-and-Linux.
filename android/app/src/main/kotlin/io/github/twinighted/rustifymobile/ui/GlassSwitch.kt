@@ -11,6 +11,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.DecelerateInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 
 class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
     var checked: Boolean = false
@@ -109,6 +110,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
 
     private fun toggle() {
+        if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
         checked = !checked
         onChange?.invoke(checked)
         animator?.cancel()

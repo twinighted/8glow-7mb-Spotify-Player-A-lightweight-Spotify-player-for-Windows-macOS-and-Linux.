@@ -4,17 +4,16 @@ import org.json.JSONObject
 
 /**
  * Builds the real Rich Presence payload from the user's "Discord card" settings
- * and the real playing song. The gateway activity type is Playing (0), so
- * Discord shows:
+ * and the real playing song. The gateway activity type is Listening (2) and
+ * the activity name is Spotify, so Discord writes the heading itself:
  *
- *   Playing Spotify             (top line; the app's registered name)
- *   <details>                   (line template, default "Listening to <song>")
- *   <state>                     (song/artist line and optional album)
+ *   Listening to Spotify        (top line; Spotify + activity type 2)
+ *   <details>                   (song title)
+ *   <state>                     (artists joined with ", ")
  *
- * The visible "Listening to ..." wording lives in details so the card still
- * reads the way the user wants. Song, artist and album always come from the
- * real track. When the cover setting is on and the track has a valid HTTPS
- * cover URL of 1..300 characters, it is sent as the activity's large image
+ * The card keeps the song on the first line and the artists below it, like the
+ * official Spotify card. When the cover setting is on and the track has a valid
+ * HTTPS cover URL of 1..300 characters, it is sent as the activity's large image
  * URL; otherwise no large image is sent and Discord shows the app icon.
  */
 object DiscordCard {
@@ -29,9 +28,9 @@ object DiscordCard {
     )
 
     data class Payload(
-        /** Main line under "Playing Spotify"; defaults to "Listening to <song>". */
+        /** First line under the heading: song title. */
         val details: String,
-        /** Song and artist line, with optional album appended. */
+        /** Second line: artists joined with ", ". */
         val state: String,
         val startSec: Long,
         val endSec: Long,
@@ -122,11 +121,11 @@ object DiscordCard {
         nowMs: Long = System.currentTimeMillis(),
         appId: String = ""
     ): Payload? {
-        val previewTop = if (appId == DISCORD_DEFAULT_APP_ID) "Playing Spotify" else "Playing <Discord app name>"
+        val previewTop = if (appId == DISCORD_DEFAULT_APP_ID) "Listening to Spotify" else "Listening to <Discord app name>"
         val song = track?.title.orEmpty().trim()
-        val artist = track?.artist.orEmpty().trim()
+        val artist = track?.artist.orEmpty().filter { !it.isISOControl() }.trim()
         val album = track?.album.orEmpty().trim()
-        if (track == null || !playing) {
+        if (track == null || song.isEmpty()) {
             val idleTemplate = o.idleText.trim()
             if (idleTemplate.isEmpty()) return null
             val expanded = expand(idleTemplate, song, artist, album)
@@ -144,18 +143,15 @@ object DiscordCard {
                 label = "idle card \"${expanded.take(40)}\""
             )
         }
-        if (song.isEmpty()) return null
-        val expandedLine = expand(o.lineTemplate, song, artist, album).ifEmpty { "Listening to $song" }
-        val detail = field(expandedLine)
+        val detail = field(song)
         if (detail.isEmpty()) return null
-        var stateText = artistLine(o, song, artist)
-        if (o.showAlbum && album.isNotEmpty()) {
-            stateText = if (stateText.isEmpty()) album else "$stateText · $album"
-        }
-        val state = field(stateText)
+        val state = field(artist)
         var startSec = 0L
         var endSec = 0L
-        if (o.showProgress && track.durationMs > 0L) {
+        // Timestamps run only while playing. On pause the card stays with the same
+        // song and artist but without timestamps, so Discord removes the moving bar;
+        // resume sends fresh timestamps from the current playback position.
+        if (playing && o.showProgress && track.durationMs > 0L) {
             val nowSec = nowMs / 1000L
             val posSec = (positionMs.coerceIn(0L, track.durationMs)) / 1000L
             startSec = (nowSec - posSec).coerceAtLeast(0L)
@@ -170,7 +166,8 @@ object DiscordCard {
             largeImage = if (o.showCoverArt) usableCoverUrl(track.artUrl) else "",
             previewTop = previewTop,
             idle = false,
-            label = "Listening to ${song.take(60)}" + if (artist.isNotEmpty()) " · ${artist.take(40)}" else ""
+            label = (if (playing) "Listening to " else "Paused on ") + song.take(60) +
+                if (artist.isNotEmpty()) " · ${artist.take(40)}" else ""
         )
     }
 }

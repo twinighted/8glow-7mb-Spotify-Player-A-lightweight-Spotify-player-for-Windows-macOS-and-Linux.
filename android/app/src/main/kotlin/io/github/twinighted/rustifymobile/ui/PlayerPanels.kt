@@ -149,6 +149,7 @@ class LyricsPanel(
     private var showLanguage = false
     private var needsRebuild = true
     private var pendingScrollIndex = -1
+    private var centered = false
 
     init {
         orientation = LinearLayout.VERTICAL
@@ -242,7 +243,9 @@ class LyricsPanel(
         this.translationOn = translationOn
         this.downloaded = downloaded
         bindHeader(track, accentColor, liked)
-        if (needsRebuild || boundLyrics !== lyrics || boundLoading != loading) {
+        val centerWanted = AppState.settings.lyricsCentered
+        if (needsRebuild || boundLyrics !== lyrics || boundLoading != loading || centered != centerWanted) {
+            centered = centerWanted
             boundLyrics = lyrics
             boundLoading = loading
             needsRebuild = false
@@ -285,11 +288,26 @@ class LyricsPanel(
         }
     }
 
+    private fun applyLineAlignment() {
+        linesColumn.gravity = if (centered) Gravity.CENTER_HORIZONTAL else Gravity.START
+        for (row in rowViews) row.gravity = if (centered) Gravity.CENTER_HORIZONTAL else Gravity.START
+        for (v in origViews) {
+            v.gravity = if (centered) Gravity.CENTER else Gravity.START
+            v.textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
+        }
+        for (v in transViews) {
+            v.gravity = if (centered) Gravity.CENTER else Gravity.START
+            v.textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
+        }
+    }
+
     private fun rebuild(lyrics: Lyrics?, loading: Boolean) {
         linesColumn.removeAllViews()
         rowViews.clear()
         origViews.clear()
         transViews.clear()
+        centered = AppState.settings.lyricsCentered
+        linesColumn.gravity = if (centered) Gravity.CENTER_HORIZONTAL else Gravity.START
         if (loading) {
             addStatus("Finding lyrics…", null)
             return
@@ -311,7 +329,7 @@ class LyricsPanel(
         for (line in items) {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.START
+                gravity = if (centered) Gravity.CENTER_HORIZONTAL else Gravity.START
                 val hp = (2f * dm).toInt()
                 val vp = (9f * dm).toInt()
                 setPadding(hp, vp, hp, vp)
@@ -326,7 +344,8 @@ class LyricsPanel(
                 typeface = Ui.font(context)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 21f)
                 setTextColor(Ui.withAlpha(Color.WHITE, 0.56f))
-                gravity = Gravity.START
+                gravity = if (centered) Gravity.CENTER else Gravity.START
+                textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
                 includeFontPadding = false
                 maxLines = 6
                 ellipsize = null
@@ -337,7 +356,8 @@ class LyricsPanel(
                 typeface = Ui.font(context)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTextColor(Ui.withAlpha(Color.WHITE, 0.44f))
-                gravity = Gravity.START
+                gravity = if (centered) Gravity.CENTER else Gravity.START
+                textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
                 includeFontPadding = false
                 maxLines = 6
                 ellipsize = null
@@ -351,6 +371,7 @@ class LyricsPanel(
             transViews.add(trans)
             linesColumn.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
+        applyLineAlignment()
     }
 
     private fun applyTranslationVisibility() {

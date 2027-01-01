@@ -13,8 +13,9 @@ import java.util.WeakHashMap
  *
  * The beat phase comes from the real playback position (not wall time), so the
  * pulse stays locked after seeks, pauses and long sessions. Tempos from 40 to
- * 280 BPM are supported. Above 200 BPM the optional haptic tick skips every
- * other beat so it stays one soft tick per actual pulse.
+ * 600 BPM are supported (click tracks and fast breakcore included). Above
+ * 200 BPM the optional haptic tick skips every other beat so it stays one
+ * soft tick per pulse pair and never turns into a buzz.
  */
 object BpmPulse {
     private val targets = WeakHashMap<View, () -> Boolean>()
@@ -44,9 +45,11 @@ object BpmPulse {
                 posted = false
                 return
             }
-            // About 30 pulses per second: smooth enough for a beat glow and half the redraw cost
-            // of a 60 Hz screen (a quarter on a 120 Hz phone).
-            if (lastPulseNs == 0L || frameTimeNanos - lastPulseNs >= PULSE_INTERVAL_NS) {
+            // About 30 pulses per second at normal tempos to keep redraw cost low; above
+            // 280 BPM (a beat shorter than about 214 ms) step up to about 60 per second so
+            // 600 BPM beats still land on time.
+            val intervalNs = if (bpm > 280f) FAST_PULSE_INTERVAL_NS else PULSE_INTERVAL_NS
+            if (lastPulseNs == 0L || frameTimeNanos - lastPulseNs >= intervalNs) {
                 lastPulseNs = frameTimeNanos
                 val position = provider?.invoke() ?: 0L
                 // Visual pulse work runs only when the visual pulse switches are on.
@@ -81,10 +84,11 @@ object BpmPulse {
         val nearBeat = (positionMs.coerceAtLeast(0L).toDouble() % beatMs) < beatMs * 0.45
         lastBeatIndex = index
         if (first || !nearBeat) return
-        // Above about 200 BPM skip every other beat so the tick stays soft and useful.
+        // Above 200 BPM skip every other beat so the tick stays one clear pulse
+        // (at 600 BPM this is one tick every 200 ms) and never becomes a buzz.
         if (bpm > 200f && index % 2L != 0L) return
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        if (nowElapsed - lastTickAtMs < 45L) return
+        if (nowElapsed - lastTickAtMs < 40L) return
         lastTickAtMs = nowElapsed
         runCatching { onBeat?.invoke() }
     }
@@ -109,7 +113,7 @@ object BpmPulse {
 
     /** Starts or updates the beat clock; any bad tempo stops it. Main thread only. */
     fun start(bpmNow: Float, position: () -> Long) {
-        if (!bpmNow.isFinite() || bpmNow < 40f || bpmNow > 280f) {
+        if (!bpmNow.isFinite() || bpmNow < MIN_BPM || bpmNow > MAX_BPM) {
             stop()
             return
         }
@@ -171,10 +175,13 @@ object BpmPulse {
     }
 
     private const val PULSE_INTERVAL_NS = 32_000_000L
+    private const val FAST_PULSE_INTERVAL_NS = 16_000_000L
+    private const val MIN_BPM = 40f
+    private const val MAX_BPM = 600f
 
     /** Smooth on-beat pulse: 1 at the beat, easing down to 0 before the next one. */
     fun pulseAt(bpmNow: Float, positionMs: Long): Float {
-        if (!bpmNow.isFinite() || bpmNow < 40f || bpmNow > 280f) return 0f
+        if (!bpmNow.isFinite() || bpmNow < MIN_BPM || bpmNow > MAX_BPM) return 0f
         val beatMs = 60_000.0 / bpmNow.toDouble()
         val phase = ((positionMs.coerceAtLeast(0L).toDouble() % beatMs) / beatMs).toFloat()
         val env = (1f - phase).coerceIn(0f, 1f)
@@ -182,5 +189,5 @@ object BpmPulse {
     }
 
     /** Beat length for tempo, clamped to the supported range. */
-    fun beatDurationMs(bpmNow: Float): Double = 60_000.0 / bpmNow.coerceIn(40f, 280f).toDouble()
+    fun beatDurationMs(bpmNow: Float): Double = 60_000.0 / bpmNow.coerceIn(MIN_BPM, MAX_BPM).toDouble()
 }

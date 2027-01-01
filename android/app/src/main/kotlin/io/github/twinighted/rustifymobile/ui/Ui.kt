@@ -329,17 +329,10 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
             canvas.drawRoundRect(rect, r, r, rim)
             rim.shader = null
         }
-        val beat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
-        if (beat > 0.01f) {
-            val saveText = canvas.save()
-            // The pill already has 14 dp side padding, so this stays inside the pill.
-            val k = 1f + 0.028f * beat.coerceIn(0f, 1f)
-            canvas.scale(k, k, w / 2f, h / 2f)
-            super.onDraw(canvas)
-            canvas.restoreToCount(saveText)
-        } else {
-            super.onDraw(canvas)
-        }
+        // Pills and chips keep their text at a fixed size. Scaling the text inside a
+        // tight pill clipped glyph edges during the beat pulse; the glass rim and glow
+        // still pulse, so the chip stays lively without cutting any letters.
+        super.onDraw(canvas)
     }
 
     override fun onAttachedToWindow() {

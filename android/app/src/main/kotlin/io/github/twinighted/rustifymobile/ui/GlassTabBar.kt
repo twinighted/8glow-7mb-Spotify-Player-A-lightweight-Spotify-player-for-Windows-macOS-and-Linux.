@@ -15,11 +15,12 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 
 /**
  * Connected glass bottom tab bar with a sliding bubble.
- * Hold or drag: the bubble follows the finger, stretches (refraction) and the
- * strip behind the bar is blurred. The blur exists only while a finger is down.
+ * Hold or drag: one clean bubble follows the finger and glides to the selected tab.
+ * No snapshot blur is captured while dragging.
  */
 class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
     private val allLabels = arrayOf("Home", "Search", "Library", "Settings")
@@ -39,8 +40,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         private set
     var accent: Int = Ui.WHITE
     var onSelect: ((Int) -> Unit)? = null
-    /** Returns a snapshot of the content strip behind this bar (same pixel size). */
-    var snapshotProvider: ((Int, Int) -> Bitmap?)? = null
     var bottomInsetPx: Int = 0
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -56,7 +55,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
     private val barRect = RectF()
     private val bubbleRect = RectF()
-    private val blurRect = RectF()
 
     private var bubbleCenterX = Float.NaN
     private var bubbleTargetX = Float.NaN
@@ -73,10 +71,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var rippleT = 0f
     private var rippleX = 0f
     private var rippleY = 0f
-    private var blurAnimator: ValueAnimator? = null
-    private var blurStrength = 0f
-    private var snapshot: Bitmap? = null
-    private var softBitmap: Bitmap? = null
     private val clipPath = android.graphics.Path()
     private var cachedW = 0
     private var cachedH = 0
@@ -92,6 +86,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var cachedBubbleLeft = Float.NaN
     private var cachedBubbleRight = Float.NaN
     private var cachedBubbleAccent = 0
+    private var cachedSeeThrough = false
 
     init {
         isClickable = true
@@ -264,10 +259,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        snapshot?.recycle()
-        snapshot = null
-        softBitmap?.let { if (!it.isRecycled) it.recycle() }
-        softBitmap = null
         bodyShader = null
         bubbleReady = false
         bubbleTargetX = Float.NaN
@@ -369,34 +360,15 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val outline = AppState.settings.outlineOpacity
         val glass = AppState.settings.glassOpacity
         val clear = AppState.settings.transparentGlass
-        val bubbleHidden = AppState.settings.tabBubbleTransparent
-        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val seeThrough = AppState.settings.tabBubbleTransparent
+        val vfxOn = AppState.settings.animations && AppState.settings.bpmPulse && AppState.settings.glassVfxMode != "off"
+        val pulse = if (vfxOn) BpmPulse.value else 0f
         val innerLeft = barRect.left + 4f * dm
         val cw = cellWidth()
 
-        // 1) Blurred live backdrop, only while touching.
-        val bmp = snapshot
-        if (!bubbleHidden && touching && bmp != null && !bmp.isRecycled && blurStrength > 0.01f) {
-            val save = canvas.save()
-            clipPath.reset()
-            clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
-            canvas.clipPath(clipPath)
-            val offset = ((bubbleCenterX - bubbleTargetX) * 0.12f).coerceIn(-18f * dm, 18f * dm)
-            blurRect.set(barRect.left + offset, barRect.top, barRect.right + offset, barRect.bottom)
-            // Cheap cached frosted blur: one tiny bilinear downsample (no RenderNode or
-            // RenderEffect), so dock redraws cannot smear or leave shape artifacts.
-            val soft = softBitmap ?: runCatching {
-                Bitmap.createScaledBitmap(bmp, maxOf(2, width / 26), maxOf(2, height / 26), true)
-            }.getOrNull()?.also { softBitmap = it }
-            if (soft != null && !soft.isRecycled) {
-                fill.alpha = (255 * blurStrength).toInt().coerceIn(0, 255)
-                canvas.drawBitmap(soft, null, blurRect, fill)
-                fill.alpha = 255
-            }
-            canvas.restoreToCount(save)
-        }
-
-        // 2) Glass body. The static shaders and clip path are rebuilt only when size, accent or glass changes.
+        // 2) Glass body. The old drag-time snapshot blur is gone: it drew a pale
+        // rectangle behind the moving bubble and made the circle look split.
+        // The bar now keeps one clean bubble that glides with the finger. The static shaders and clip path are rebuilt only when size, accent or glass changes.
         if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
             cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
             if (clear) {
@@ -488,14 +460,28 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val bcy = barRect.top + 6f * dm + bubbleH / 2f
         bubbleRect.set(bx - bw / 2f, bcy - bh / 2f, bx + bw / 2f, bcy + bh / 2f)
         val br = bh / 2f
-        if (!bubbleHidden) {
-            glowPaint.color = Ui.withAlpha(accent, (0.22f + 0.12f * blurStrength + 0.24f * pulse + 0.12f * breath * (0.4f + glass)).coerceIn(0f, 0.60f))
-            canvas.drawRoundRect(bx - bw / 2f - 3f * dm, bubbleRect.top - 3f * dm, bx + bw / 2f + 3f * dm, bubbleRect.bottom + 3f * dm, br + 3f * dm, br + 3f * dm, glowPaint)
-            if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right) {
-                cachedBubbleAccent = accent
-                cachedBubbleLeft = bubbleRect.left
-                cachedBubbleRight = bubbleRect.right
-                bubblePaintShader = LinearGradient(
+        val glowAlpha = if (seeThrough) (0.08f + 0.10f * pulse).coerceIn(0f, 0.20f)
+        else (0.22f + 0.24f * pulse + 0.12f * breath * (0.4f + glass)).coerceIn(0f, 0.60f)
+        glowPaint.color = Ui.withAlpha(accent, glowAlpha)
+        canvas.drawRoundRect(bx - bw / 2f - 3f * dm, bubbleRect.top - 3f * dm, bx + bw / 2f + 3f * dm, bubbleRect.bottom + 3f * dm, br + 3f * dm, br + 3f * dm, glowPaint)
+        if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right || cachedSeeThrough != seeThrough) {
+            cachedBubbleAccent = accent
+            cachedBubbleLeft = bubbleRect.left
+            cachedBubbleRight = bubbleRect.right
+            cachedSeeThrough = seeThrough
+            bubblePaintShader = if (seeThrough) {
+                // Transparent mode: a see-through glass circle, never an opaque disc.
+                LinearGradient(
+                    bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
+                    intArrayOf(
+                        Ui.withAlpha(Color.WHITE, 0.14f),
+                        Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.25f), 0.08f),
+                        Ui.withAlpha(Color.WHITE, 0.05f)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+            } else {
+                LinearGradient(
                     bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
                     intArrayOf(
                         Ui.withAlpha(Ui.lighten(accent, 0.42f), 0.92f),
@@ -504,19 +490,23 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                     ),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
-                bubbleRimShader = LinearGradient(
-                    bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
-                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.95f), Ui.withAlpha(Color.WHITE, 0.25f), Ui.withAlpha(Color.WHITE, 0.75f)),
-                    null, Shader.TileMode.CLAMP
-                )
             }
-            bubblePaint.shader = bubblePaintShader
-            canvas.drawRoundRect(bubbleRect, br, br, bubblePaint)
-            bubblePaint.shader = null
+            bubbleRimShader = LinearGradient(
+                bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Color.WHITE, if (seeThrough) 0.62f else 0.95f),
+                    Ui.withAlpha(Color.WHITE, if (seeThrough) 0.14f else 0.25f),
+                    Ui.withAlpha(if (seeThrough) Ui.lighten(accent, 0.4f) else Color.WHITE, if (seeThrough) 0.48f else 0.75f)
+                ),
+                null, Shader.TileMode.CLAMP
+            )
         }
+        bubblePaint.shader = bubblePaintShader
+        canvas.drawRoundRect(bubbleRect, br, br, bubblePaint)
+        bubblePaint.shader = null
         // Idle slow sheen inside the active bubble: a soft moving gradient drawn
         // directly in the rounded bubble rect (no clip path, no rotation).
-        if (!bubbleHidden && idleOn && GlassMotion.ripple()) {
+        if (!seeThrough && idleOn && GlassMotion.ripple()) {
             val period = 5.2f
             val phase = ((idleT % period) / period).coerceIn(0.02f, 0.98f)
             val sheenAlpha = (0.14f + glass * 0.16f).coerceIn(0f, 0.28f)
@@ -531,24 +521,22 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             glowPaint.shader = null
         }
         // One clean bubble rim (no second ring or inner shimmer circle).
-        if (!bubbleHidden) {
-            bubbleRim.strokeWidth = (1.5f + 0.6f * pulse) * dm
-            if (pulse > 0.01f) {
-                bubbleRim.shader = null
-                bubbleRim.color = Ui.mix(
-                    Ui.withAlpha(Color.WHITE, (0.88f * outline).coerceIn(0f, 0.9f)),
-                    Ui.withAlpha(accent, (0.55f * pulse).coerceIn(0f, 0.65f)),
-                    0.5f
-                )
-            } else {
-                bubbleRim.shader = bubbleRimShader
-            }
-            canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
+        bubbleRim.strokeWidth = (1.5f + 0.6f * pulse) * dm
+        if (pulse > 0.01f) {
             bubbleRim.shader = null
-            bubbleRim.color = Color.WHITE
+            bubbleRim.color = Ui.mix(
+                Ui.withAlpha(Color.WHITE, (0.88f * outline).coerceIn(0f, 0.9f)),
+                Ui.withAlpha(accent, (0.55f * pulse).coerceIn(0f, 0.65f)),
+                0.5f
+            )
+        } else {
+            bubbleRim.shader = bubbleRimShader
         }
+        canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
+        bubbleRim.shader = null
+        bubbleRim.color = Color.WHITE
         // Expanding light ripple from the touched tab.
-        if (!bubbleHidden && rippleT > 0.001f && rippleT < 0.999f) {
+        if (!seeThrough && rippleT > 0.001f && rippleT < 0.999f) {
             val rt = rippleT.coerceIn(0f, 1f)
             val maxR = Math.max(cw, bubbleH) * 0.62f
             val rr = (10f * dm) + maxR * rt
@@ -558,39 +546,32 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             canvas.drawCircle(rippleX, rippleY, rr, glowPaint)
             glowPaint.style = Paint.Style.FILL
         }
-        // Moving specular streak inside the bubble while dragging.
-        if (!bubbleHidden && touching && blurStrength > 0.02f) {
-            val streakX = bubbleRect.left + bubbleRect.width() * 0.3f + (bubbleRect.width() * 0.4f) * blurStrength
-            glowPaint.color = Ui.withAlpha(Color.WHITE, 0.20f * blurStrength)
-            canvas.drawRoundRect(streakX - 10f * dm, bubbleRect.top + 4f * dm, streakX + 10f * dm, bubbleRect.bottom - 4f * dm, 10f * dm, 10f * dm, glowPaint)
-        }
-
         // 4) Tabs. Icons and labels use the configured visible screen list.
         for (i in screens.indices) {
             val cx = innerLeft + cw * (i + 0.5f)
             val cy = barRect.centerY()
             val isSelected = i == selected
-            // With the glass circle hidden, the active icon and label carry the accent
-            // colour plus a soft glow, so the selected tab stays clearly readable.
-            val selectedInk = if (bubbleHidden) Ui.mix(accent, Color.WHITE, 0.45f) else Color.WHITE
+            // Transparent mode keeps a see-through circle, so the active tab uses
+            // lighter ink for readability without any solid disc or radial blob.
+            val selectedInk = if (seeThrough) Ui.mix(accent, Color.WHITE, 0.45f) else Color.WHITE
             val iconColor = if (isSelected) selectedInk else Ui.withAlpha(Color.WHITE, 0.72f)
             val iconY = if (hideLabels) cy else cy - 9f * dm
-            if (bubbleHidden && isSelected) {
-                // Transparent mode: no hard disc at all, only a soft radial accent glow.
-                val g = (0.28f + 0.12f * pulse).coerceIn(0f, 0.42f)
-                val r = 30f * dm
-                glowPaint.shader = android.graphics.RadialGradient(
-                    cx, iconY, r,
-                    intArrayOf(Ui.withAlpha(accent, g), Ui.withAlpha(accent, g * 0.35f), Ui.withAlpha(accent, 0f)),
-                    floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
-                )
-                canvas.drawCircle(cx, iconY, r, glowPaint)
-                glowPaint.shader = null
-            }
             iconPaint.color = iconColor
-            Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
+            val bounce = if (vfxOn && AppState.settings.vfxDockBounce) {
+                val amp = if (AppState.settings.glassVfxMode == "insane") 0.07f else 0.045f
+                BpmPulse.value * amp
+            } else 0f
+            if (isSelected && bounce > 0.001f) {
+                val saveIcon = canvas.save()
+                val k = 1f + bounce
+                canvas.scale(k, k, cx, iconY)
+                Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
+                canvas.restoreToCount(saveIcon)
+            } else {
+                Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
+            }
             if (!hideLabels) {
-                val selectedLabelColor = if (bubbleHidden) selectedInk else Color.WHITE
+                val selectedLabelColor = if (seeThrough) selectedInk else Color.WHITE
                 val base = if (isSelected) selectedLabelColor else Ui.withAlpha(Color.WHITE, 0.68f)
                 val s = AppState.settings
                 val pulse = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
@@ -625,22 +606,23 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 touchStartX = event.x
                 lastTouchX = event.x
                 bubbleAnimator?.cancel()
-                startBlur()
+                if (AppState.settings.hapticEverywhere && AppState.settings.animations) {
+                    runCatching { BeatHaptic.tick() }
+                }
                 startPressFeedback(event.x, event.y)
                 moveBubble(event.x)
                 return true
             }
             MotionEvent.ACTION_MOVE -> if (touching) {
-                val dx = event.x - lastTouchX
-                bubbleStretch = (1f + Math.min(0.24f, Math.abs(dx) / (110f * dm))).coerceIn(1f, 1.24f)
                 lastTouchX = event.x
+                // Keep one clean bubble: no stretch, no split, no snapshot blob.
+                bubbleStretch = 1f
                 moveBubble(event.x)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (touching) {
                 touching = false
                 bubbleStretch = 1f
                 endPressFeedback()
-                endBlur()
                 val target = if (event.actionMasked == MotionEvent.ACTION_UP) tabIndexAt(event.x) else selected
                 val wasTap = Math.abs(event.x - touchStartX) < 12f * dm
                 if (target != selected && target in screens.indices && (wasTap || Math.abs(event.x - touchStartX) > 24f * dm)) {
@@ -718,48 +700,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         invalidate()
     }
 
-    private fun startBlur() {
-        val w = width
-        val h = height
-        if (w > 0 && h > 0 && snapshot == null) {
-            snapshot = snapshotProvider?.invoke(w, h)
-            softBitmap?.let { if (!it.isRecycled) it.recycle() }
-            softBitmap = null
-        }
-        if (snapshot == null) return
-        blurAnimator?.cancel()
-        blurAnimator = ValueAnimator.ofFloat(blurStrength, 1f).apply {
-            duration = GlassMotion.duration(170L)
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                blurStrength = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    private fun endBlur() {
-        blurAnimator?.cancel()
-        blurAnimator = ValueAnimator.ofFloat(blurStrength, 0f).apply {
-            duration = GlassMotion.duration(150L)
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                blurStrength = it.animatedValue as Float
-                if (blurStrength <= 0.01f) releaseSnapshot()
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    private fun releaseSnapshot() {
-        snapshot?.let { if (!it.isRecycled) it.recycle() }
-        snapshot = null
-        softBitmap?.let { if (!it.isRecycled) it.recycle() }
-        softBitmap = null
-    }
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this)
@@ -781,13 +721,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         bubbleAnimator?.cancel(); bubbleAnimator = null
         pressAnimator?.cancel(); pressAnimator = null
         rippleAnimator?.cancel(); rippleAnimator = null
-        blurAnimator?.cancel(); blurAnimator = null
         pressT = 0f
         rippleT = 0f
-        blurStrength = 0f
         bubbleStretch = 1f
         touching = false
-        releaseSnapshot()
     }
 
     override fun onDetachedFromWindow() {

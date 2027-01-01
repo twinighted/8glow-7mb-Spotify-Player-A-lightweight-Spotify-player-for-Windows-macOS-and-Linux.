@@ -32,6 +32,7 @@ class SongBackgroundView(context: Context) : View(context) {
     private var cachedSec = 0
     private var cachedBase = 0
     private var cachedGlass = -1f
+    private var cachedMode = ""
 
     // Shared animated palette wash state.
     private val wash = PaletteWash()
@@ -95,10 +96,16 @@ class SongBackgroundView(context: Context) : View(context) {
     private fun buildShaders(w: Int, h: Int) {
         val s = AppState.settings
         val glass = s.glassOpacity.coerceIn(0f, 0.8f)
+        val mode = s.glassVfxMode
+        val vfx = when (mode) {
+            "insane" -> 1.40f
+            "off" -> 0.70f
+            else -> 1.06f
+        }
         // Animated overlay strength follows the Glass & overlay transparency value.
-        val strength = (0.42f + glass * 0.62f).coerceIn(0.38f, 0.92f)
-        val dom = wash.dom
-        val sec = wash.sec
+        val strength = ((0.42f + glass * 0.62f) * vfx).coerceIn(0.28f, 1f)
+        val dom = if (mode == "insane") saturated(wash.dom, 1.26f) else wash.dom
+        val sec = if (mode == "insane") saturated(wash.sec, 1.26f) else wash.sec
         val b = wash.base
         val top = Ui.mix(b, dom, (0.34f * strength).coerceIn(0f, 0.55f))
         val mid = Ui.mix(b, Color.BLACK, 0.28f)
@@ -134,15 +141,19 @@ class SongBackgroundView(context: Context) : View(context) {
             ),
             null, Shader.TileMode.CLAMP
         )
-        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass
+        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass; cachedMode = mode
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        val glass = AppState.settings.glassOpacity
-        if (base == null || cachedW != w || cachedH != h || cachedDom != wash.dom || cachedSec != wash.sec || cachedBase != wash.base || cachedGlass != glass) {
+        val settings = AppState.settings
+        val glass = settings.glassOpacity
+        val mode = settings.glassVfxMode
+        val dom = if (mode == "insane") saturated(wash.dom, 1.26f) else wash.dom
+        val sec = if (mode == "insane") saturated(wash.sec, 1.26f) else wash.sec
+        if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedMode != mode) {
             buildShaders(w, h)
         }
         canvas.drawColor(Color.BLACK)
@@ -182,5 +193,13 @@ class SongBackgroundView(context: Context) : View(context) {
         idleAnimator?.cancel()
         idleAnimator = null
         super.onDetachedFromWindow()
+    }
+
+    private fun saturated(color: Int, factor: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)
+        return Color.HSVToColor(hsv)
     }
 }

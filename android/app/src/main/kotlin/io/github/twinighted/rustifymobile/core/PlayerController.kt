@@ -289,7 +289,7 @@ class PlayerController(private val app: RustifyApp) {
         updateWrapped(prevTrack, next, trackChanged, playingChanged)
         if (trackChanged && next.isPlaying && next.track != null) app.store.historyCleared = false
         if (trackChanged || playingChanged || seekDetected) saveResumeState()
-        if ((trackChanged || playingChanged) && AppState.discordRuntimeOn) DiscordGatewayPresence.onPlaybackChanged(next, AppState.signedIn)
+        if ((trackChanged || playingChanged || seekDetected) && AppState.discordRuntimeOn) DiscordGatewayPresence.onPlaybackChanged(next, AppState.signedIn)
         val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
         if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()

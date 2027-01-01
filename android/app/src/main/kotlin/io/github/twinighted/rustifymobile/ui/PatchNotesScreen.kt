@@ -1,0 +1,367 @@
+package io.github.twinighted.rustifymobile.ui
+
+import android.app.Dialog
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+
+/**
+ * In-app patch notes page. Lists every shipped version from 0.2.8 down to 0.2.3.
+ * Each version shows four score tiles (UI, Stability, Interconnectivity and
+ * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
+ * about what changed in that area. Builds platform views only.
+ */
+object PatchNotesScreen {
+    private data class Metric(
+        val key: String,
+        val label: String,
+        val icon: String,
+        val percent: Int,
+        val note: String
+    )
+
+    private data class Release(
+        val version: String,
+        val summary: String,
+        val metrics: List<Metric>,
+        val knownIssues: List<String> = emptyList()
+    )
+
+    private fun m(key: String, percent: Int, note: String): Metric = when (key) {
+        "ui" -> Metric(key, "UI", "globe", percent, note)
+        "stability" -> Metric(key, "Stability", "check", percent, note)
+        "interconnectivity" -> Metric(key, "Interconnectivity", "share", percent, note)
+        else -> Metric("performance", "Performance", "star", percent, note)
+    }
+
+    private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.8",
+            summary = "Official Spotify Listening card, Glass VFX modes, haptics up to 600 BPM, optional BitChord player style, patch notes page and UI fixes.",
+            metrics = listOf(
+                m("ui", 88, "Adds Glass VFX modes, the optional BitChord player style, centred lyrics, haptic strength controls and this patch notes page."),
+                m("stability", 86, "Fixes the tab glass circle drag, the lyrics chip clipping during the pulse and clean pause and resume when audio output changes."),
+                m("interconnectivity", 72, "Discord now shows the official Spotify Listening card with song title, artists, cover art and a moving time bar."),
+                m("performance", 80, "Cuts cover decoding to display size, stops hidden animations and keeps blur to the bottom strip; phone measurements are still needed.")
+            ),
+            knownIssues = listOf(
+                "Real phone CPU and RAM readings for 0.2.8 are not measured yet. The 0.2.7.8 baseline was 38 to 61 percent on-screen playback and 86 to 137 MB.",
+                "The live Discord card, the BitChord player style and the audio output switch still need a phone check.",
+                "Items moved to 0.2.8.1 are not started: local music Library, glass logo icon picker, start page picker, Quick startup, second rain design and strip blur behind the tab bar."
+            )
+        ),
+        Release(
+            version = "0.2.7.8",
+            summary = "Discord gateway login fixed with OAuth2 PKCE and Bearer token, and the old native SDK path removed.",
+            metrics = listOf(
+                m("ui", 60, "Keeps the existing glass interface and updates Settings and diagnostics text for the OAuth flow."),
+                m("stability", 90, "Fixes the Discord gateway 4004 login failure and removes the old native SDK path, jars, service and :discord process."),
+                m("interconnectivity", 92, "Uses OAuth2 PKCE with scopes openid sdk.social_layer_presence, sends the token as a Bearer token on gateway v10, refreshes near expiry and retries once after a close code."),
+                m("performance", 66, "Removes the old Discord SDK load and keeps all gateway network work on background daemon threads.")
+            )
+        ),
+        Release(
+            version = "0.2.7.7",
+            summary = "Discord Rich Presence moved to a main-process Kotlin gateway WebSocket client.",
+            metrics = listOf(
+                m("ui", 58, "Renames Settings and diagnostics text for the gateway client; card content stays the same."),
+                m("stability", 84, "Fixes the 0.2.7.6 freeze by removing the bound :discord service and transparent host Activity from the active path."),
+                m("interconnectivity", 86, "Moves Rich Presence to a main-process Kotlin WebSocket client written from Discord's gateway protocol documentation, with heartbeats and backoff."),
+                m("performance", 70, "Avoids starting any Discord work at app startup and runs only while sharing is on and a card is active.")
+            )
+        ),
+        Release(
+            version = "0.2.7.6",
+            summary = "Discord card kept alive when the app moves to the background.",
+            metrics = listOf(
+                m("ui", 50, "No visual changes."),
+                m("stability", 78, "Keeps the Discord card alive when the app moves to the background by binding from the application context and skipping clear and unbind on pause, stop and destroy."),
+                m("interconnectivity", 75, "Stops the card vanishing after the app leaves the foreground; cover art is sent as the large image when it is a short HTTPS link."),
+                m("performance", 55, "Removes unnecessary Discord disconnect work on every activity pause and stop.")
+            )
+        ),
+        Release(
+            version = "0.2.7.5",
+            summary = "Discord Activity name call fixed for the isolated process.",
+            metrics = listOf(
+                m("ui", 45, "Adds a small saved last-step marker to diagnostics."),
+                m("stability", 80, "Fixes the :discord process abort in 0.2.7.4 by passing the Activity name with the correct C ABI in Discord_Activity_SetName."),
+                m("interconnectivity", 68, "Allows the SDK card send to complete instead of stopping before the card is sent; a single retry runs, never a loop."),
+                m("performance", 45, "No change.")
+            )
+        ),
+        Release(
+            version = "0.2.7.4",
+            summary = "Signed-in Discord SDK client made primary with extra send diagnostics.",
+            metrics = listOf(
+                m("ui", 40, "Adds send path, client status and activity field diagnostics."),
+                m("stability", 48, "Makes the signed-in SDK client primary and local RPC only a fallback; a native abort still stops the card in this build."),
+                m("interconnectivity", 62, "Waits for Status::Ready before sending and validates activity fields."),
+                m("performance", 42, "No change.")
+            )
+        ),
+        Release(
+            version = "0.2.7.3",
+            summary = "Discord card send path repaired with callback diagnostics.",
+            metrics = listOf(
+                m("ui", 40, "Adds callback result and error code diagnostics."),
+                m("stability", 52, "Fixes the card send path; local RPC is tried first with the signed-in client as fallback."),
+                m("interconnectivity", 58, "Sends Playing activity with Listening text, Android platform and Unix-second timestamps; raw cover URLs are omitted."),
+                m("performance", 42, "No change.")
+            )
+        ),
+        Release(
+            version = "0.2.7.2",
+            summary = "Discord SDK moved into a separate :discord process.",
+            metrics = listOf(
+                m("ui", 35, "Adds an honest status line when the isolated Discord process stops."),
+                m("stability", 50, "Isolates the Discord SDK in its own :discord process so a crash there does not stop the music app."),
+                m("interconnectivity", 48, "Starts the :discord process only from the Share playing song switch."),
+                m("performance", 48, "No Discord SDK load at cold start.")
+            )
+        ),
+        Release(
+            version = "0.2.7.1",
+            summary = "Launch crash fixed with lazy Discord SDK loading.",
+            metrics = listOf(
+                m("ui", 30, "No visual changes."),
+                m("stability", 58, "Fixes the launch crash by lazy-loading the Discord SDK and bundling the WebRTC helper jar."),
+                m("interconnectivity", 42, "Continues the first Discord Rich Presence path with the SDK loaded on demand."),
+                m("performance", 40, "Delays native SDK load until sharing is requested.")
+            )
+        ),
+        Release(
+            version = "0.2.7",
+            summary = "First Discord Rich Presence path, card customisation and player polish.",
+            metrics = listOf(
+                m("ui", 72, "Adds Discord card customisation, sleep timer moon, queue gestures, list improvements and clip fixes."),
+                m("stability", 64, "Improves button pulses, lyrics pulse clipping and Wrapped counters."),
+                m("interconnectivity", 60, "Adds the first real Discord Rich Presence path through the Discord Social SDK."),
+                m("performance", 52, "Adds compact Wrapped storage and avoids timers while paused or stopped.")
+            )
+        ),
+        Release(
+            version = "0.2.6",
+            summary = "Full-player backdrop, first settings round, Weather pack, Wrapped and many fixes.",
+            metrics = listOf(
+                m("ui", 78, "Adds full-player art backdrop, glass-circle choice, closing tabs, Weather pack, Wrapped, mini-player morph, translated lyrics, BPM outlines and clear glass."),
+                m("stability", 70, "Fixes haptics, text clipping, dock bubble, weather chips and Android 16 service behaviour."),
+                m("interconnectivity", 55, "Adds Spotify pairing login, catalog through Pathfinder, lyrics and a Discord connection card."),
+                m("performance", 58, "Decodes cover art at display size, stops hidden animation and keeps blur to the bottom strip.")
+            )
+        ),
+        Release(
+            version = "0.2.5",
+            summary = "Player and settings polish with better caching.",
+            metrics = listOf(
+                m("ui", 60, "Polishes the glass player, mini player, Settings cards and list layouts."),
+                m("stability", 55, "Improves playback recovery after network errors and reduces repeated retry stalls."),
+                m("interconnectivity", 48, "Caches Spotify catalog responses and lyrics to cut repeat requests."),
+                m("performance", 46, "Adds an artwork memory cache and smaller downsampled cover bitmaps.")
+            )
+        ),
+        Release(
+            version = "0.2.4",
+            summary = "Sign-in, playback and cache reliability round.",
+            metrics = listOf(
+                m("ui", 48, "Adds clearer Settings rows and a compact player layout."),
+                m("stability", 50, "Fixes sign-in token refresh and on-device playback resume after interruptions."),
+                m("interconnectivity", 44, "Improves token refresh and Spotify Web API request retries."),
+                m("performance", 38, "Adds a disk cache for streamed songs and album art.")
+            )
+        ),
+        Release(
+            version = "0.2.3",
+            summary = "First public Android build of Rustify Mobile.",
+            metrics = listOf(
+                m("ui", 42, "First Android build with the glass player, Home, Search, Library and Settings."),
+                m("stability", 38, "Core on-device playback, Spotify sign-in and catalog browsing work; later builds harden network and service handling."),
+                m("interconnectivity", 35, "Connects to Spotify with PKCE sign-in and the Web API."),
+                m("performance", 30, "First Rust JNI core with playback and basic cache.")
+            )
+        )
+    )
+
+    /** Opens the patch notes as a full-screen in-app page. */
+    fun show(context: Context, accent: Int) {
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val dm = context.resources.displayMetrics.density
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
+
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding((16f * dm).toInt(), (28f * dm).toInt(), (16f * dm).toInt(), (18f * dm).toInt())
+        }
+        val head = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8f * dm).toInt())
+        }
+        val back = GlassButton(context).apply {
+            configure("back", null, 42f, false, accent, 19f)
+            contentDescription = "Close patch notes"
+            action = { dialog.dismiss() }
+        }
+        head.addView(back)
+        val headCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((10f * dm).toInt(), 0, 0, 0)
+        }
+        headCol.addView(Ui.label(context, "Patch notes", 24f, Color.WHITE))
+        headCol.addView(Ui.label(context, "Every shipped version, newest first", 12.5f, Color.WHITE, 0.66f))
+        head.addView(headCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        column.addView(head)
+
+        val scroll = ScrollView(context).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, (12f * dm).toInt())
+        }
+        for (release in releases) list.addView(releaseCard(context, accent, release), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (12f * dm).toInt() })
+        scroll.addView(list)
+        column.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
+    private fun releaseCard(context: Context, accent: Int, release: Release): View {
+        val dm = context.resources.displayMetrics.density
+        val card = GlassCard(context).apply {
+            cornerDp = 24f
+            this.accent = accent
+        }
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (14f * dm).toInt()
+            setPadding(p, (12f * dm).toInt(), p, (12f * dm).toInt())
+        }
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(Ui.label(context, "Version ${release.version}", 18f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (release.knownIssues.isNotEmpty()) {
+            val badge = TextView(context).apply {
+                text = "Current"
+                textSize = 10f * Ui.textScale
+                setTextColor(Color.WHITE)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setPadding((7f * dm).toInt(), (2f * dm).toInt(), (7f * dm).toInt(), (2f * dm).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 20f * dm
+                    setColor(accent)
+                }
+            }
+            titleRow.addView(badge)
+        }
+        col.addView(titleRow)
+        col.addView(Ui.label(context, release.summary, 12.5f, Color.WHITE, 0.68f).apply {
+            maxLines = 6
+            ellipsize = null
+            setLineSpacing(1f * dm, 1f)
+            setPadding(0, (2f * dm).toInt(), 0, (8f * dm).toInt())
+        })
+
+        val noteView = Ui.label(context, "Tap an icon to read what changed.", 12f, Color.WHITE, 0.72f).apply {
+            maxLines = 5
+            ellipsize = null
+            setLineSpacing(1f * dm, 1f)
+            setPadding((2f * dm).toInt(), (8f * dm).toInt(), (2f * dm).toInt(), 0)
+        }
+
+        val tiles = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (metric in release.metrics) {
+            val tile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            val btn = GlassButton(context).apply {
+                configure(metric.icon, null, 42f, false, accent, 18f)
+                contentDescription = "${release.version} ${metric.label}: ${metric.percent} percent"
+                action = {
+                    noteView.text = "${metric.label} ${metric.percent}% · ${metric.note}"
+                    noteView.setTextColor(Color.WHITE)
+                }
+            }
+            tile.addView(btn, LinearLayout.LayoutParams((42f * dm).toInt(), (42f * dm).toInt()))
+            tile.addView(Ui.label(context, metric.label, 9.5f, Color.WHITE, 0.78f).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setPadding(0, (3f * dm).toInt(), 0, (3f * dm).toInt())
+            })
+            val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = metric.percent.coerceIn(0, 100)
+                progressTintList = ColorStateList.valueOf(accent)
+                progressBackgroundTintList = ColorStateList.valueOf(Color.argb(48, 255, 255, 255))
+                contentDescription = "${metric.label} score ${metric.percent} percent"
+            }
+            tile.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (5f * dm).toInt().coerceAtLeast(3)))
+            tile.addView(Ui.label(context, "${metric.percent}%", 9f, Color.WHITE, 0.58f).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, (1f * dm).toInt(), 0, 0)
+            })
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp.setMargins((2f * dm).toInt(), 0, (2f * dm).toInt(), 0)
+            tiles.addView(tile, lp)
+        }
+        col.addView(tiles)
+        col.addView(noteView)
+
+        if (release.knownIssues.isNotEmpty()) {
+            val issueCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = (10f * dm).toInt()
+                setPadding(p, (8f * dm).toInt(), p, (8f * dm).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 14f * dm
+                    setColor(Color.argb(26, 239, 68, 68))
+                    setStroke((1f * dm).toInt().coerceAtLeast(1), Color.argb(110, 239, 68, 68))
+                }
+            }
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = (8f * dm).toInt()
+            issueCol.addView(Ui.label(context, "Not working yet / known issues", 13.5f, Color.WHITE))
+            for (issue in release.knownIssues) {
+                issueCol.addView(Ui.label(context, "• $issue", 12f, Color.WHITE, 0.78f).apply {
+                    maxLines = 8
+                    ellipsize = null
+                    setLineSpacing(1f * dm, 1f)
+                    setPadding(0, (3f * dm).toInt(), 0, 0)
+                })
+            }
+            col.addView(issueCol, lp)
+        }
+        card.addView(col, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        return card
+    }
+}
