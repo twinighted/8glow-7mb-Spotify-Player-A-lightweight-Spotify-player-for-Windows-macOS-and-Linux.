@@ -3,6 +3,8 @@ package io.github.twinighted.rustifymobile.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -20,10 +22,75 @@ import io.github.twinighted.rustifymobile.core.Track
 internal fun nowPlayingUri(activity: MainActivity): String? =
     (activity.application as io.github.twinighted.rustifymobile.RustifyApp).controller.state.track?.uri
 
+/**
+ * Top scrim that fades the list content under the status bar. Drawn only over the
+ * status bar and a short strip below it; it never takes touches and costs one rect.
+ */
+internal class TopFadeOverlay(context: Context) : View(context) {
+    private val dm = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var shader: LinearGradient? = null
+    private var scrollPx = 0
+    var topInsetPx: Int = 0
+
+    init {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setWillNotDraw(false)
+    }
+
+    fun refreshLayout() {
+        val lp = layoutParams
+        if (lp != null) {
+            val h = topInsetPx + (28f * dm).toInt()
+            if (lp.height != h) {
+                lp.height = h
+                layoutParams = lp
+            }
+        }
+        shader = null
+        invalidate()
+    }
+
+    /** Fade appears only once the list scrolls, so a resting header stays undimmed. */
+    fun setScroll(scroll: Int) {
+        if (scroll != scrollPx) {
+            scrollPx = scroll
+            invalidate()
+        }
+    }
+
+    private fun gradientFor(h: Float): LinearGradient = LinearGradient(
+        0f, 0f, 0f, h,
+        intArrayOf(0xF5000000.toInt(), 0xE8000000.toInt(), 0x00000000),
+        floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP
+    )
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        shader = if (h > 0) gradientFor(h.toFloat()) else null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val h = height.toFloat()
+        if (h <= 0f || width <= 0) return
+        val strength = (scrollPx / (8f * dm)).coerceIn(0f, 1f)
+        if (strength <= 0f) return
+        val sh = shader ?: gradientFor(h).also { shader = it }
+        paint.shader = sh
+        paint.alpha = (255f * strength).toInt()
+        canvas.drawRect(0f, 0f, width.toFloat(), h, paint)
+        paint.alpha = 255
+        paint.shader = null
+    }
+}
+
 abstract class Screen(context: Context, protected val activity: MainActivity) : FrameLayout(context) {
     protected val dm = resources.displayMetrics.density
     protected val scroll = ScrollView(context)
     protected val content = LinearLayout(context)
+    private val topFade = TopFadeOverlay(context)
     protected var topInset = 0
     protected var bottomInset = 0
     protected var accent: Int = Ui.GREEN
@@ -39,6 +106,8 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
         content.orientation = LinearLayout.VERTICAL
         scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(topFade, LayoutParams(LayoutParams.MATCH_PARENT, 0).apply { gravity = Gravity.TOP })
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ -> topFade.setScroll(scrollY) }
     }
 
     fun setInsets(top: Int, bottom: Int) {
@@ -55,6 +124,8 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
         scroll.clipToPadding = true
         scroll.setPadding(0, topInset, 0, bottomInset)
         content.setPadding((20f * dm).toInt(), (14f * dm).toInt(), (20f * dm).toInt(), (16f * dm).toInt())
+        topFade.topInsetPx = topInset
+        topFade.refreshLayout()
     }
 
     open fun onShown() {

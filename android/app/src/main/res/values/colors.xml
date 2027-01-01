@@ -2,4 +2,5 @@
 <resources>
     <color name="true_black">#FF000000</color>
     <color name="spotify_green">#FF1ED760</color>
+    <color name="glass_launcher_bg">#FF07130D</color>
 </resources>

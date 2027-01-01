@@ -255,13 +255,17 @@ object DiscordGatewayPresence {
             showCoverArt = settings.discordCoverArt,
             idleText = settings.discordIdleText
         )
-        val payload = DiscordCard.build(
-            options,
-            state.track,
-            state.isPlaying,
-            state.progressMs,
-            appId = appId
-        )
+        // The card shows only while a song is actually playing. A pause, stop or empty
+        // player clears it, so an old card never stays behind when nothing plays.
+        val payload = if (state.isPlaying && state.track != null) {
+            DiscordCard.build(
+                options,
+                state.track,
+                true,
+                state.progressMs,
+                appId = appId
+            )
+        } else null
         // Read the token first: a near-expiry check may start a refresh, and the snapshot must see it.
         val token = runCatching { DiscordConnection.currentAccessToken() }.getOrDefault("")
         val snap = runCatching { DiscordConnection.snapshot() }.getOrNull()
@@ -276,6 +280,13 @@ object DiscordGatewayPresence {
         } else if (snap?.hasToken == true && snap.refreshing) {
             updateDiagnostics {
                 it.withToken().copy(tokenState = "Refreshing the saved Discord token…")
+            }
+            if (payload == null) {
+                // Clear before returning: pause/stop during a token refresh must not leave an old card.
+                lastCardIdle = false
+                client.setCard(null)
+                setStatus("Sharing is on. The card shows only while a song is playing.")
+                return
             }
             if (!ready) setStatus("Refreshing Discord sign-in to connect to the gateway…")
             return
@@ -296,11 +307,7 @@ object DiscordGatewayPresence {
         if (payload == null) {
             lastCardIdle = false
             client.setCard(null)
-            if (state.track == null) {
-                setStatus("Sharing is on. Nothing is shown while music is stopped.")
-            } else {
-                setStatus("Sharing is on. Nothing is shown while paused (Idle text is empty).")
-            }
+            setStatus("Sharing is on. The card shows only while a song is playing.")
             return
         }
 

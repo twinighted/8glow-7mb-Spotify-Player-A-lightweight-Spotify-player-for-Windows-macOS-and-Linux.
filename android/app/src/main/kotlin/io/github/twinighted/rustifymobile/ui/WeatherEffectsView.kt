@@ -40,6 +40,7 @@ data class WeatherConfig(
     val sunMoon: Boolean = true,
     val fog: Boolean = true,
     val songPetals: Boolean = true,
+    val rainStyle: String = "classic", // classic or sticky (drops ride glass buttons)
     val vfxMode: String = "normal"
 )
 
@@ -58,6 +59,7 @@ fun weatherConfigFrom(s: Settings): WeatherConfig = WeatherConfig(
     sunMoon = s.weatherSunMoon,
     fog = s.weatherFog,
     songPetals = s.weatherSongPetals,
+    rainStyle = s.rainStyle,
     vfxMode = s.glassVfxMode
 )
 
@@ -140,7 +142,8 @@ class WeatherEffectsView(context: Context) : View(context) {
             val old = field
             field = value
             if (old.type != value.type || old.direction != value.direction ||
-                old.sakuraTree != value.sakuraTree || old.shader != value.shader || old.vfxMode != value.vfxMode) {
+                old.sakuraTree != value.sakuraTree || old.shader != value.shader ||
+                old.vfxMode != value.vfxMode || old.rainStyle != value.rainStyle) {
                 resetField()
             } else if (old.intensity != value.intensity && value.type != "off") {
                 // Intensity changes the live particle count without restarting the field.
@@ -481,10 +484,12 @@ class WeatherEffectsView(context: Context) : View(context) {
         }
     }
 
+    private fun stickyRain(): Boolean = config.rainStyle == "sticky" && config.type == "rain"
+
     private fun updateWeather(dt: Float) {
-        // Read the button faces every frame while resting is on: a resting drop is
-        // anchored to its own surface view, so it moves with the list as it scrolls.
-        if (config.pile) refreshSurfaces() else if (surfaces.isNotEmpty()) surfaces.clear()
+        // Read the button faces every frame while resting or sticky rain is on: a
+        // resting drop is anchored to its own surface view, so it moves with the button.
+        if (config.pile || stickyRain()) refreshSurfaces() else if (surfaces.isNotEmpty()) surfaces.clear()
         val w = width.toFloat()
         val h = height.toFloat()
         val sp = speedScale()
@@ -600,8 +605,9 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun landOnGlass(p: Particle, prevX: Float, prevY: Float, type: String): Boolean {
-        if (!config.pile) return false
-        if (p.depth < 0.32f && type != "sakura") return false
+        val sticky = stickyRain()
+        if (!config.pile && !sticky) return false
+        if (!sticky && p.depth < 0.32f && type != "sakura") return false
         val w = width.toFloat()
         val h = height.toFloat()
         for (i in 0 until surfaces.size) {
@@ -620,16 +626,16 @@ class WeatherEffectsView(context: Context) : View(context) {
                     val q = particles[j]
                     if (q.state != 0 && q.landSurface === entry.view) restingHere++
                 }
-                if (restingHere > 9) {
+                if (restingHere > if (sticky) 16 else 9) {
                     p.state = 0
                     return false
                 }
                 val landingX = p.x.coerceIn(r.left + p.size * 0.35f, (r.right - p.size * 0.35f).coerceAtLeast(r.left + p.size * 0.35f))
                 p.state = 1
-                p.stateTime = 0.65f + p.seed * 1.45f
+                p.stateTime = if (sticky) 1.8f + p.seed * 1.4f else 0.65f + p.seed * 1.45f
                 p.landSurface = entry.view
                 p.landOffX = landingX - r.left
-                p.landStack = (restingHere % 3).toFloat()
+                p.landStack = (restingHere % if (sticky) 4 else 3).toFloat()
                 p.x = landingX
                 p.y = r.top - p.size * 0.18f - p.landStack * p.size * 0.22f
                 return true
@@ -824,7 +830,9 @@ class WeatherEffectsView(context: Context) : View(context) {
                 val fade = if (p.state == 1) 1f else (p.stateTime / 0.55f).coerceIn(0f, 1f)
                 val a = p.alpha * 0.92f * fade * opacity
                 if (a <= 0.01f) continue
-                val br = (p.size * 0.19f).coerceAtLeast(1.3f * dm)
+                // Sticky rain draws larger glossy beads that stay on the button as it moves.
+                val bead = if (stickyRain()) 0.30f else 0.19f
+                val br = (p.size * bead).coerceAtLeast(if (stickyRain()) 1.9f * dm else 1.3f * dm)
                 stroke.strokeWidth = br * 0.9f
                 stroke.color = al(0xFFD8ECFF.toInt(), a * 0.55f)
                 if (p.state == 2) canvas.drawLine(p.x, p.y - br * 0.6f, p.x, p.y - br * 2.2f, stroke)

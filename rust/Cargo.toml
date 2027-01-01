@@ -1,6 +1,6 @@
 [package]
 name = "rustify-android-core"
-version = "0.2.8"
+version = "0.2.8+20801"
 edition = "2021"
 publish = false
 description = "Rust core for Rustify Mobile: Spotify login and Web API over HTTPS, on-device Spotify playback, downloads, lyrics, settings, crash logs and watchdog."

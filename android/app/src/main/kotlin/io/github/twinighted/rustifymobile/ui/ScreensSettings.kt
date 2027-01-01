@@ -237,6 +237,38 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         addCard(appearance)
 
+        // ---- App & startup ----
+        val startup = card("APP & STARTUP")
+        startup.addView(labelRow(
+            "App icon",
+            "Default keeps the current Spotify circle icon. Glass uses the glossy glass Spotify logo. Both use the same package and keep all app data; the launcher may take a moment to show the new icon."
+        ))
+        val iconRow = ArrayList<GlassButton>()
+        iconRow.add(chipButton("Default", s.launcherIcon != "glass") {
+            AppState.update(JSONObject().put("launcher_icon", "default"))
+        })
+        iconRow.add(chipButton("Glass", s.launcherIcon == "glass") {
+            AppState.update(JSONObject().put("launcher_icon", "glass"))
+        })
+        startup.addView(chipRow(iconRow))
+        startup.addView(labelRow(
+            "Start page",
+            "Choose which screen opens first when the app starts."
+        ))
+        val startRow = ArrayList<GlassButton>()
+        for ((key, label) in listOf("home" to "Home", "search" to "Search", "library" to "Library", "settings" to "Settings")) {
+            startRow.add(chipButton(label, s.startPage == key) {
+                AppState.update(JSONObject().put("start_page", key))
+            })
+        }
+        startup.addView(wrapChipRow(startRow))
+        startup.addView(switchRow(
+            "Quick startup",
+            "Off by default. Skips the splash screen and the engine warm-up so the app opens faster. Warning: the intro is skipped and the first song may take a moment longer to start.",
+            s.quickStartup
+        ) { on -> AppState.update(JSONObject().put("quick_startup", on)) })
+        addCard(startup)
+
         // ---- Animations ----
         val anim = card("ANIMATIONS")
         anim.addView(switchRow(
@@ -554,6 +586,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             AppState.update(JSONObject().put("tab_bubble_transparent", true))
         })
         bar.addView(chipRow(bubbleRow))
+        bar.addView(switchRow(
+            "Blur strip behind tab bar",
+            "Off by default. Blurs only the bottom strip behind the glass tab bar. It adds GPU work while the page behind it changes, so it uses more battery.",
+            s.tabStripBlur
+        ) { on -> AppState.update(JSONObject().put("tab_strip_blur", on)) })
         addCard(bar)
 
         // ---- Weather & effects ----
@@ -594,6 +631,18 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             })
         }
         weather.addView(wrapChipRow(typeRow))
+        weather.addView(labelRow(
+            "Rain design",
+            "Classic is the first rain design. Sticky drops is the second design: rain drops stick to glass buttons and move with them during animations."
+        ))
+        val rainRow = ArrayList<GlassButton>()
+        rainRow.add(chipButton("Classic", s.rainStyle != "sticky") {
+            AppState.update(JSONObject().put("rain_style", "classic"))
+        })
+        rainRow.add(chipButton("Sticky drops", s.rainStyle == "sticky") {
+            AppState.update(JSONObject().put("rain_style", "sticky"))
+        })
+        weather.addView(chipRow(rainRow))
         weather.addView(switchRow(
             "Sakura tree",
             "Draw a hand-drawn swaying sakura tree that drops extra petals in the sakura effect. Adds a little GPU load.",
@@ -1571,7 +1620,8 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 t.contains("haptics everywhere") || t.contains("bpm reactive") ||
                 t.contains("all-text pulse") || t.contains("haptic pulse") ->
                 Impact("⚠ Massive · battery", Color.parseColor("#EF4444"), massive = true)
-            t.contains("animation") || t.contains("play button") || t.contains("skip") ||
+            t.contains("blur strip") || t.contains("rain design") ||
+                t.contains("animation") || t.contains("play button") || t.contains("skip") ||
                 t.contains("glass press") || t.contains("ripple") || t.contains("transitions") ||
                 t.contains("colour wash") || t.contains("weather") || t.contains("sakura") ||
                 t.contains("wet glass") || t.contains("rest on glass") || t.contains("lightning") ||

@@ -122,7 +122,8 @@ class LyricsPanel(
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         clipToPadding = true
-        setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
+        val v = (10f * dm).toInt()
+        setPadding(0, v, 0, v)
     }
     private val linesColumn = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -187,7 +188,7 @@ class LyricsPanel(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             val p = (14f * dm).toInt()
-            setPadding(p, (6f * dm).toInt(), p, (10f * dm).toInt())
+            setPadding(p, (6f * dm).toInt(), p, (18f * dm).toInt())
         }
         globeBtn.configure("globe", null, 42f, false, accent, 19f)
         globeBtn.contentDescription = "Lyrics language"
@@ -272,6 +273,23 @@ class LyricsPanel(
         needsRebuild = true
     }
 
+    /** Scroll target that keeps the current row below the list top and fully inside the sheet. */
+    private fun scrollTargetFor(row: View): Int {
+        val rowTop = row.top + linesColumn.top
+        val rowBottom = rowTop + row.height
+        val padTop = linesScroll.paddingTop
+        val padBottom = linesScroll.paddingBottom
+        val viewport = (linesScroll.height - padTop - padBottom).coerceAtLeast(1)
+        val desired = rowTop - (viewport - row.height) / 3
+        val maxContent = (linesColumn.height + padTop + padBottom - linesScroll.height).coerceAtLeast(0)
+        // Never scroll so far that the row top goes under the header/list padding.
+        val maxToKeepTop = (rowTop - padTop - (2f * dm).toInt()).coerceAtLeast(0)
+        val maxAllowed = minOf(maxContent, maxToKeepTop)
+        val minToKeepBottom = (rowBottom - linesScroll.height + padBottom).coerceAtLeast(0)
+        val minAllowed = minOf(minToKeepBottom, maxAllowed)
+        return desired.coerceIn(minAllowed, maxAllowed)
+    }
+
     private val postedScroll = object : Runnable {
         override fun run() {
             val idx = pendingScrollIndex
@@ -283,8 +301,7 @@ class LyricsPanel(
                 return
             }
             pendingScrollIndex = -1
-            val target = (row.top + linesColumn.top - (linesScroll.height - row.height) / 3).coerceAtLeast(0)
-            linesScroll.smoothScrollTo(0, target)
+            linesScroll.smoothScrollTo(0, scrollTargetFor(row))
         }
     }
 
@@ -300,6 +317,27 @@ class LyricsPanel(
             v.textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
         }
     }
+
+    /** Crisp lyric text: plain TextView, no shadow, no software layer, safe side padding. */
+    private fun lyricText(text: CharSequence, sizeSp: Float, alpha: Float, centeredNow: Boolean, topPadDp: Float = 0f): TextView =
+        TextView(context).apply {
+            this.text = text
+            typeface = Ui.font(context)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            setTextColor(Ui.withAlpha(Color.WHITE, alpha))
+            gravity = if (centeredNow) Gravity.CENTER else Gravity.START
+            textAlignment = if (centeredNow) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = false
+            maxLines = 6
+            ellipsize = null
+            setLineSpacing(2f * dm, 1f)
+            val hp = (4f * dm).toInt()
+            setPadding(hp, (topPadDp * dm).toInt(), hp, 0)
+            setShadowLayer(0f, 0f, 0f, 0)
+            setBackgroundColor(Color.TRANSPARENT)
+            paint.isSubpixelText = true
+            setLayerType(View.LAYER_TYPE_NONE, null)
+        }
 
     private fun rebuild(lyrics: Lyrics?, loading: Boolean) {
         linesColumn.removeAllViews()
@@ -330,7 +368,7 @@ class LyricsPanel(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = if (centered) Gravity.CENTER_HORIZONTAL else Gravity.START
-                val hp = (2f * dm).toInt()
+                val hp = (6f * dm).toInt()
                 val vp = (9f * dm).toInt()
                 setPadding(hp, vp, hp, vp)
                 if (line.timeMs >= 0) {
@@ -339,29 +377,10 @@ class LyricsPanel(
                     setOnClickListener { controller.seekTo(line.timeMs) }
                 }
             }
-            val orig = Ui.pulseableText(context).apply {
-                text = line.text
-                typeface = Ui.font(context)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 21f)
+            val orig = lyricText(line.text, 21f, 0.56f, centered).apply {
                 setTextColor(Ui.withAlpha(Color.WHITE, 0.56f))
-                gravity = if (centered) Gravity.CENTER else Gravity.START
-                textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
-                includeFontPadding = false
-                maxLines = 6
-                ellipsize = null
-                setLineSpacing(2f * dm, 1f)
             }
-            val trans = Ui.pulseableText(context).apply {
-                text = line.translation
-                typeface = Ui.font(context)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(Ui.withAlpha(Color.WHITE, 0.44f))
-                gravity = if (centered) Gravity.CENTER else Gravity.START
-                textAlignment = if (centered) View.TEXT_ALIGNMENT_CENTER else View.TEXT_ALIGNMENT_VIEW_START
-                includeFontPadding = false
-                maxLines = 6
-                ellipsize = null
-                setPadding(0, (3f * dm).toInt(), 0, 0)
+            val trans = lyricText(line.translation, 14f, 0.44f, centered, topPadDp = 3f).apply {
                 visibility = if (translationOn && line.translation.isNotBlank()) View.VISIBLE else View.GONE
             }
             row.addView(orig, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -422,7 +441,7 @@ class LyricsPanel(
             val pulse = BpmPulse.value
             // Small uniform scale around the line's own centre: the reserved 20 dp
             // side padding and clip below keep it inside the lyrics sheet only.
-            val k = 1f + 0.028f * pulse
+            val k = 1f + 0.018f * pulse.coerceIn(0f, 1f)
             v.pivotX = v.width.coerceAtLeast(1) / 2f
             v.pivotY = v.height.coerceAtLeast(1) / 2f
             v.scaleX = k
@@ -485,8 +504,7 @@ class LyricsPanel(
             val row = rowViews[idx]
             if (linesScroll.height > 0 && row.height > 0) {
                 pendingScrollIndex = -1
-                val target = (row.top + linesColumn.top - (linesScroll.height - row.height) / 3).coerceAtLeast(0)
-                linesScroll.smoothScrollTo(0, target)
+                linesScroll.smoothScrollTo(0, scrollTargetFor(row))
             } else {
                 // Rows rebuilt a moment ago are not laid out yet: scroll after the layout pass.
                 pendingScrollIndex = idx
@@ -506,8 +524,9 @@ class LyricsPanel(
             boundLoading -> "Finding lyrics…"
             translationOn && has -> "Translated to English"
             downloaded -> "Lyrics saved with this download"
-            translationOn && !has && lang.isNotEmpty() && !lang.equals("English", true) -> "Original lyrics · No English translation"
-            has -> "Tap translate for English"
+            translationOn && !has && lang.equals("English", true) -> "English lyrics"
+            translationOn && !has && lang.isNotEmpty() -> "Original lyrics · No English translation"
+            !translationOn && has -> "Tap translate for English"
             else -> "Original lyrics"
         }
         caption.text = text

@@ -214,8 +214,9 @@ class MiniPlayerBar(context: Context) : View(context) {
         val outline = s.outlineOpacity
         val glass = s.glassOpacity
         val p = if (thumbHidden) morphProgress else 1f
-        if (p <= 0.001f) return
-        val alphaScale = p
+        // Keep the cover and play/next controls drawn at all times. During the
+        // full-player open/close morph the pill shape still forms around the art,
+        // but the thumb and controls never vanish for a frame.
         // Whole-pill pulse: fill, rim, glow, thumb and text scale together around
         // the pill centre as one clean shape (never stretched or clipped).
         val pillBeat = if (s.animations && s.bpmPulse && (s.pulseAllText || s.pulseThumbnail)) BpmPulse.value else 0f
@@ -241,7 +242,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         val r = 14f * dm + (fullH / 2f - 14f * dm) * p
 
         // 1) Soft song-colour glow behind the pill.
-        glow.color = Ui.withAlpha(accent, (0.22f * alphaScale).coerceIn(0f, 0.28f))
+        glow.color = Ui.withAlpha(accent, 0.22f.coerceIn(0f, 0.28f))
         canvas.drawRoundRect(drawPill.left - 2f * dm, drawPill.top - 2f * dm, drawPill.right + 2f * dm, drawPill.bottom + 2f * dm, r + 2f * dm, r + 2f * dm, glow)
 
         // 2) Blurred live backdrop clipped to the pill.
@@ -284,21 +285,21 @@ class MiniPlayerBar(context: Context) : View(context) {
             ),
             null, Shader.TileMode.CLAMP
         )
-        fill.alpha = (255 * alphaScale).toInt().coerceIn(0, 255)
+        fill.alpha = 255
         canvas.drawRoundRect(drawPill, r, r, fill)
         fill.shader = null
         fill.alpha = 255
         sheen.shader = LinearGradient(
             drawPill.left, drawPill.top, drawPill.left, drawPill.top + drawPill.height() * 0.5f,
-            intArrayOf(Ui.withAlpha(Color.WHITE, (0.18f * alphaScale).coerceIn(0f, 0.2f)), Color.TRANSPARENT),
+            intArrayOf(Ui.withAlpha(Color.WHITE, 0.18f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
             null, Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(drawPill, r, r, sheen)
         sheen.shader = null
         canvas.restoreToCount(save)
 
-        // 4) Art thumb (hidden while the player's cover art morph is landing).
-        if (!thumbHidden) {
+        // 4) Art thumb (always drawn; the player cover morph lands over it).
+        run {
             val saveThumb = canvas.save()
             clip.reset()
             clip.addRoundRect(thumb, 12f * dm, 12f * dm, Path.Direction.CW)
@@ -332,10 +333,11 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.drawRoundRect(thumb, 12f * dm, 12f * dm, rim)
         }
 
-        // 5) Text and right-side controls fade in as the pill forms.
-        val contentAlpha = ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)
-        if (contentAlpha > 0.01f) {
-            val saveContent = canvas.saveLayerAlpha(drawPill.left, drawPill.top, drawPill.right, drawPill.bottom, (contentAlpha * 255).toInt())
+        // 5) Text and right-side controls stay visible while the pill forms.
+        run {
+            // Draw text and controls over the full pill bounds so the cover and
+            // play/next buttons stay visible while the pill grows around the art.
+            val saveContent = canvas.saveLayerAlpha(pill.left, pill.top, pill.right, pill.bottom, 255)
             val textLeft = thumb.right + 10f * dm
             val textRight = playZone.left - 6f * dm
             val maxW = (textRight - textLeft).coerceAtLeast(10f)
@@ -369,11 +371,11 @@ class MiniPlayerBar(context: Context) : View(context) {
 
         // 6) One clean glass rim.
         rim.strokeWidth = 1.4f * dm
-        rim.color = Ui.withAlpha(Color.WHITE, (0.72f * outline * alphaScale + 0.06f * alphaScale).coerceIn(0f, 0.86f))
+        rim.color = Ui.withAlpha(Color.WHITE, (0.72f * outline + 0.06f).coerceIn(0f, 0.86f))
         canvas.drawRoundRect(drawPill, r, r, rim)
 
         if (pressed) {
-            fill.color = Ui.withAlpha(Color.WHITE, 0.08f * alphaScale)
+            fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
             canvas.drawRoundRect(drawPill, r, r, fill)
         }
         if (pillSave != 0) canvas.restoreToCount(pillSave)

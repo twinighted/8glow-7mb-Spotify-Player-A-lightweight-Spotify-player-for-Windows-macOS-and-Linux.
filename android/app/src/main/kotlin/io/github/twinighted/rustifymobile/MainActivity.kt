@@ -3,10 +3,14 @@ package io.github.twinighted.rustifymobile
 import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -225,8 +229,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (AppState.profileName.isEmpty()) AppState.profileName = app.store.profileName
         if (AppState.avatarUrl.isEmpty()) AppState.avatarUrl = app.store.profileAvatarUrl
         val freshStart = app.consumeFreshStart()
-        if (savedInstanceState == null && freshStart) showSplash()
-        selectTab(app.store.lastTab, animate = false)
+        if (savedInstanceState == null && freshStart && !AppState.settings.quickStartup) showSplash()
+        val startTab = when (AppState.settings.startPage) {
+            "search" -> 1
+            "library" -> 2
+            "settings" -> 3
+            else -> 0
+        }
+        selectTab(startTab, animate = false)
         applyLook()
         refreshProfileIfNeeded()
         showStartupLogsIfAny()
@@ -344,6 +354,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         tabBar = GlassTabBar(this).apply {
             onSelect = { index -> selectTab(index, animate = true) }
+            snapshotProvider = { w, h, top -> captureTabStrip(w, h, top) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
             }
@@ -433,6 +444,20 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             val canvas = Canvas(bmp)
             canvas.scale(0.5f, 0.5f)
             canvas.translate(-(root.left.toFloat()), -top.toFloat())
+            screenBg.draw(canvas)
+            contentHost.draw(canvas)
+            bmp
+        }.getOrNull()
+    }
+
+    /** Captures only the bottom strip behind the glass tab bar, and only when that blur is on. */
+    private fun captureTabStrip(w: Int, h: Int, top: Int): Bitmap? {
+        if (!AppState.settings.tabStripBlur || w <= 0 || h <= 0 || !::root.isInitialized) return null
+        return runCatching {
+            val bmp = Bitmap.createBitmap((w + 1) / 2, (h + 1) / 2, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.scale(0.5f, 0.5f)
+            canvas.translate(0f, -top.toFloat())
             screenBg.draw(canvas)
             contentHost.draw(canvas)
             bmp
@@ -830,6 +855,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
         if (!s.pauseOnUnplug) autoPausedByUnplug = false
+        applyLauncherIcon(s)
         // Turning the switch off clears immediately in Settings before it saves; this
         // path only refreshes the gateway card after card settings or playback change.
         if (AppState.discordRuntimeOn) {
@@ -1147,6 +1173,146 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
     }
 
+    // ---- Launcher icon picker ----
+
+    private var appliedLauncherIcon = ""
+
+    /** Switches the launcher activity-alias without changing the package or app data. */
+    private fun applyLauncherIcon(s: io.github.twinighted.rustifymobile.core.Settings) {
+        if (appliedLauncherIcon == s.launcherIcon) return
+        appliedLauncherIcon = s.launcherIcon
+        val wantGlass = s.launcherIcon == "glass"
+        val defaultAlias = ComponentName(this, "$packageName.MainActivityDefault")
+        val glassAlias = ComponentName(this, "$packageName.MainActivityGlass")
+        runCatching {
+            packageManager.setComponentEnabledSetting(
+                if (wantGlass) glassAlias else defaultAlias,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            )
+            packageManager.setComponentEnabledSetting(
+                if (wantGlass) defaultAlias else glassAlias,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP
+            )
+        }
+    }
+
+    // ---- Local music import ----
+
+    private val localMusicFolder: File get() = File(filesDir, "local_music")
+    /** Dedicated single thread so copying large audio files never stalls catalog or settings work. */
+    private val localImportIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "rustify-local-import").apply { isDaemon = true }
+    }
+
+    /** Rescans the app music folder and refreshes the Local list. */
+    fun rescanLocalMusic() {
+        val folder = localMusicFolder
+        runCatching { folder.mkdirs() }
+        Repo.scanLocalMusic(folder.absolutePath) { result ->
+            result.onSuccess { tracks ->
+                screens[2].markDirty()
+                toast("Found ${tracks.size} local track${if (tracks.size == 1) "" else "s"}")
+            }.onFailure { err -> toast(err.message ?: "Couldn't scan local music.") }
+        }
+    }
+
+    /** Opens the phone picker for audio files. Chosen files are copied into the app folder. */
+    fun importLocalMusic() {
+        runCatching {
+            localMusicFolder.mkdirs()
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "audio/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(intent, REQUEST_LOCAL_MUSIC)
+        }.onFailure { toast("Couldn't open the file picker.") }
+    }
+
+    @Deprecated("Activity result API is not bundled; this Activity uses the platform callback.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_LOCAL_MUSIC || resultCode != RESULT_OK || data == null) return
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let { uris.add(it) }
+        } else data.data?.let { uris.add(it) }
+        if (uris.isEmpty()) return
+        toast("Importing ${uris.size} audio file${if (uris.size == 1) "" else "s"}…")
+        localImportIo.execute {
+            val folder = localMusicFolder
+            folder.mkdirs()
+            var copied = 0
+            var skipped = 0
+            for (uri in uris) {
+                runCatching {
+                    val name = localFileDisplayName(uri)?.let { safeAudioName(it) } ?: "track-${System.currentTimeMillis()}.mp3"
+                    val sourceSize = localFileSize(uri)
+                    val sameName = File(folder, name)
+                    if (sourceSize > 0 && sameName.isFile && sameName.length() == sourceSize) {
+                        skipped++
+                        return@runCatching
+                    }
+                    var target = sameName
+                    var n = 1
+                    val base = name.substringBeforeLast('.')
+                    val ext = name.substringAfterLast('.', "")
+                    while (target.exists()) {
+                        target = File(folder, if (ext.isEmpty()) "$base-${n}" else "$base-${n}.$ext")
+                        n++
+                    }
+                    val part = File(folder, ".${target.name}.part")
+                    runCatching {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            part.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("empty stream")
+                        if (!part.renameTo(target)) error("rename failed")
+                        copied++
+                    }.onFailure {
+                        part.delete()
+                        target.delete()
+                    }
+                }
+            }
+            if (copied == 0) {
+                main.post { toast(if (skipped > 0) "Those files are already in Local music." else "Couldn't read the selected files.") }
+                return@execute
+            }
+            Repo.scanLocalMusic(folder.absolutePath) { result ->
+                result.onSuccess { tracks ->
+                    screens[2].markDirty()
+                    val extra = if (skipped > 0) " · skipped $skipped duplicate${if (skipped == 1) "" else "s"}" else ""
+                    toast("Imported $copied file${if (copied == 1) "" else "s"}$extra · ${tracks.size} local track${if (tracks.size == 1) "" else "s"}")
+                }.onFailure { err -> toast(err.message ?: "Couldn't scan local music.") }
+            }
+        }
+    }
+
+    private fun localFileSize(uri: Uri): Long = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
+
+    private fun localFileDisplayName(uri: Uri): String? {
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+        return name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun safeAudioName(raw: String): String {
+        val cleaned = raw.filter { !it.isISOControl() && it != '/' && it != '\\' && it != ':' && it != '*' && it != '?' && it != '"' && it != '<' && it != '>' && it != '|' }
+            .trim().take(120)
+        val base = if (cleaned.contains('.')) cleaned else "$cleaned.mp3"
+        return base.ifEmpty { "track.mp3" }
+    }
+
     // ---- Lifecycle ----
 
     override fun onStart() {
@@ -1417,6 +1583,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     companion object {
+        private const val REQUEST_LOCAL_MUSIC = 317
         /** Process-wide: "Resume where you left off" runs at most once per app start. */
         @Volatile private var resumeAttempted = false
     }

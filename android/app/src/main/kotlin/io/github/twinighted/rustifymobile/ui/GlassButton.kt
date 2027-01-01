@@ -525,7 +525,25 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
     override fun surfaceBounds(out: RectF): Boolean {
         if (width <= 0 || height <= 0) return false
         val glow = glowDp * density
-        out.set(paddingLeft + glow, paddingTop + glow, width - paddingRight - glow, height - paddingBottom - glow)
+        val faceL = paddingLeft + glow
+        val faceT = paddingTop + glow
+        val faceR = width - paddingRight - glow
+        val faceB = height - paddingBottom - glow
+        if (faceR - faceL <= 2f || faceB - faceT <= 2f) return false
+        // Match onDraw so sticky drops ride the button's kick and pop animations.
+        val pulse = if (AppState.settings.animations && AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val roundButton = !iconName.isNullOrEmpty() && text.isNullOrEmpty()
+        val shapePulse = if (roundButton) pulse else 0f
+        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat()) * (1f + 0.030f * shapePulse)
+        val cx = width / 2f
+        val cy = height / 2f
+        val sx = scaleX
+        val sy = scaleY
+        val left = cx + sx * (cx + kickX + popScale * (faceL - cx) - cx)
+        val top = cy + sy * (cy + popScale * (faceT - cy) - cy)
+        val right = cx + sx * (cx + kickX + popScale * (faceR - cx) - cx)
+        val bottom = cy + sy * (cy + popScale * (faceB - cy) - cy)
+        out.set(left, top, right, bottom)
         return out.width() > 2f && out.height() > 2f
     }
 

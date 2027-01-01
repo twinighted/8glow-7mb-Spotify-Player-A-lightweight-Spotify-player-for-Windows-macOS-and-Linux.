@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.8";
+const VERSION: &str = "0.2.8.1";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -344,6 +344,16 @@ pub struct Settings {
     pub weather_fog: bool,
     /// Let sakura petals pick up the playing song's cover-art colour.
     pub weather_song_petals: bool,
+    /// Rain design: classic (default) or sticky drops that ride glass buttons.
+    pub rain_style: String,
+    /// Blur only the strip behind the glass tab bar (off by default).
+    pub tab_strip_blur: bool,
+    /// Start page: home, search, library or settings.
+    pub start_page: String,
+    /// Skip splash and engine warm-up on start (off by default).
+    pub quick_startup: bool,
+    /// Launcher icon: default or glass.
+    pub launcher_icon: String,
     /// Match quiet songs to Spotify's track loudness.
     pub volume_normalise: bool,
     /// Show only downloaded songs.
@@ -422,6 +432,11 @@ impl Default for Settings {
             weather_sun_moon: true,
             weather_fog: true,
             weather_song_petals: true,
+            rain_style: "classic".into(),
+            tab_strip_blur: false,
+            start_page: "home".into(),
+            quick_startup: false,
+            launcher_icon: "default".into(),
             volume_normalise: false,
             offline_mode: false,
             discord_app_id: DISCORD_DEFAULT_APP_ID.into(),
@@ -486,6 +501,18 @@ impl Settings {
             self.weather_intensity = 0.6;
         }
         self.weather_intensity = self.weather_intensity.clamp(0.2, 1.0);
+        if self.rain_style != "sticky" {
+            self.rain_style = "classic".into();
+        }
+        self.start_page = match self.start_page.trim().to_ascii_lowercase().as_str() {
+            "search" => "search".into(),
+            "library" => "library".into(),
+            "settings" => "settings".into(),
+            _ => "home".into(),
+        };
+        if self.launcher_icon != "glass" {
+            self.launcher_icon = "default".into();
+        }
         if !self.haptic_strength.is_finite() {
             self.haptic_strength = 0.75;
         }
@@ -1362,6 +1389,62 @@ fn translate_lines(lines_json: &str) -> String {
 // Settings entry points
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "engine")]
+fn local_file_json(f: &rustify_core::local_files::LocalFile) -> Value {
+    json!({
+        "id": f.uri,
+        "uri": f.uri,
+        "title": f.title,
+        "artist": if f.artist.is_empty() { "Unknown artist" } else { f.artist.as_str() },
+        "artistId": "",
+        "album": f.album,
+        "albumId": "",
+        "artUrl": "",
+        "durationMs": f.duration_ms,
+        "explicit": false,
+        "playable": f.playable,
+    })
+}
+
+/// Scans one app-owned music folder into the local-file registry and returns all local tracks.
+#[cfg(feature = "engine")]
+fn local_scan_folder(folder: &str) -> String {
+    let path = PathBuf::from(folder);
+    if folder.trim().is_empty() || !path.is_dir() {
+        return json!({ "ok": false, "error": "The local music folder is not ready." }).to_string();
+    }
+    match rustify_core::local_files::scan_and_register(&[path]) {
+        Ok((files, warning)) => {
+            let tracks: Vec<Value> = files.iter().filter(|f| f.playable).map(local_file_json).collect();
+            json!({
+                "ok": true,
+                "tracks": tracks,
+                "warning": warning.map(|e| e.to_string()).unwrap_or_default(),
+            })
+            .to_string()
+        }
+        Err(e) => json!({ "ok": false, "error": format!("Could not read local music: {e}") }).to_string(),
+    }
+}
+
+/// Returns the saved local-file registry as tracks without scanning the disk.
+#[cfg(feature = "engine")]
+fn local_tracks() -> String {
+    let files = rustify_core::local_files::load_registry();
+    let tracks: Vec<Value> = files.iter().filter(|f| f.playable).map(local_file_json).collect();
+    json!({ "ok": true, "tracks": tracks }).to_string()
+}
+
+#[cfg(not(feature = "engine"))]
+fn local_scan_folder(_folder: &str) -> String {
+    json!({ "ok": false, "error": "Local music needs the playback engine." }).to_string()
+}
+
+#[cfg(not(feature = "engine"))]
+fn local_tracks() -> String {
+    json!({ "ok": false, "error": "Local music needs the playback engine." }).to_string()
+}
+
 fn settings_get() -> String {
     with_core(|c| serde_json::to_string(&c.settings).unwrap_or_else(|_| "{}".to_string()))
 }
@@ -1647,6 +1730,23 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     patch: JString<'l>,
 ) -> jstring {
     ffi(&mut env, |env| settings_set(&jstring_arg(env, &patch)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeLocalScan<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    folder: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| local_scan_folder(&jstring_arg(env, &folder)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeLocalTracks<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| local_tracks())
 }
 
 #[no_mangle]
@@ -2207,6 +2307,27 @@ mod tests {
         assert!(!d.tab_bubble_transparent && !d.resume_last && !d.double_tap_seek && !d.discord_presence);
         assert!(d.animations && d.anim_play && d.anim_skip && d.anim_press && d.anim_ripple && d.anim_transitions && d.anim_wash);
         assert_eq!(d.cache_limit_mb, 512);
+        assert_eq!(d.rain_style, "classic");
+        assert_eq!(d.start_page, "home");
+        assert_eq!(d.launcher_icon, "default");
+        assert!(!d.tab_strip_blur && !d.quick_startup);
+        let mut v = Settings::default();
+        v.rain_style = "sticky".into();
+        v.start_page = "library".into();
+        v.launcher_icon = "glass".into();
+        v.tab_strip_blur = true;
+        v.quick_startup = true;
+        v.sanitize();
+        assert_eq!(v.rain_style, "sticky");
+        assert_eq!(v.start_page, "library");
+        assert_eq!(v.launcher_icon, "glass");
+        v.rain_style = "other".into();
+        v.start_page = "unknown".into();
+        v.launcher_icon = "other".into();
+        v.sanitize();
+        assert_eq!(v.rain_style, "classic");
+        assert_eq!(v.start_page, "home");
+        assert_eq!(v.launcher_icon, "default");
         // Removed settings from older builds load without failing.
         let old: Settings = serde_json::from_str(r##"{"pulse_mode":"custom","proxy_type":"http","smart_shuffle":true,"download_quality":"320","canvas":true}"##).unwrap();
         assert!(old.auto_advance);

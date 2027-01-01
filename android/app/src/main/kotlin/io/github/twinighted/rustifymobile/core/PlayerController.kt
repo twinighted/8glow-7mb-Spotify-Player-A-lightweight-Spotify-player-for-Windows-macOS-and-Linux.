@@ -117,11 +117,6 @@ class PlayerController(private val app: RustifyApp) {
                 ticking = false
                 return
             }
-            if (!AppState.signedIn) {
-                ticking = false
-                stopTicker()
-                return
-            }
             val now = SystemClock.elapsedRealtime()
             if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
                 lastPollElapsed = now
@@ -223,7 +218,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun refreshNow() {
-        if (!AppState.signedIn || !visible) return
+        if (!visible || !app.nativeReady) return
         val epoch = sessionEpoch
         Repo.playerSnapshot { result ->
             if (epoch != sessionEpoch) return@playerSnapshot
@@ -233,7 +228,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun pollNow() {
-        if (!visible || !AppState.signedIn) return
+        if (!visible || !app.nativeReady) return
         val epoch = sessionEpoch
         Repo.playerSnapshot { result ->
             if (epoch != sessionEpoch) return@playerSnapshot
@@ -247,7 +242,7 @@ class PlayerController(private val app: RustifyApp) {
      */
     fun onNativePlaybackEvent() {
         handler.post {
-            if (!AppState.signedIn || sessionEpoch < 0) return@post
+            if (!app.nativeReady || sessionEpoch < 0) return@post
             val epoch = sessionEpoch
             Repo.playerSnapshot { result ->
                 if (epoch != sessionEpoch) return@playerSnapshot
@@ -500,9 +495,10 @@ class PlayerController(private val app: RustifyApp) {
         PlaybackService.refreshWidgetAndTile(app)
     }
 
-    /** Same rule as the Rust engine: only spotify:track:<id> items can be played. */
+    /** Same rule as the Rust engine: Spotify tracks and registered local files can be played. */
     private fun isPlayableTrack(t: Track): Boolean {
         if (t.title.isBlank()) return false
+        if (t.uri.startsWith("spotify:local:")) return t.uri.length <= 2048
         val prefix = "spotify:track:"
         if (!t.uri.startsWith(prefix) || t.uri.length > 96) return false
         val id = t.uri.substring(prefix.length)
@@ -942,7 +938,7 @@ class PlayerController(private val app: RustifyApp) {
             // Cancel during the last 6 s fade: bring the volume back so music stays audible.
             if (wasActive) {
                 val saved = app.store.sleepSavedVolume.coerceIn(0.05f, 1f)
-                if (AppState.signedIn) Repo.playerSetVolume(saved)
+                if (app.nativeReady) Repo.playerSetVolume(saved)
                 if (Math.abs(state.volume - saved) > 0.002f) state = state.copy(volume = saved)
             }
         } else {
@@ -987,7 +983,7 @@ class PlayerController(private val app: RustifyApp) {
             state = state.copy(isPlaying = false, progressMs = positionMs())
             fetchedAtElapsed = SystemClock.elapsedRealtime()
         }
-        if (AppState.signedIn) {
+        if (app.nativeReady) {
             Repo.playerSetPaused(true)
             Repo.playerSetVolume(saved)
         }

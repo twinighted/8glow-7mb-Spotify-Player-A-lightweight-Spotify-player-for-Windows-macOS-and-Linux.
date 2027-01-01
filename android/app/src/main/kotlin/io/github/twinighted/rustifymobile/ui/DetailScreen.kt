@@ -25,6 +25,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         isVerticalScrollBarEnabled = false
     }
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val topFade = TopFadeOverlay(context)
     private var topInset = 0
     private var bottomInset = 0
     private fun currentTrackUri(): String? = nowPlayingUri(activity)
@@ -42,6 +43,8 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         setBackgroundColor(Color.TRANSPARENT)
         scroll.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(topFade, LayoutParams(LayoutParams.MATCH_PARENT, 0).apply { gravity = Gravity.TOP })
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ -> topFade.setScroll(scrollY) }
     }
 
     private fun backButton(): GlassButton = GlassButton(context).apply {
@@ -60,6 +63,8 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         scroll.clipToPadding = true
         scroll.setPadding(0, topInset, 0, bottomInset)
         content.setPadding((20f * dm).toInt(), (10f * dm).toInt(), (20f * dm).toInt(), (18f * dm).toInt())
+        topFade.topInsetPx = topInset
+        topFade.refreshLayout()
     }
 
     private fun headerRow(kind: String): LinearLayout {

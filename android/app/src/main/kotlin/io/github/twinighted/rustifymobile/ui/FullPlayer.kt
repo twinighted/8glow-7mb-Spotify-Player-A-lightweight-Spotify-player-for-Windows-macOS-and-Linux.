@@ -1083,6 +1083,9 @@ class FullPlayer(
         val already = sheetOpen
         sheetOpen = true
         activePanel = panel
+        // The lyrics sheet footer sits over the player volume row; hide only that
+        // row while lyrics are open so the slider and speakers never show through.
+        volumeRow.visibility = if (panel == "lyrics") View.INVISIBLE else View.VISIBLE
         applyPanelVisibility()
         onSheetChanged?.invoke(true)
         bindPanel(panel)
@@ -1125,6 +1128,7 @@ class FullPlayer(
             if (!sheetOpen) {
                 sheetCard.visibility = View.GONE
                 sheetCard.translationY = 0f
+                volumeRow.visibility = View.VISIBLE
                 lyricsPanel.clearRows()
             }
         }.start()
@@ -1149,6 +1153,7 @@ class FullPlayer(
         sheetScrim.alpha = 1f
         sheetCard.visibility = View.GONE
         sheetCard.translationY = 0f
+        volumeRow.visibility = View.VISIBLE
         lyricsPanel.clearRows()
     }
 
@@ -1569,11 +1574,13 @@ class FullPlayer(
             sheetCard.translationY = 0f
             sheetScrim.visibility = View.VISIBLE
             sheetScrim.alpha = 1f
+            volumeRow.visibility = if (activePanel == "lyrics") View.INVISIBLE else View.VISIBLE
         } else {
             sheetCard.visibility = View.GONE
             sheetCard.translationY = 0f
             sheetScrim.visibility = View.GONE
             sheetScrim.alpha = 1f
+            volumeRow.visibility = View.VISIBLE
         }
         backdrop.stopAnimations()
     }

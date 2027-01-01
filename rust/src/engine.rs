@@ -45,6 +45,8 @@ struct Inner {
     /// Bumped whenever the token pair changes; lets Kotlin reject stale saves.
     token_seq: u64,
     player: Option<Player>,
+    /// True while the player was spawned without a Spotify session for local files only.
+    player_local_only: bool,
     originals: HashMap<String, Value>,
     foreground: bool,
 }
@@ -121,6 +123,7 @@ pub fn init(files_dir: &std::path::Path, settings: &Settings) -> Result<(), Stri
             generation: 0,
             token_seq: 0,
             player: None,
+            player_local_only: false,
             originals: HashMap::new(),
             foreground: true,
         }),
@@ -634,10 +637,21 @@ pub fn set_foreground(foreground: bool) {
 
 fn ensure_player(engine: &Engine) -> Result<(), String> {
     let mut inner = lock_inner(engine);
+    let has_session = inner.session.is_some();
     if inner.player.is_some() {
-        return Ok(());
+        // A local-only player is replaced as soon as a real Spotify session is available.
+        if !has_session || !inner.player_local_only {
+            return Ok(());
+        }
+        if let Some(old) = inner.player.take() {
+            old.stop();
+        }
     }
-    let session = inner.session.clone().ok_or_else(|| "Sign in with Spotify first.".to_string())?;
+    let (session, local_only) = match inner.session.clone() {
+        Some(session) => (session, false),
+        // Local files need no Spotify login. The loader is only used for streamed tracks.
+        None => (AuthSession::from_stored("", "", u64::MAX, None), true),
+    };
     let settings = crate::settings_snapshot().unwrap_or_default();
     let player = Player::spawn_with(session, engine.cache.clone());
     player.on_playback_change(notify_playback_changed);
@@ -651,10 +665,14 @@ fn ensure_player(engine: &Engine) -> Result<(), String> {
     });
     player.set_foreground(inner.foreground);
     inner.player = Some(player);
+    inner.player_local_only = local_only;
     Ok(())
 }
 
 fn valid_track_uri(uri: &str) -> bool {
+    if rustify_core::local_files::is_local_uri(uri) {
+        return uri.len() <= 2048;
+    }
     let Some(rest) = uri.strip_prefix("spotify:track:") else { return false };
     !rest.is_empty()
         && uri.len() <= 96
@@ -770,13 +788,17 @@ pub fn play_context(tracks_json: &str, start: i64, label: &str, context_uri: &st
     let Some(engine) = ENGINE.get() else {
         return crate::err("Playback engine is not ready");
     };
-    if ensure_player(engine).is_err() {
-        return crate::err("Sign in with Spotify first.");
-    }
     let (tracks, originals) = match parse_play_tracks(tracks_json) {
         Ok(parsed) => parsed,
         Err(e) => return crate::err(&e),
     };
+    let needs_stream = tracks.iter().any(|t| !rustify_core::local_files::is_local_uri(&t.uri));
+    if needs_stream && lock_inner(engine).session.is_none() {
+        return crate::err("Sign in with Spotify first.");
+    }
+    if ensure_player(engine).is_err() {
+        return crate::err("Sign in with Spotify first.");
+    }
     let start = if start < 0 { 0 } else { (start as usize).min(tracks.len() - 1) };
     let label: String = label.trim().chars().take(200).collect();
     let context_uri = context_uri.trim();

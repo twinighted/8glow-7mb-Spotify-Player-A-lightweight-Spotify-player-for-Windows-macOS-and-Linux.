@@ -68,6 +68,12 @@ object Native {
     external fun nativeSettingsSet(patch: String): String
 
     @JvmStatic
+    external fun nativeLocalScan(folder: String): String
+
+    @JvmStatic
+    external fun nativeLocalTracks(): String
+
+    @JvmStatic
     external fun nativeSetSession(access: String, refresh: String, expiresAtMs: Long, username: String): String
 
     @JvmStatic
@@ -214,6 +220,10 @@ object Core {
     fun settingsGet(): JSONObject = call { Native.nativeSettingsGet() }
 
     fun settingsSet(patch: JSONObject): JSONObject = call { Native.nativeSettingsSet(patch.toString()) }
+
+    fun localScan(folder: String): JSONObject = call { Native.nativeLocalScan(folder) }
+
+    fun localTracks(): JSONObject = call { Native.nativeLocalTracks() }
 
     fun setSession(access: String, refresh: String, expiresAtMs: Long, username: String): JSONObject =
         call { Native.nativeSetSession(access, refresh, expiresAtMs, username) }

@@ -434,6 +434,44 @@ object Repo {
         }
     }, cb)
 
+    private fun parseLocalTracks(res: JSONObject): List<Track> {
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't read local music."))
+        val out = ArrayList<Track>()
+        res.optJSONArray("tracks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uri = o.optString("uri")
+                val title = o.optString("title")
+                if (uri.isEmpty() || title.isEmpty()) continue
+                out.add(
+                    Track(
+                        id = o.optString("id").ifEmpty { uri },
+                        uri = uri,
+                        title = title,
+                        artist = o.optString("artist").ifEmpty { "Unknown artist" },
+                        artistId = "",
+                        album = o.optString("album"),
+                        albumId = "",
+                        artUrl = "",
+                        durationMs = o.optLong("durationMs", 0L),
+                        explicit = false
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /** Local audio files imported into this phone's app folder. No network call. */
+    fun loadLocalTracks(cb: (Result<List<Track>>) -> Unit) = bgResult({
+        parseLocalTracks(Core.localTracks())
+    }, cb)
+
+    /** Rescans the app's local music folder and returns the registered tracks. */
+    fun scanLocalMusic(folder: String, cb: (Result<List<Track>>) -> Unit) = bgResult({
+        parseLocalTracks(Core.localScan(folder))
+    }, cb)
+
     fun loadDetail(kind: String, id: String, cb: (Result<DetailData>) -> Unit) = bgResult({
         when (kind) {
             "playlist" -> {

@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.8 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.8.1 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +46,21 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.8.1",
+            summary = "Local music Library, glass launcher icon picker, start page, Quick startup, sticky rain design, tab strip blur and fixes from the phone video.",
+            metrics = listOf(
+                m("ui", 90, "Adds crisp lyric lines, a state-matched translate pill, a status-bar fade on every list, the local Library section and the app icon picker."),
+                m("stability", 88, "Keeps mini player art and controls during sheet motion, clears the Discord card when nothing plays, and keeps lyric controls clear of the volume row."),
+                m("interconnectivity", 76, "Discord now shows the Listening card only while a song actually plays and clears on pause or stop; local files play without a Spotify session."),
+                m("performance", 76, "Adds Quick startup, keeps local import light, blurs only the chosen bottom strip and keeps all existing hidden-animation stops.")
+            ),
+            knownIssues = listOf(
+                "Real phone CPU and RAM readings for 0.2.8.1 are not measured yet. The 0.2.7.8 baseline was 38 to 61 percent on-screen playback and 86 to 137 MB.",
+                "The live Discord card, the glass launcher icon switch, local file playback, sticky rain and lyric fixes still need a phone check.",
+                "The launcher icon change may take a few seconds to show on the home screen; closing and reopening the home screen refresh helps on some launchers."
+            )
+        ),
         Release(
             version = "0.2.8",
             summary = "Official Spotify Listening card, Glass VFX modes, haptics up to 600 BPM, optional BitChord player style, patch notes page and UI fixes.",

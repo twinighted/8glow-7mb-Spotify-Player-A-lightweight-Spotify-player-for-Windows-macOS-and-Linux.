@@ -201,6 +201,16 @@ data class Settings(
     val weatherSunMoon: Boolean = true,
     val weatherFog: Boolean = true,
     val weatherSongPetals: Boolean = true,
+    /** Second rain design: drops stick to glass buttons and move with them. */
+    val rainStyle: String = "classic",
+    /** Blur only the bottom strip behind the glass tab bar. */
+    val tabStripBlur: Boolean = false,
+    /** Page opened first: home, search, library or settings. */
+    val startPage: String = "home",
+    /** Skip the splash and engine warm-up on app start (off by default). */
+    val quickStartup: Boolean = false,
+    /** Launcher icon style: default or glass. */
+    val launcherIcon: String = "default",
     val volumeNormalise: Boolean = false,
     val offlineMode: Boolean = false,
     val discordAppId: String = DISCORD_DEFAULT_APP_ID,

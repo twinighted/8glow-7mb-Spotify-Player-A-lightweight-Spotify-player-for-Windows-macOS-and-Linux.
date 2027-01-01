@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
@@ -41,6 +42,24 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     var accent: Int = Ui.WHITE
     var onSelect: ((Int) -> Unit)? = null
     var bottomInsetPx: Int = 0
+    /** Optional half-size capture of the strip behind this bar, used only when tab strip blur is on. */
+    var snapshotProvider: ((Int, Int, Int) -> Bitmap?)? = null
+
+    private var stripSnapshot: Bitmap? = null
+    private var stripSnapshotDirty = true
+    private var stripSnapshotPending = false
+    private val loc = IntArray(2)
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val stripRefresh = Runnable {
+        stripSnapshotPending = false
+        stripSnapshotDirty = true
+        invalidate()
+    }
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+        if (!AppState.settings.tabStripBlur || stripSnapshotPending) return@OnScrollChangedListener
+        stripSnapshotPending = true
+        postDelayed(stripRefresh, 140L)
+    }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -113,6 +132,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val changed = next != screens
         val prevSelected = selected
         val prevScreen = selectedScreen
+        if (changed || selectedScreenIndex != selectedScreen) stripSnapshotDirty = true
         screens = next
         hideLabels = hideLabelsNow
         selectedScreen = selectedScreenIndex.coerceIn(0, 3)
@@ -259,6 +279,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
+        stripSnapshot = null
+        stripSnapshotDirty = true
         bodyShader = null
         bubbleReady = false
         bubbleTargetX = Float.NaN
@@ -422,6 +445,25 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             }
             clipPath.reset()
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
+        }
+        // Optional strip blur: draw only the cached blurred bottom strip, clipped to the bar.
+        val stripBlur = AppState.settings.tabStripBlur
+        if (!stripBlur) {
+            stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
+            stripSnapshot = null
+            stripSnapshotDirty = true
+        } else {
+            if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true) && stripSnapshotProvider()) {
+                stripSnapshotDirty = false
+            }
+            val snap = stripSnapshot
+            if (snap != null && !snap.isRecycled) {
+                val saveBlur = canvas.save()
+                canvas.clipPath(clipPath)
+                blurPaint.alpha = 255
+                canvas.drawBitmap(snap, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), blurPaint)
+                canvas.restoreToCount(saveBlur)
+            }
         }
         fill.shader = bodyShader
         canvas.drawRoundRect(barRect, r, r, fill)
@@ -700,16 +742,28 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         invalidate()
     }
 
+    private fun stripSnapshotProvider(): Boolean {
+        val provider = snapshotProvider ?: return false
+        if (width <= 0 || height <= 0 || !isShown || windowVisibility != View.VISIBLE) return false
+        getLocationInWindow(loc)
+        val bmp = runCatching { provider(width, height, loc[1]) }.getOrNull() ?: return false
+        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
+        stripSnapshot = bmp
+        return true
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this)
         GlassMotion.register(this)
         EffectSurfaces.register(this)
+        viewTreeObserver.addOnScrollChangedListener(scrollListener)
+        stripSnapshotDirty = true
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != View.VISIBLE) cancelOneShotAnimators()
+        if (visibility != View.VISIBLE) cancelOneShotAnimators() else stripSnapshotDirty = true
     }
 
     override fun onMotionStopped() {
@@ -732,6 +786,11 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         GlassMotion.unregister(this)
         EffectSurfaces.unregister(this)
         cancelOneShotAnimators()
+        removeCallbacks(stripRefresh)
+        stripSnapshotPending = false
+        runCatching { viewTreeObserver.removeOnScrollChangedListener(scrollListener) }
+        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
+        stripSnapshot = null
         super.onDetachedFromWindow()
     }
 }
