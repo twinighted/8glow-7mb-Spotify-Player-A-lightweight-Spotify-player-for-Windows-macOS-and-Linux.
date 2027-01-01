@@ -217,13 +217,13 @@ class MiniPlayerBar(context: Context) : View(context) {
         // Keep the cover and play/next controls drawn at all times. During the
         // full-player open/close morph the pill shape still forms around the art,
         // but the thumb and controls never vanish for a frame.
-        // Whole-pill pulse: fill, rim, glow, thumb and text scale together around
-        // the pill centre as one clean shape (never stretched or clipped).
-        val pillBeat = if (s.animations && s.bpmPulse && (s.pulseAllText || s.pulseThumbnail)) BpmPulse.value else 0f
-        val pillScale = 1f + 0.010f * pillBeat
-        val pillSave = if (pillScale > 1.0005f) {
-            canvas.save().also { canvas.scale(pillScale, pillScale, width / 2f, pill.centerY()) }
-        } else 0
+        // Pulse is a fine rim/glow breath only; the pill never changes size or
+        // turns on/off with the beat, so it stays calm and clean.
+        val pillBeat = if (s.animations && s.bpmPulse) BpmPulse.value else 0f
+        val strong = s.strongerOutlines
+        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
+        val pillScale = 1f
+        val pillSave = 0
 
         // Pill forms around the thumb when p < 1: starts as a small rounded square
         // at the thumb and grows into the full pill rect (left/right/bottom edges
@@ -241,9 +241,10 @@ class MiniPlayerBar(context: Context) : View(context) {
         val fullH = pill.height()
         val r = 14f * dm + (fullH / 2f - 14f * dm) * p
 
-        // 1) Soft song-colour glow behind the pill.
-        glow.color = Ui.withAlpha(accent, 0.22f.coerceIn(0f, 0.28f))
-        canvas.drawRoundRect(drawPill.left - 2f * dm, drawPill.top - 2f * dm, drawPill.right + 2f * dm, drawPill.bottom + 2f * dm, r + 2f * dm, r + 2f * dm, glow)
+        // 1) Fine song-colour glow close behind the pill.
+        glow.color = Ui.withAlpha(accent, (0.10f + 0.06f * pillBeat + if (strong) 0.08f else 0f).coerceIn(0f, 0.24f))
+        val pillGrow = (1.2f + 0.5f * pillBeat) * dm
+        canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
 
         // 2) Blurred live backdrop clipped to the pill.
         var save = canvas.save()
@@ -324,12 +325,15 @@ class MiniPlayerBar(context: Context) : View(context) {
             }
             canvas.restoreToCount(saveThumb)
             val beat = if (s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
-            if (beat > 0.01f) {
-                glow.color = Ui.withAlpha(accent, 0.30f * beat)
-                canvas.drawRoundRect(thumb.left - 2f * dm, thumb.top - 2f * dm, thumb.right + 2f * dm, thumb.bottom + 2f * dm, 14f * dm, 14f * dm, glow)
+            val bass = if (AppState.settings.glassVfxMode != "off" && s.vfxBassRim) BpmPulse.bass else 0f
+            val energy = maxOf(beat * 0.55f, bass * 0.9f)
+            if (energy > 0.01f || strong) {
+                glow.color = Ui.withAlpha(accent, (0.14f * energy + if (strong) 0.08f else 0f).coerceIn(0f, 0.24f))
+                val g = (1.2f + 0.6f * energy) * dm
+                canvas.drawRoundRect(thumb.left - g, thumb.top - g, thumb.right + g, thumb.bottom + g, 12f * dm + g, 12f * dm + g, glow)
             }
-            rim.strokeWidth = (1.2f + 0.8f * beat) * dm
-            rim.color = Ui.withAlpha(Color.WHITE, ((0.55f + 0.30f * beat) * outline).coerceIn(0f, 0.9f))
+            rim.strokeWidth = ((if (strong) 1.25f else 0.9f) + 0.25f * beat + 0.35f * bass) * dm
+            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.22f * energy), 0.5f)
             canvas.drawRoundRect(thumb, 12f * dm, 12f * dm, rim)
         }
 
@@ -369,10 +373,15 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.restoreToCount(saveContent)
         }
 
-        // 6) One clean glass rim.
-        rim.strokeWidth = 1.4f * dm
-        rim.color = Ui.withAlpha(Color.WHITE, (0.72f * outline + 0.06f).coerceIn(0f, 0.86f))
+        // 6) One thin glass rim. Solid white when idle; the beat only breathes it.
+        rim.strokeWidth = ((if (strong) 1.25f else 0.95f) + 0.25f * pillBeat) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.16f * pillBeat), 0.5f)
         canvas.drawRoundRect(drawPill, r, r, rim)
+        if (strong) {
+            rim.strokeWidth = 0.7f * dm
+            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.24f)
+            canvas.drawRoundRect(drawPill.left + 1.4f * dm, drawPill.top + 1.4f * dm, drawPill.right - 1.4f * dm, drawPill.bottom - 1.4f * dm, (r - 1.4f * dm).coerceAtLeast(0f), (r - 1.4f * dm).coerceAtLeast(0f), rim)
+        }
 
         if (pressed) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
@@ -484,7 +493,8 @@ class MiniPlayerBar(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail }
+        BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
+        BpmPulse.registerLevel(this) { AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
         EffectSurfaces.register(this)
     }
 

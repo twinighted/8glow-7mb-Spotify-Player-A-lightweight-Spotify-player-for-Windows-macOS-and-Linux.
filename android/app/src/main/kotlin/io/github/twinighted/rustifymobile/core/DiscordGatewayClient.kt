@@ -163,7 +163,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     /**
      * Sets the card to show. `null` clears presence and disconnects so there is
      * no heartbeat or socket cost while music is stopped or paused without
-     * Idle text. A new card updates in place without clearing first.
+     * Playing card. A new card updates in place without clearing first.
      */
     fun setCard(card: Card?) {
         val stop: Boolean
@@ -523,8 +523,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             .put("browser_user_agent", "Rustify Mobile")
             .put("browser_version", CLIENT_VERSION)
             .put("client_version", CLIENT_VERSION)
-            .put("client_build_number", 20801)
-            .put("native_build_number", 20801)
+            .put("client_build_number", 20900)
+            .put("native_build_number", 20900)
             .put("release_channel", "unknown")
         val data = JSONObject()
             .put("token", tokenField)
@@ -771,9 +771,11 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             activity.put("assets", assets)
         }
         activity.put("platform", "android")
-        // NAME (0): the member list reads "Listening to Spotify". This field
-        // belongs on the activity object, beside name, type, details and state.
-        activity.put("status_display_type", 0)
+        // STATE (1): the member list reads "Listening to <artist>" from the
+        // state field (artists joined with ", "). This field belongs on the
+        // activity object, beside name, type, details and state. The card heading
+        // still says "Listening to Spotify" because name is Spotify and type is 2.
+        activity.put("status_display_type", 1)
 
         val activities = JSONArray()
         activities.put(activity)
@@ -806,7 +808,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             parts.add("large_image=omitted")
         }
         parts.add("platform=android")
-        parts.add("status_display_type=NAME")
+        parts.add("status_display_type=STATE")
         parts.add("status=online")
         return parts.joinToString(", ")
     }
@@ -1111,7 +1113,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val PORT = 443
         const val PATH = "/?v=10&encoding=json"
         const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        const val CLIENT_VERSION = "0.2.8.1"
+        const val CLIENT_VERSION = "0.2.9"
 
         const val OP_DISPATCH = 0
         const val OP_HEARTBEAT = 1

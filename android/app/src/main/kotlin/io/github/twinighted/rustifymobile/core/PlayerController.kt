@@ -111,13 +111,60 @@ class PlayerController(private val app: RustifyApp) {
 
     private val delayedRefresh = Runnable { refreshNow() }
 
+    /** Live equaliser levels for smooth visuals, polled lightly between full snapshots. */
+    @Volatile var liveBass: Float = 0f
+        private set
+    @Volatile var liveMid: Float = 0f
+        private set
+    @Volatile var liveTreble: Float = 0f
+        private set
+    /** NaN while no valid tempo/phase has been measured (before lock or right after a seek). */
+    @Volatile var liveBeatPhaseMs: Float = Float.NaN
+        private set
+    private var lastLevelPollElapsed = 0L
+    private var levelPollInFlight = false
+
+    private fun pollLevels() {
+        if (levelPollInFlight || !app.nativeReady) return
+        levelPollInFlight = true
+        Repo.bg {
+            val res = runCatching { Core.playerLevels() }.getOrNull()
+            handler.post {
+                levelPollInFlight = false
+                if (res != null && res.optBoolean("ok", false) && res.optBoolean("active", false) && state.isPlaying) {
+                    liveBass = res.optDouble("bass", 0.0).toFloat().coerceIn(0f, 1f)
+                    liveMid = res.optDouble("mid", 0.0).toFloat().coerceIn(0f, 1f)
+                    liveTreble = res.optDouble("treble", 0.0).toFloat().coerceIn(0f, 1f)
+                    val liveBpm = res.optDouble("bpm", 0.0)
+                    liveBeatPhaseMs = if (liveBpm.isFinite() && liveBpm >= 40.0 && liveBpm <= 600.0) {
+                        res.optDouble("beatPhaseMs", 0.0).toFloat().let { if (it.isFinite() && it >= 0f) it else Float.NaN }
+                    } else {
+                        Float.NaN
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearLiveLevels() {
+        liveBass = 0f
+        liveMid = 0f
+        liveTreble = 0f
+        liveBeatPhaseMs = Float.NaN
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             if (!visible || !state.isPlaying) {
                 ticking = false
+                clearLiveLevels()
                 return
             }
             val now = SystemClock.elapsedRealtime()
+            if (now - lastLevelPollElapsed >= LEVEL_POLL_MS) {
+                lastLevelPollElapsed = now
+                pollLevels()
+            }
             if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
                 lastPollElapsed = now
                 pollNow()
@@ -1055,6 +1102,7 @@ class PlayerController(private val app: RustifyApp) {
     companion object {
         private const val TICK_MS = 250L
         private const val POLL_INTERVAL_MS = 500L
+        private const val LEVEL_POLL_MS = 90L
         const val FADE_MS = 6_000L
         private const val MAX_QUEUE_EXTENSIONS = 6
     }

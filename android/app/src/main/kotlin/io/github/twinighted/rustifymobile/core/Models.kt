@@ -72,6 +72,12 @@ data class PlaybackState(
     val progressMs: Long = 0L,
     val volume: Float = 0.8f,
     val bpm: Float = 0f,
+    /** Smoothed bass, mid and treble energy of the audible song (0..1). */
+    val bass: Float = 0f,
+    val mid: Float = 0f,
+    val treble: Float = 0f,
+    /** Beat grid phase relative to track start, in ms. */
+    val beatPhaseMs: Float = 0f,
     val shuffle: Boolean = false,
     val repeatMode: String = "off",
     val contextUri: String? = null
@@ -133,6 +139,10 @@ data class Settings(
     val customColor: String = "#FF5FA2",
     /** Brightness of button and card outlines (0..1). */
     val outlineOpacity: Float = 0.55f,
+    /** Stronger light and outlines behind every glass control. */
+    val strongerOutlines: Boolean = false,
+    /** Re-read the beat and equaliser during the song so the pulse fits slow and fast songs. */
+    val accuratePulses: Boolean = true,
     /** Dark veil over the player cover backdrop and page wash (0..1, 0.5 = default). */
     val backdropDim: Float = 0.5f,
     /** Hide the glass bubble behind the selected bottom tab. */
@@ -157,7 +167,6 @@ data class Settings(
     val discordShowProgress: Boolean = true,
     /** Use the real song cover URL as the Discord large image when valid HTTPS and 300 chars or less. */
     val discordCoverArt: Boolean = true,
-    val discordIdleText: String = "",
     /** Double tap the mini pill to skip to the next song (off by default). */
     val doubleTapMiniSkip: Boolean = false,
     /** Pause when headphones unplug and resume when they plug back in. */
@@ -168,7 +177,7 @@ data class Settings(
     /** Soft haptic tick in time with the beat (on by default, stronger than earlier builds). */
     val pulseHaptic: Boolean = true,
     /** Haptic strength from light (0f) to strong (1f). */
-    val hapticStrength: Float = 0.75f,
+    val hapticStrength: Float = 0.9f,
     /** Short haptic feedback on taps, toggles, chips, dock tabs and controls. */
     val hapticEverywhere: Boolean = false,
     /** Glass VFX level: \"off\", \"normal\" or \"insane\". */
@@ -185,6 +194,10 @@ data class Settings(
     val bitchordPlayer: Boolean = false,
     /** Optional glass circle behind the BitChord transport controls. */
     val bitchordGlassCircle: Boolean = false,
+    /** Soft blur across the bottom of the BitChord player. */
+    val bitchordBottomBlur: Boolean = true,
+    /** Animated background blending the thumbnail in Insane mode. */
+    val insaneBackground: Boolean = true,
     /** Centre the current lyric line in the lyrics panel. */
     val lyricsCentered: Boolean = false,
     val hideTabLabels: Boolean = false,
@@ -203,6 +216,19 @@ data class Settings(
     val weatherSongPetals: Boolean = true,
     /** Second rain design: drops stick to glass buttons and move with them. */
     val rainStyle: String = "classic",
+    /** Per-effect switches for layers drawn over the player. */
+    val fxRain: Boolean = true,
+    val fxMoon: Boolean = true,
+    val fxSun: Boolean = true,
+    val fxBubbles: Boolean = true,
+    val fxSnow: Boolean = true,
+    val fxLightning: Boolean = true,
+    val fxFog: Boolean = true,
+    val fxWetGlass: Boolean = true,
+    /** Home header visualizer and its colour choice. */
+    val homeVisualizer: Boolean = true,
+    val homeVisualizerMode: String = "song",
+    val homeVisualizerColor: String = "#1ED760",
     /** Blur only the bottom strip behind the glass tab bar. */
     val tabStripBlur: Boolean = false,
     /** Page opened first: home, search, library or settings. */

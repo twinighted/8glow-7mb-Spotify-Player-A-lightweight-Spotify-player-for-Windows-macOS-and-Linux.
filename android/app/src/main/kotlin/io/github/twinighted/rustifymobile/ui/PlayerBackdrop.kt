@@ -29,6 +29,70 @@ class PlayerBackdropView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dimPaint = Paint()
+    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val driftPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    /** When true this view draws only the soft blurred band behind the bottom controls. */
+    var bottomBandOnly: Boolean = false
+    var bottomBandTop: Float = 0.60f
+    /** Draw the bottom blur band (can be off while the insane drift overlay is still on). */
+    var drawBottomBand: Boolean = true
+    /** Draw drifting, blended copies of the thumbnail across the whole screen. */
+    var insaneOverlay: Boolean = false
+    private var insaneT = 0f
+    private var insaneAnimator: ValueAnimator? = null
+
+    /** Starts or stops the Insane background drift; runs only while the player is visible. */
+    fun setInsaneActive(active: Boolean) {
+        if (active) {
+            if (insaneAnimator != null) return
+            insaneAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 11000L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                addUpdateListener { va ->
+                    insaneT = va.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        } else {
+            insaneAnimator?.cancel()
+            insaneAnimator = null
+            insaneT = 0f
+            invalidate()
+        }
+    }
+
+    private fun drawInsaneDrift(canvas: Canvas, w: Float, h: Float) {
+        val bmp = bitmap ?: return
+        if (AppState.settings.glassVfxMode != "insane" || !AppState.settings.insaneBackground) return
+        val t = insaneT
+        val scale0 = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
+        // Two soft copies of the playing thumbnail drift across each other and the
+        // screen, blending their colours with the song palette.
+        for (i in 0 until 2) {
+            val phase = t + i * 0.5f
+            val sc = scale0 * (1.45f + 0.20f * phase)
+            val dw = bmp.width * sc
+            val dh = bmp.height * sc
+            val dx = ((phase - 0.5f) * w * 0.34f) + (if (i == 0) -w * 0.08f else w * 0.10f)
+            val dy = ((0.5f - phase) * h * 0.18f)
+            dst.set(w / 2f - dw / 2f + dx, h / 2f - dh / 2f + dy, w / 2f + dw / 2f + dx, h / 2f + dh / 2f + dy)
+            driftPaint.alpha = if (i == 0) 54 else 42
+            canvas.drawBitmap(bmp, null, dst, driftPaint)
+        }
+        driftPaint.alpha = 255
+        // A moving song-colour light sweeps across the blended thumbnails.
+        val sweepX = (t * 1.3f - 0.15f) * w
+        driftPaint.shader = RadialGradient(
+            sweepX, h * (0.35f + 0.20f * (1f - t)), w * 0.72f,
+            intArrayOf(Ui.withAlpha(wash.dom, 0.20f), Ui.withAlpha(wash.sec, 0.08f), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, driftPaint)
+        driftPaint.shader = null
+    }
     private val dst = RectF()
     private var url: String? = null
     private var bitmap: Bitmap? = null
@@ -59,8 +123,10 @@ class PlayerBackdropView(context: Context) : View(context) {
         val nextUrl = track?.artUrl.orEmpty()
         if (nextUrl != url) {
             url = nextUrl
-            bitmap = null
+            // Keep the last blurred cover on screen until the new one arrives: this
+            // removes the black/white flash when the song changes.
             requestedPx = 0
+            if (nextUrl.isEmpty()) bitmap = null
             if (nextUrl.isNotEmpty() && width > 0) loadArt(nextUrl)
         }
         val saved = if (track != null) ImageLoader.paletteFor(track) else null
@@ -137,6 +203,8 @@ class PlayerBackdropView(context: Context) : View(context) {
     }
 
     fun release() {
+        insaneAnimator?.cancel()
+        insaneAnimator = null
         idleAnimator?.cancel()
         idleAnimator = null
         idleT = if (idle) 1f else 0f
@@ -293,6 +361,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         paint.shader = fadeShader
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         paint.shader = null
+        // Insane mode: drifting, blended thumbnail layers animate the background.
+        drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
         // AMOLED idle dims the whole backdrop toward black without an extra layer.
         if (idleT > 0.001f) {
             dimPaint.color = Color.argb((idleT * 0.82f * 255f).toInt().coerceIn(0, 210), 0, 0, 0)
@@ -309,6 +379,8 @@ class PlayerBackdropView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        insaneAnimator?.cancel()
+        insaneAnimator = null
         idleAnimator?.cancel()
         idleAnimator = null
         wash.cancel()

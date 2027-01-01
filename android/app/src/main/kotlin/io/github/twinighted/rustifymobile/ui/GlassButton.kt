@@ -100,6 +100,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var cachedOutline = -1f
     private var cachedClear = false
     private var cachedStable = false
+    private var cachedStrong = false
     /** Text-only chips always draw a stable rounded pill with no moving sheen. */
     private var stablePill = false
     private var bodyShader: LinearGradient? = null
@@ -317,18 +318,17 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val radius = (bottom - top) / 2f
         val settings = AppState.settings
         val outline = settings.outlineOpacity
+        val strong = settings.strongerOutlines
+        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
         val glass = settings.glassOpacity
         val clear = settings.transparentGlass
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val acc = effectiveAccent()
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
-        // Round icon buttons pulse as one whole glass piece around their centre:
-        // fill, rim, glow and icon share this single uniform scale, so nothing shears
-        // or leaves a shard when the beat settles. Text pills keep their label pulse.
-        val roundButton = !iconName.isNullOrEmpty() && text.isNullOrEmpty()
-        val shapePulse = if (roundButton) pulse else 0f
-        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat()) * (1f + 0.030f * shapePulse)
+        // Pulse is a fine glow and thin rim breath only. Buttons never change size
+        // or turn on/off with the beat, so the layout stays calm and clean.
+        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat())
         val transformed = Math.abs(kickX) > 0.01f || Math.abs(popScale - 1f) > 0.001f
         if (transformed) {
             canvas.save()
@@ -353,21 +353,23 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         }
         val burstGlow = if (burstT > 0.001f && burstT < 0.999f) burstPeak * overlayScale else 0f
         val breathGlow = breath * (if (filled || active) 0.24f else 0.12f) * overlayScale
-        if (vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.01f || burstGlow > 0.005f || breathGlow > 0.005f)) {
-            val strength = ((if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f) +
-                pulse * 0.55f + burstGlow + breathGlow) * vfxBoost
-            val layers = if (vfxMode == "insane") 3 else 2
+        val glowBoost = if (strong) 1.25f else 1f
+        if (vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.01f || burstGlow > 0.005f || breathGlow > 0.005f || strong)) {
+            val strength = ((if (filled) 0.45f else 0.18f) + pressT * 0.40f + (if (active) 0.20f else 0f) +
+                pulse * 0.22f + burstGlow + breathGlow * 0.7f) * vfxBoost * glowBoost
+            val layers = if (vfxMode == "insane" || strong) 2 else 1
             for (i in layers downTo 1) {
-                val grow = (glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f + burstT * 0.35f) * (if (vfxMode == "insane") 1.25f else 1f)).coerceAtMost(maxGrow)
+                // Fine glow: a tight halo close to the rim, never a fat chunky ring.
+                val grow = (glow * (0.22f + i * 0.26f) * (1f + pulse * 0.12f + burstT * 0.22f) * (if (vfxMode == "insane") 1.2f else 1f)).coerceAtMost(maxGrow)
                 rect.set(left - grow, top - grow, right + grow, bottom + grow)
-                glowPaint.color = Ui.withAlpha(acc, (0.15f * strength * (3 - i).coerceAtLeast(1) / 2f).coerceIn(0f, if (vfxMode == "insane") 0.62f else 0.5f))
+                glowPaint.color = Ui.withAlpha(acc, (0.12f * strength * (3 - i).coerceAtLeast(1) / 2f).coerceIn(0f, if (vfxMode == "insane") 0.46f else 0.34f))
                 glowPaint.style = Paint.Style.FILL
                 canvas.drawRoundRect(rect, radius + grow, radius + grow, glowPaint)
             }
         }
 
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != acc || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStable != stablePill) {
-            cachedW = width; cachedH = height; cachedAccent = acc; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStable = stablePill
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != acc || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStable != stablePill || cachedStrong != strong) {
+            cachedW = width; cachedH = height; cachedAccent = acc; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStable = stablePill; cachedStrong = strong
             val baseTop: Int
             val baseMid: Int
             val baseBottom: Int
@@ -413,9 +415,9 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
             rimShader = LinearGradient(
                 left, top, right, bottom,
                 intArrayOf(
-                    Ui.withAlpha(Color.WHITE, 0.92f * outline),
-                    Ui.withAlpha(Color.WHITE, 0.22f * outline),
-                    Ui.withAlpha(if (clear && !filled) Color.WHITE else Ui.lighten(acc, 0.5f), 0.78f * outline)
+                    Ui.withAlpha(Color.WHITE, rimAlpha),
+                    Ui.withAlpha(Color.WHITE, (0.34f * rimAlpha).coerceIn(0f, 1f)),
+                    Ui.withAlpha(if (clear && !filled) Color.WHITE else Ui.lighten(acc, 0.5f), (0.86f * rimAlpha).coerceIn(0f, 1f))
                 ),
                 floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP
             )
@@ -445,15 +447,16 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
             fillPaint.shader = null
         }
 
-        // One clean rim. The BPM pulse only strengthens this same rim in the song colour.
+        // One thin rim. It stays solid white when idle; the beat only breathes the
+        // rim width a little and adds a fine song-colour glow. No fat rings.
         rect.set(left, top, right, bottom)
-        rimPaint.strokeWidth = (1.5f + 1.0f * pulse) * dm
+        rimPaint.strokeWidth = (if (strong) 1.25f else 0.95f) * dm + 0.30f * pulse * dm
         if (pulse > 0.01f) {
             rimPaint.shader = null
             rimPaint.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, (0.85f * outline).coerceIn(0f, 0.9f)),
-                Ui.withAlpha(acc, (0.58f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f)),
-                0.62f
+                Ui.withAlpha(Color.WHITE, rimAlpha),
+                Ui.withAlpha(acc, (0.22f * pulse).coerceIn(0f, 0.28f)),
+                0.55f
             )
         } else {
             rimPaint.shader = rimShader
@@ -473,7 +476,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
             val grow = ((glow * 1.1f + radius * 0.18f) * t).coerceAtMost(maxGrow)
             rect.set(left - grow, top - grow, right + grow, bottom + grow)
             rimPaint.color = Ui.withAlpha(Color.WHITE, (0.62f * (1f - t)).coerceIn(0f, 0.65f) * (0.55f + glass * 0.6f))
-            rimPaint.strokeWidth = (1.5f * (1f - t * 0.55f) + 0.4f) * dm
+            rimPaint.strokeWidth = (0.9f * (1f - t * 0.55f) + 0.25f) * dm
             canvas.drawRoundRect(rect, radius + grow, radius + grow, rimPaint)
         }
 
@@ -531,10 +534,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val faceB = height - paddingBottom - glow
         if (faceR - faceL <= 2f || faceB - faceT <= 2f) return false
         // Match onDraw so sticky drops ride the button's kick and pop animations.
-        val pulse = if (AppState.settings.animations && AppState.settings.bpmPulse) BpmPulse.value else 0f
-        val roundButton = !iconName.isNullOrEmpty() && text.isNullOrEmpty()
-        val shapePulse = if (roundButton) pulse else 0f
-        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat()) * (1f + 0.030f * shapePulse)
+        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat())
         val cx = width / 2f
         val cy = height / 2f
         val sx = scaleX

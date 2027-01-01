@@ -23,6 +23,7 @@ class GlassSlider(context: Context) : View(context) {
     private val track = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
     private var dragging = false
     private var fillShader: LinearGradient? = null
@@ -61,15 +62,27 @@ class GlassSlider(context: Context) : View(context) {
         canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
         fill.shader = null
         val r = (if (dragging) 10f else 8f) * dm
-        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val settings = AppState.settings
+        val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val strong = settings.strongerOutlines
+        val outline = settings.outlineOpacity
+        val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
+        // Thin track rim stays solid white when idle; the beat only breathes it slightly.
+        rect.set(left, cy - h / 2f, right, cy + h / 2f)
+        rim.strokeWidth = (if (strong) 1.1f else 0.85f) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(accent, 0.18f * pulse), 0.45f)
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, rim)
         // Never let the pulsing glow grow past the view edge (it would clip into a
         // half-circle shard at the ends of the slider).
         val maxR = minOf(cy, x, width - x) - 1f * dm
-        val glowR = (r + (4.5f + 3.5f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(r)
-        thumb.color = Ui.withAlpha(accent, 0.35f + 0.35f * pulse)
+        val glowR = (r + (if (strong) 3.0f else 2.0f) * dm + 1.0f * pulse * dm).coerceAtMost(maxR).coerceAtLeast(r)
+        thumb.color = Ui.withAlpha(accent, (0.20f + 0.10f * pulse).coerceIn(0f, 0.34f))
         canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
+        rim.strokeWidth = (if (strong) 1.2f else 0.9f) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(accent, 0.22f * pulse), 0.5f)
+        canvas.drawCircle(x, cy, r - rim.strokeWidth / 2f, rim)
     }
 
     override fun onAttachedToWindow() {

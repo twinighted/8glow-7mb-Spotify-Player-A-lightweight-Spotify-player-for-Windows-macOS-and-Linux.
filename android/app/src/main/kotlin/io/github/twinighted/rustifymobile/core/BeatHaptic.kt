@@ -2,33 +2,34 @@ package io.github.twinighted.rustifymobile.core
 
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 
 /**
- * One soft beat tick through the phone's own vibrator.
+ * One short beat tick through the phone's own vibrator.
  *
  * Uses VibratorManager on Android 12+ (Android 16 included) and falls back to
  * the old Vibrator service on older releases. The VIBRATE permission is a
  * normal install-time permission (declared in the manifest), so no runtime
- * prompt is needed. The tick is a short one-shot VibrationEffect; nothing runs
- * unless the caller asks for a tick, so paused, hidden or screen-off playback
- * costs nothing.
+ * prompt is needed. Ticks are 18 ms one-shot effects; nothing runs while paused,
+ * hidden or the screen is off, and every tick checks that the screen is on.
  */
 object BeatHaptic {
     private const val TAG = "RustifyHaptic"
 
-    /** A short tick: 16 ms, scaled by the light-to-strong strength slider. */
-    private const val TICK_MS = 16L
-    private const val MIN_AMPLITUDE = 70
+    private const val TICK_MS = 18L
+    private const val MIN_AMPLITUDE = 105
     private const val MAX_AMPLITUDE = 255
 
     @Volatile
     private var vibrator: Vibrator? = null
 
-    /** Last strength and effect, so repeated beat ticks do not allocate a new effect. */
+    @Volatile
+    private var powerManager: PowerManager? = null
+
     @Volatile
     private var cachedStrength: Float = -1f
     @Volatile
@@ -50,6 +51,7 @@ object BeatHaptic {
             if (ready) return
             try {
                 val app = context.applicationContext
+                powerManager = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val v: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val manager = app.getSystemService(VibratorManager::class.java)
                     manager?.defaultVibrator
@@ -71,15 +73,21 @@ object BeatHaptic {
         }
     }
 
-    /** True when this phone reports a vibrator that can play a beat tick. */
+    /** True when this phone reports a vibrator that can play a tick. */
     fun available(): Boolean = ready && usable
 
+    /** True while the screen is on and unlocked enough to show the app. */
+    fun screenOn(): Boolean {
+        val pm = powerManager ?: return true
+        return runCatching { pm.isInteractive }.getOrDefault(true)
+    }
+
     /**
-     * Plays one short beat tick on the calling thread (the main thread, from
-     * the shared beat clock). Returns true when the vibrator accepted it.
+     * Plays one short tick on the calling thread. Returns true when the vibrator
+     * accepted it. Ticks are blocked while the screen is off.
      */
     fun tick(): Boolean {
-        if (!usable) return false
+        if (!usable || !screenOn()) return false
         val v = vibrator ?: return false
         return runCatching {
             val strength = AppState.settings.hapticStrength.coerceIn(0f, 1f)

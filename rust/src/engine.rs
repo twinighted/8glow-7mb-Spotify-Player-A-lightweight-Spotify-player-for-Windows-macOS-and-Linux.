@@ -911,6 +911,29 @@ pub fn set_normalize(on: bool) -> String {
     })
 }
 
+/// Lightweight playback levels for fast visual ticks: tempo, beat phase and
+/// three-band energy only. Uses the same lock as `state()` but builds no queue JSON.
+pub fn levels() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return json!({ "ok": true, "active": false }).to_string();
+    };
+    let inner = lock_inner(engine);
+    let Some(player) = inner.player.as_ref() else {
+        return json!({ "ok": true, "active": false }).to_string();
+    };
+    let snap = player.snapshot();
+    json!({
+        "ok": true,
+        "active": true,
+        "bpm": snap.bpm,
+        "bass": snap.bass,
+        "mid": snap.mid,
+        "treble": snap.treble,
+        "beatPhaseMs": snap.beat_phase_ms,
+    })
+    .to_string()
+}
+
 /// Snapshot of the native player for the Kotlin UI. Cheap and lock-bounded:
 /// the engine never holds its lock during network or audio work.
 pub fn state() -> String {
@@ -977,6 +1000,10 @@ pub fn state() -> String {
         "audioBackend": snap.audio_backend,
         "formatLabel": snap.format_label,
         "bpm": snap.bpm,
+        "bass": snap.bass,
+        "mid": snap.mid,
+        "treble": snap.treble,
+        "beatPhaseMs": snap.beat_phase_ms,
         "playbackGeneration": snap.playback_generation,
         "track": track.unwrap_or(Value::Null),
         "upcoming": upcoming,

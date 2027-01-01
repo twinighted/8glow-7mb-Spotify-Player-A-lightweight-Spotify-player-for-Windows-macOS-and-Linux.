@@ -52,7 +52,6 @@ object DiscordGatewayPresence {
     @Volatile private var initFailed = false
     @Volatile private var status = STATUS_OFF
     @Volatile private var appContext: Context? = null
-    @Volatile private var lastCardIdle = false
     @Volatile private var lastState: PlaybackState? = null
     @Volatile private var authRetryUsed = false
 
@@ -98,8 +97,7 @@ object DiscordGatewayPresence {
                     )
                 }
                 if (result.startsWith("Presence update written")) {
-                    val what = if (lastCardIdle) "idle card" else "playing song"
-                    setStatus("Sharing your $what on Discord.")
+                    setStatus("Sharing your playing song on Discord.")
                 }
             }
         }
@@ -185,7 +183,6 @@ object DiscordGatewayPresence {
         runtimeOn = false
         ready = false
         initFailed = false
-        lastCardIdle = false
         lastState = null
         authRetryUsed = false
 
@@ -252,8 +249,7 @@ object DiscordGatewayPresence {
             joinWords = settings.discordJoinWords,
             showAlbum = settings.discordShowAlbum,
             showProgress = settings.discordShowProgress,
-            showCoverArt = settings.discordCoverArt,
-            idleText = settings.discordIdleText
+            showCoverArt = settings.discordCoverArt
         )
         // The card shows only while a song is actually playing. A pause, stop or empty
         // player clears it, so an old card never stays behind when nothing plays.
@@ -283,8 +279,7 @@ object DiscordGatewayPresence {
             }
             if (payload == null) {
                 // Clear before returning: pause/stop during a token refresh must not leave an old card.
-                lastCardIdle = false
-                client.setCard(null)
+                        client.setCard(null)
                 setStatus("Sharing is on. The card shows only while a song is playing.")
                 return
             }
@@ -305,13 +300,11 @@ object DiscordGatewayPresence {
         }
 
         if (payload == null) {
-            lastCardIdle = false
-            client.setCard(null)
+                client.setCard(null)
             setStatus("Sharing is on. The card shows only while a song is playing.")
             return
         }
 
-        lastCardIdle = payload.idle
         // Built-in app id shows "Spotify"; a custom app id resolves its own registered app name.
         val name = DiscordCard.appNameFor(appId)
         val card = DiscordGatewayClient.Card(
@@ -415,7 +408,6 @@ object DiscordGatewayPresence {
         runtimeOn = false
         ready = false
         initFailed = false
-        lastCardIdle = false
         lastState = null
         authRetryUsed = false
         setStatus(message)
@@ -445,7 +437,6 @@ object DiscordGatewayPresence {
         runtimeOn = false
         ready = false
         initFailed = false
-        lastCardIdle = false
         lastState = null
         authRetryUsed = false
         setStatus(STATUS_SHARING_OFF)
@@ -546,7 +537,6 @@ object DiscordGatewayPresence {
         runtimeOn = false
         ready = false
         initFailed = true
-        lastCardIdle = false
         lastState = null
         setStatus(message)
         updateDiagnostics {

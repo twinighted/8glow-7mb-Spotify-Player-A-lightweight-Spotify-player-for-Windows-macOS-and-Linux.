@@ -585,6 +585,10 @@ object Repo {
             progressMs = res.optLong("positionMs", 0L),
             volume = res.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f),
             bpm = res.optDouble("bpm", 0.0).toFloat(),
+            bass = res.optDouble("bass", 0.0).toFloat().coerceIn(0f, 1f),
+            mid = res.optDouble("mid", 0.0).toFloat().coerceIn(0f, 1f),
+            treble = res.optDouble("treble", 0.0).toFloat().coerceIn(0f, 1f),
+            beatPhaseMs = res.optDouble("beatPhaseMs", 0.0).toFloat().let { if (it.isFinite()) it else 0f },
             shuffle = res.optBoolean("shuffle", false),
             repeatMode = repeat,
             contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") }

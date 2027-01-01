@@ -50,7 +50,10 @@ internal object PanelUi {
             isClickable = true
             isFocusable = true
             contentDescription = "${track.title} by ${track.artist}" + if (isCurrent) ", now playing" else ""
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                onClick()
+            }
             val v = (8f * dm).toInt()
             setPadding(v, v, v, v)
         }

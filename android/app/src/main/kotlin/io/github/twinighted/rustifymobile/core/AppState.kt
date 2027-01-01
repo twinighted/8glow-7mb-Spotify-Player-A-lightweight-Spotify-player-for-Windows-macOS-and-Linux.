@@ -56,6 +56,8 @@ object AppState {
         pulseMode = o.optString("pulse_mode", "song").let { if (it == "custom") "custom" else "song" },
         customColor = o.optString("custom_color", "#FF5FA2").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#FF5FA2",
         outlineOpacity = o.optDouble("outline_opacity", 0.55).toFloat().coerceIn(0f, 1f),
+        strongerOutlines = o.optBoolean("stronger_outlines", false),
+        accuratePulses = o.optBoolean("accurate_pulses", true),
         backdropDim = o.optDouble("backdrop_dim", 0.5).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f },
         tabBubbleTransparent = o.optBoolean("tab_bubble_transparent", false),
         resumeLast = o.optBoolean("resume_last", false),
@@ -69,14 +71,13 @@ object AppState {
         discordShowAlbum = discordOptions.showAlbum,
         discordShowProgress = discordOptions.showProgress,
         discordCoverArt = discordOptions.showCoverArt,
-        discordIdleText = discordOptions.idleText,
         doubleTapMiniSkip = o.optBoolean("double_tap_mini_skip", false),
         pauseOnUnplug = o.optBoolean("pause_on_unplug", true),
         pulseLyrics = o.optBoolean("pulse_lyrics", true),
         pulseAllText = o.optBoolean("pulse_all_text", false),
         pulseThumbnail = o.optBoolean("pulse_thumbnail", true),
         pulseHaptic = o.optBoolean("pulse_haptic", true),
-        hapticStrength = o.optDouble("haptic_strength", 0.75).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.75f },
+        hapticStrength = o.optDouble("haptic_strength", 0.9).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.9f },
         hapticEverywhere = o.optBoolean("haptic_everywhere", false),
         glassVfxMode = o.optString("glass_vfx_mode", "normal").trim().lowercase().let { if (it == "off" || it == "insane") it else "normal" },
         vfxBassRim = o.optBoolean("vfx_bass_rim", true),
@@ -85,6 +86,8 @@ object AppState {
         vfxColorDrift = o.optBoolean("vfx_color_drift", true),
         bitchordPlayer = o.optBoolean("bitchord_player", false),
         bitchordGlassCircle = o.optBoolean("bitchord_glass_circle", false),
+        bitchordBottomBlur = o.optBoolean("bitchord_bottom_blur", true),
+        insaneBackground = o.optBoolean("insane_background", true),
         lyricsCentered = o.optBoolean("lyrics_centered", false),
         hideTabLabels = o.optBoolean("hide_tab_labels", false),
         weatherShader = o.optBoolean("weather_shader", false),
@@ -101,6 +104,17 @@ object AppState {
         weatherFog = o.optBoolean("weather_fog", true),
         weatherSongPetals = o.optBoolean("weather_song_petals", true),
         rainStyle = o.optString("rain_style", "classic").let { if (it == "sticky") "sticky" else "classic" },
+        fxRain = o.optBoolean("fx_rain", true),
+        fxMoon = o.optBoolean("fx_moon", true),
+        fxSun = o.optBoolean("fx_sun", true),
+        fxBubbles = o.optBoolean("fx_bubbles", true),
+        fxSnow = o.optBoolean("fx_snow", true),
+        fxLightning = o.optBoolean("fx_lightning", true),
+        fxFog = o.optBoolean("fx_fog", true),
+        fxWetGlass = o.optBoolean("fx_wet_glass", true),
+        homeVisualizer = o.optBoolean("home_visualizer", true),
+        homeVisualizerMode = o.optString("home_visualizer_mode", "song").let { if (it == "custom") "custom" else "song" },
+        homeVisualizerColor = o.optString("home_visualizer_color", "#1ED760").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1ED760",
         tabStripBlur = o.optBoolean("tab_strip_blur", false),
         startPage = o.optString("start_page", "home").let { if (it == "search" || it == "library" || it == "settings") it else "home" },
         quickStartup = o.optBoolean("quick_startup", false),
@@ -118,7 +132,7 @@ object AppState {
     fun parseWeatherTypes(raw: String): String {
         val lower = raw.lowercase()
         if (lower.isBlank()) return "off"
-        val valid = listOf("sakura", "rain", "stars", "wind", "snow", "fireflies")
+        val valid = listOf("sakura", "rain", "stars", "wind", "snow", "fireflies", "bubbles")
         val out = ArrayList<String>()
         for (part in lower.split(',')) {
             val t = part.trim()

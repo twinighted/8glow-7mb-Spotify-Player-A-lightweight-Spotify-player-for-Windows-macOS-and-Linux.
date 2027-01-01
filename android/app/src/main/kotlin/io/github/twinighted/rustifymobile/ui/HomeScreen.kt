@@ -233,7 +233,10 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
                 val p = (8f * dm).toInt()
                 setPadding(p, (8f * dm).toInt(), p, (2f * dm).toInt())
                 isClickable = true
-                setOnClickListener { refresh() }
+                setOnClickListener {
+                    if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                    refresh()
+                }
                 contentDescription = "Home refresh warning. Tap to retry."
             })
         }

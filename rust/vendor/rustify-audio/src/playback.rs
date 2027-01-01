@@ -333,6 +333,12 @@ struct Song {
     duration_ms: u64,
     /// Bits of the estimated BPM, 0 until enough of the song has been decoded.
     bpm: Arc<AtomicU32>,
+    /// Smoothed bass, mid and treble energy bits (0..1) for visual pulses.
+    bass: Arc<AtomicU32>,
+    mid: Arc<AtomicU32>,
+    treble: Arc<AtomicU32>,
+    /// Beat grid phase relative to track start, in ms.
+    beat_phase: Arc<AtomicU32>,
 }
 impl Song {
     fn of(reader: &StreamDecoder, rate: u32, channels: usize, duration_ms: u64) -> Self {
@@ -368,10 +374,24 @@ impl Song {
             wake: Condvar::new(),
             duration_ms,
             bpm: Arc::new(AtomicU32::new(0)),
+            bass: Arc::new(AtomicU32::new(0)),
+            mid: Arc::new(AtomicU32::new(0)),
+            treble: Arc::new(AtomicU32::new(0)),
+            beat_phase: Arc::new(AtomicU32::new(0)),
         }
     }
     fn bpm(&self) -> f32 {
         f32::from_bits(self.bpm.load(Ordering::Relaxed))
+    }
+    fn levels(&self) -> (f32, f32, f32) {
+        (
+            f32::from_bits(self.bass.load(Ordering::Relaxed)),
+            f32::from_bits(self.mid.load(Ordering::Relaxed)),
+            f32::from_bits(self.treble.load(Ordering::Relaxed)),
+        )
+    }
+    fn beat_phase_ms(&self) -> f32 {
+        f32::from_bits(self.beat_phase.load(Ordering::Relaxed))
     }
     fn take(&self, q: &mut StreamQueue, out: &mut [f32], channels: usize) -> usize {
         let low = q.samples.data.len() * 3 / 4;
@@ -742,6 +762,10 @@ fn run_stream_producer(
     let mut spoken = Vec::new();
     let mut beat = BeatEstimator::new(src_rate as u32, src_ch);
     let bpm_shared = song.bpm.clone();
+    let bass_shared = song.bass.clone();
+    let mid_shared = song.mid.clone();
+    let treble_shared = song.treble.clone();
+    let phase_shared = song.beat_phase.clone();
     loop {
         let mut q = song.queue.lock().unwrap();
         while !q.stop && generation == q.generation && !q.retiming && (q.samples.len() >= limit || q.eof) {
@@ -771,11 +795,15 @@ fn run_stream_producer(
             }
             phrase = rebuild.map(|(_, period)| Phrase::new(out_rate, dst_ch, period));
             rebuilding = phrase.is_some();
-            if !beat.is_done() {
-                beat.reset();
-                bpm_shared.store(0, Ordering::Relaxed);
-            }
             let from = rebuild.map_or(tempo.position(sent) as u64, |(leave, _)| leave);
+            if !beat.is_done() {
+                beat.reset_at(from as f32 * 1000. / src_rate.max(1) as f32);
+                bpm_shared.store(0, Ordering::Relaxed);
+                bass_shared.store(0, Ordering::Relaxed);
+                mid_shared.store(0, Ordering::Relaxed);
+                treble_shared.store(0, Ordering::Relaxed);
+                phase_shared.store(0, Ordering::Relaxed);
+            }
             start = Start::new(&mut reader, from, tempo, sent, shift, target);
         }
         // Slower speech gets longer than it was, and has to fit all the same.
@@ -787,6 +815,13 @@ fn run_stream_producer(
             let decoded = reader.samples();
             if !beat.is_done() {
                 beat.push(decoded);
+                let (lo, mi, hi) = (beat.bass(), beat.mid(), beat.treble());
+                bass_shared.store(lo.to_bits(), Ordering::Relaxed);
+                mid_shared.store(mi.to_bits(), Ordering::Relaxed);
+                treble_shared.store(hi.to_bits(), Ordering::Relaxed);
+                // Publish the phase before the tempo, so a reader that sees a new
+                // BPM never pairs it with the previous (or zero) phase.
+                phase_shared.store(beat.beat_phase_ms().to_bits(), Ordering::Relaxed);
                 let b = beat.bpm();
                 if b > 0. && bpm_shared.load(Ordering::Relaxed) != b.to_bits() {
                     bpm_shared.store(b.to_bits(), Ordering::Relaxed);
@@ -1665,6 +1700,22 @@ impl Player {
     pub fn bpm(&self) -> f32 {
         match &self.inner {
             PlayerInner::Stream(s) => s.shared.mix.lock().map_or(0., |mix| mix.shown().bpm()),
+            PlayerInner::Full(_) => 0.,
+        }
+    }
+
+    /// Smoothed bass, mid and treble energy (0..1) of the audible song.
+    pub fn levels(&self) -> (f32, f32, f32) {
+        match &self.inner {
+            PlayerInner::Stream(s) => s.shared.mix.lock().map_or((0., 0., 0.), |mix| mix.shown().levels()),
+            PlayerInner::Full(_) => (0., 0., 0.),
+        }
+    }
+
+    /// Beat grid phase of the audible song relative to track start, in ms.
+    pub fn beat_phase_ms(&self) -> f32 {
+        match &self.inner {
+            PlayerInner::Stream(s) => s.shared.mix.lock().map_or(0., |mix| mix.shown().beat_phase_ms()),
             PlayerInner::Full(_) => 0.,
         }
     }

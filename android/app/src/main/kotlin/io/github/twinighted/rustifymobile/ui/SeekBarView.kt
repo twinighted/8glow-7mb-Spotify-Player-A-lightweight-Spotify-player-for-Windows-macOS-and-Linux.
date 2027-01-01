@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 
 class SeekBarView(context: Context) : View(context) {
     var positionMs: Long = 0L
@@ -54,9 +55,12 @@ class SeekBarView(context: Context) : View(context) {
         rect.set(left, cy - h / 2f, right, cy + h / 2f)
         track.color = Ui.withAlpha(Color.WHITE, 0.20f)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, track)
-        // Glass rim on the rail.
-        rim.strokeWidth = 1f * dm
-        rim.color = Ui.withAlpha(Color.WHITE, 0.22f * AppState.settings.outlineOpacity)
+        // Thin glass rim on the rail, solid white when idle.
+        val settings = AppState.settings
+        val strong = settings.strongerOutlines
+        val rimAlpha = if (strong) 1f else (0.68f + 0.32f * settings.outlineOpacity).coerceIn(0f, 1f)
+        rim.strokeWidth = (if (strong) 1.1f else 0.85f) * dm
+        rim.color = Ui.withAlpha(Color.WHITE, rimAlpha * 0.86f)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, rim)
         val x = left + (right - left) * fraction
         if (fraction > 0.002f) {
@@ -69,16 +73,19 @@ class SeekBarView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
             fill.shader = null
         }
-        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val thumbR = (if (dragging) 10f else 7.5f) * dm
-        thumb.color = Ui.withAlpha(accent, 0.45f + 0.35f * pulse)
-        canvas.drawCircle(x, cy, thumbR + (5f + 3.5f * pulse) * dm, thumb)
+        // Fine glow plus thin rim: no fat ring around the knob.
+        val maxGlow = minOf(cy, x, width - x) - 1f * dm
+        val glowR = (thumbR + (if (strong) 3.2f else 2.2f) * dm + 1.0f * pulse * dm).coerceAtMost(maxGlow).coerceAtLeast(thumbR)
+        thumb.color = Ui.withAlpha(accent, (0.18f + 0.10f * pulse).coerceIn(0f, 0.32f))
+        canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
-        rim.strokeWidth = 1.4f * dm
-        rim.color = if (pulse > 0.01f) Ui.withAlpha(accent, 0.35f + 0.5f * pulse) else Ui.withAlpha(Color.WHITE, 0.85f)
+        rim.strokeWidth = ((if (strong) 1.15f else 0.9f) + 0.25f * pulse) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.20f * pulse), 0.5f)
         rim.style = Paint.Style.STROKE
-        canvas.drawCircle(x, cy, thumbR - 0.7f * dm, rim)
+        canvas.drawCircle(x, cy, thumbR - rim.strokeWidth / 2f, rim)
     }
 
     override fun onAttachedToWindow() {
@@ -130,6 +137,7 @@ class SeekBarView(context: Context) : View(context) {
         val right = width - pad
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
                 dragging = true
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragFraction = ((event.x - left) / (right - left)).coerceIn(0f, 1f)

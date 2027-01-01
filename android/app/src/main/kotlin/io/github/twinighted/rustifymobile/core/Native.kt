@@ -139,6 +139,8 @@ object Native {
     @JvmStatic
     external fun nativePlayerState(): String
 
+    external fun nativePlayerLevels(): String
+
     @JvmStatic
     external fun nativeDownloadTrack(uri: String): String
 
@@ -287,6 +289,8 @@ object Core {
     fun playerUndoUpcoming(): JSONObject = call { Native.nativePlayerUndoUpcoming() }
 
     fun playerState(): JSONObject = call { Native.nativePlayerState() }
+
+    fun playerLevels(): JSONObject = call { Native.nativePlayerLevels() }
 
     fun downloadTrack(uri: String): JSONObject = call { Native.nativeDownloadTrack(uri) }
 

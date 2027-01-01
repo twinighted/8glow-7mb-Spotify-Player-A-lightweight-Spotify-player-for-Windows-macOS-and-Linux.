@@ -188,6 +188,12 @@ pub struct PlayerState {
     pub dj_level: f32,
     /// Estimated beats per minute of the current song, 0 until detected.
     pub bpm: f32,
+    /// Smoothed bass, mid and treble energy of the audible song (0..1).
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    /// Beat grid phase relative to track start, in ms.
+    pub beat_phase_ms: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
 
@@ -235,6 +241,10 @@ impl Default for PlayerState {
             audio_backend: "",
             dj_level: 0.,
             bpm: 0.,
+            bass: 0.,
+            mid: 0.,
+            treble: 0.,
+            beat_phase_ms: 0.,
             upcoming: Arc::new(Vec::new()),
         }
     }
@@ -2577,6 +2587,10 @@ impl Engine {
         self.dj_levels.clear();
         self.state.dj_level = 0.;
         self.state.bpm = 0.;
+        self.state.bass = 0.;
+        self.state.mid = 0.;
+        self.state.treble = 0.;
+        self.state.beat_phase_ms = 0.;
         self.state.now_playing = Some(track.clone());
         self.state.audio_loading = true;
         self.state.playing = false;
@@ -3454,6 +3468,16 @@ impl Engine {
             let bpm = player.bpm();
             if (self.state.bpm - bpm).abs() > 0.05 {
                 self.state.bpm = bpm;
+                changed = true;
+            }
+            let (bass, mid, treble) = player.levels();
+            let phase_ms = player.beat_phase_ms();
+            if (self.state.bass - bass).abs() > 0.01 || (self.state.mid - mid).abs() > 0.01
+                || (self.state.treble - treble).abs() > 0.01 || (self.state.beat_phase_ms - phase_ms).abs() > 5. {
+                self.state.bass = bass;
+                self.state.mid = mid;
+                self.state.treble = treble;
+                self.state.beat_phase_ms = phase_ms;
                 changed = true;
             }
             // Wait out rapid skips, then warm the next track early enough to

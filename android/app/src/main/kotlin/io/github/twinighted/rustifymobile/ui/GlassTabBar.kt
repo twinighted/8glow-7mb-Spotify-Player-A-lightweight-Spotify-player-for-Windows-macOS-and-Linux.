@@ -97,6 +97,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var cachedGlass = -1f
     private var cachedOutline = -1f
     private var cachedClear = false
+    private var cachedStrong = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -381,6 +382,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         updateBarRect()
         val r = barRect.height() / 2f
         val outline = AppState.settings.outlineOpacity
+        val strong = AppState.settings.strongerOutlines
+        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
         val glass = AppState.settings.glassOpacity
         val clear = AppState.settings.transparentGlass
         val seeThrough = AppState.settings.tabBubbleTransparent
@@ -392,8 +395,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         // 2) Glass body. The old drag-time snapshot blur is gone: it drew a pale
         // rectangle behind the moving bubble and made the circle look split.
         // The bar now keeps one clean bubble that glides with the finger. The static shaders and clip path are rebuilt only when size, accent or glass changes.
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStrong != strong) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStrong = strong
             if (clear) {
                 val topAlpha = (0.03f + glass * 0.34f).coerceIn(0.02f, 0.36f)
                 bodyShader = LinearGradient(
@@ -412,9 +415,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 rimShader = LinearGradient(
                     barRect.left, barRect.top, barRect.right, barRect.bottom,
                     intArrayOf(
-                        Ui.withAlpha(Color.WHITE, 0.9f * outline),
-                        Ui.withAlpha(Color.WHITE, 0.22f * outline),
-                        Ui.withAlpha(Color.WHITE, 0.75f * outline)
+                        Ui.withAlpha(Color.WHITE, rimAlpha),
+                        Ui.withAlpha(Color.WHITE, (0.36f * rimAlpha).coerceIn(0f, 1f)),
+                        Ui.withAlpha(Color.WHITE, (0.88f * rimAlpha).coerceIn(0f, 1f))
                     ),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
@@ -436,9 +439,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 rimShader = LinearGradient(
                     barRect.left, barRect.top, barRect.right, barRect.bottom,
                     intArrayOf(
-                        Ui.withAlpha(Color.WHITE, 0.9f * outline),
-                        Ui.withAlpha(Color.WHITE, 0.20f * outline),
-                        Ui.withAlpha(Ui.lighten(accent, 0.5f), 0.75f * outline)
+                        Ui.withAlpha(Color.WHITE, rimAlpha),
+                        Ui.withAlpha(Color.WHITE, (0.34f * rimAlpha).coerceIn(0f, 1f)),
+                        Ui.withAlpha(Ui.lighten(accent, 0.5f), (0.86f * rimAlpha).coerceIn(0f, 1f))
                     ),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
@@ -468,20 +471,21 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         fill.shader = bodyShader
         canvas.drawRoundRect(barRect, r, r, fill)
         fill.shader = null
-        if (pulse > 0.01f) {
-            glowPaint.color = Ui.withAlpha(accent, (0.22f * pulse).coerceIn(0f, 0.30f))
-            val grow = (2f + 2.5f * pulse) * dm
+        if (pulse > 0.01f || strong) {
+            glowPaint.color = Ui.withAlpha(accent, (0.08f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.22f))
+            val grow = (1.5f + 1.0f * pulse) * dm
             bubbleRect.set(barRect.left - grow, barRect.top - grow, barRect.right + grow, barRect.bottom + grow)
             canvas.drawRoundRect(bubbleRect, r + grow, r + grow, glowPaint)
         }
-        // One clean bar rim; the BPM pulse only strengthens this same rim.
-        rim.strokeWidth = (1.6f + 0.8f * pulse) * dm
+        // One thin clean bar rim. It stays solid white when idle; the beat only
+        // breathes it gently in the song colour.
+        rim.strokeWidth = (if (strong) 1.3f else 0.95f) * dm + 0.25f * pulse * dm
         if (pulse > 0.01f) {
             rim.shader = null
             rim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, (0.85f * outline).coerceIn(0f, 0.9f)),
-                Ui.withAlpha(accent, (0.65f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.78f)),
-                0.62f
+                Ui.withAlpha(Color.WHITE, rimAlpha),
+                Ui.withAlpha(accent, (0.22f * pulse).coerceIn(0f, 0.28f)),
+                0.55f
             )
         } else {
             rim.shader = rimShader
@@ -502,10 +506,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val bcy = barRect.top + 6f * dm + bubbleH / 2f
         bubbleRect.set(bx - bw / 2f, bcy - bh / 2f, bx + bw / 2f, bcy + bh / 2f)
         val br = bh / 2f
-        val glowAlpha = if (seeThrough) (0.08f + 0.10f * pulse).coerceIn(0f, 0.20f)
-        else (0.22f + 0.24f * pulse + 0.12f * breath * (0.4f + glass)).coerceIn(0f, 0.60f)
+        val glowAlpha = if (seeThrough) (0.06f + 0.05f * pulse).coerceIn(0f, 0.14f)
+        else (0.16f + 0.09f * pulse + 0.06f * breath * (0.4f + glass)).coerceIn(0f, 0.36f)
         glowPaint.color = Ui.withAlpha(accent, glowAlpha)
-        canvas.drawRoundRect(bx - bw / 2f - 3f * dm, bubbleRect.top - 3f * dm, bx + bw / 2f + 3f * dm, bubbleRect.bottom + 3f * dm, br + 3f * dm, br + 3f * dm, glowPaint)
+        canvas.drawRoundRect(bx - bw / 2f - 1.5f * dm, bubbleRect.top - 1.5f * dm, bx + bw / 2f + 1.5f * dm, bubbleRect.bottom + 1.5f * dm, br + 1.5f * dm, br + 1.5f * dm, glowPaint)
         if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right || cachedSeeThrough != seeThrough) {
             cachedBubbleAccent = accent
             cachedBubbleLeft = bubbleRect.left
@@ -562,13 +566,13 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             canvas.drawRoundRect(bubbleRect, br, br, glowPaint)
             glowPaint.shader = null
         }
-        // One clean bubble rim (no second ring or inner shimmer circle).
-        bubbleRim.strokeWidth = (1.5f + 0.6f * pulse) * dm
+        // One thin bubble rim (no second ring or inner shimmer circle).
+        bubbleRim.strokeWidth = (if (strong) 1.15f else 0.9f) * dm + 0.22f * pulse * dm
         if (pulse > 0.01f) {
             bubbleRim.shader = null
             bubbleRim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, (0.88f * outline).coerceIn(0f, 0.9f)),
-                Ui.withAlpha(accent, (0.55f * pulse).coerceIn(0f, 0.65f)),
+                Ui.withAlpha(Color.WHITE, rimAlpha),
+                Ui.withAlpha(accent, (0.18f * pulse).coerceIn(0f, 0.22f)),
                 0.5f
             )
         } else {
@@ -599,11 +603,14 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             val iconColor = if (isSelected) selectedInk else Ui.withAlpha(Color.WHITE, 0.72f)
             val iconY = if (hideLabels) cy else cy - 9f * dm
             iconPaint.color = iconColor
+            // Beat-bouncing dock icons: all icons breathe gently with the smooth
+            // beat wave; the selected one bounces a little more. Off keeps them still.
             val bounce = if (vfxOn && AppState.settings.vfxDockBounce) {
-                val amp = if (AppState.settings.glassVfxMode == "insane") 0.07f else 0.045f
+                val amp = if (isSelected) (if (AppState.settings.glassVfxMode == "insane") 0.065f else 0.042f)
+                else (if (AppState.settings.glassVfxMode == "insane") 0.030f else 0.020f)
                 BpmPulse.value * amp
             } else 0f
-            if (isSelected && bounce > 0.001f) {
+            if (bounce > 0.001f) {
                 val saveIcon = canvas.save()
                 val k = 1f + bounce
                 canvas.scale(k, k, cx, iconY)
@@ -648,7 +655,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 touchStartX = event.x
                 lastTouchX = event.x
                 bubbleAnimator?.cancel()
-                if (AppState.settings.hapticEverywhere && AppState.settings.animations) {
+                if (AppState.settings.hapticEverywhere) {
                     runCatching { BeatHaptic.tick() }
                 }
                 startPressFeedback(event.x, event.y)

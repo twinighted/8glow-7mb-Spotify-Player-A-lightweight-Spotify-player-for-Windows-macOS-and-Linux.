@@ -368,10 +368,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
         root.addView(player, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // Up to six cheap weather/shader layers above the player and glass chrome,
-        // below login, guide and Wrapped. Several effects can run together; each
-        // layer never consumes touches and pauses/stops on its own when hidden or off.
-        for (i in 0 until 6) {
+        // Up to seven cheap weather/shader layers above the player and glass chrome,
+        // below login, guide and Wrapped. Several effects can run together (sakura,
+        // rain, stars, wind, snow, fireflies, bubbles); each layer never consumes
+        // touches and pauses/stops on its own when hidden or off.
+        for (i in 0 until 7) {
             val layer = WeatherEffectsView(this).apply {
                 accentProvider = { currentAccent() }
                 playingProvider = { controller.state.isPlaying }
@@ -933,8 +934,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             layer.config = base.copy(
                 type = t,
                 sakuraTree = base.sakuraTree && t == "sakura",
-                lightning = base.lightning && t == "rain",
-                // Sun/moon and bottom fog are shared layers drawn once on the first layer.
+                // Sun/moon, fog, lightning and wet glass are shared layers drawn once on
+                // the first layer, independent of which main weather type is selected.
+                lightning = base.lightning && i == 0,
+                wetGlass = base.wetGlass && i == 0,
                 sunMoon = base.sunMoon && i == 0,
                 fog = base.fog && i == 0
             )
@@ -991,11 +994,26 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val s = controller.state
         val settings = AppState.settings
         val visual = settings.animations && settings.bpmPulse
+        val bassVisual = settings.animations && settings.vfxBassRim
+        val thumbVisual = settings.animations && settings.pulseThumbnail
+        val homeVisual = settings.animations && settings.homeVisualizer
         val haptic = settings.pulseHaptic && BeatHaptic.available()
+        val validBpm = s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f
+        val levelsNeeded = bassVisual || thumbVisual || homeVisual
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
-            (visual || haptic) && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f
+            (visual || levelsNeeded || haptic) && (validBpm || levelsNeeded)
         if (on) {
-            BpmPulse.start(s.bpm) { controller.positionMs() }
+            BpmPulse.start(
+                if (validBpm) s.bpm else 0f,
+                { controller.positionMs() },
+                accurate = settings.accuratePulses,
+                bass = { controller.liveBass },
+                mid = { controller.liveMid },
+                treble = { controller.liveTreble },
+                beatPhaseMs = s.beatPhaseMs,
+                levelsOnly = !validBpm,
+                beatPhase = { controller.liveBeatPhaseMs }
+            )
         } else {
             BpmPulse.stop()
         }

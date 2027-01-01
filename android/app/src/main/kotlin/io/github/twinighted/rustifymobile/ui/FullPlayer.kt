@@ -65,6 +65,10 @@ class FullPlayer(
     private val miniRect = RectF()
 
     private val backdrop = PlayerBackdropView(context)
+    private val bcBottomBlur = PlayerBackdropView(context).apply { bottomBandOnly = true }
+    private val bcArtScrim = View(context)
+    private var bcIdleAnimator: ValueAnimator? = null
+    private var bcArtMounted = false
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
@@ -237,6 +241,14 @@ class FullPlayer(
         visibility = View.GONE
         setWillNotDraw(false)
         addView(backdrop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        bcArtScrim.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0x22000000.toInt(), 0x33000000.toInt(), 0x88000000.toInt(), 0xD0000000.toInt(), 0xF0000000.toInt())
+        )
+        bcArtScrim.visibility = View.GONE
+        bcBottomBlur.visibility = View.GONE
+        addView(bcArtScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(bcBottomBlur, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // Top row: a small clean down button to minimise the player.
         topRow.orientation = LinearLayout.HORIZONTAL
@@ -268,17 +280,10 @@ class FullPlayer(
         })
         coverHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val bc = AppState.settings.bitchordPlayer
-            val rawLp = coverArt.layoutParams
-            val lp = rawLp as? FrameLayout.LayoutParams
-            if (lp != null) {
-                if (bc) {
-                    if (lp.width != FrameLayout.LayoutParams.MATCH_PARENT || lp.height != FrameLayout.LayoutParams.MATCH_PARENT) {
-                        lp.width = FrameLayout.LayoutParams.MATCH_PARENT
-                        lp.height = FrameLayout.LayoutParams.MATCH_PARENT
-                        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                        coverArt.layoutParams = lp
-                    }
-                } else {
+            if (!bc && coverArt.parent === coverHost) {
+                val rawLp = coverArt.layoutParams
+                val lp = rawLp as? FrameLayout.LayoutParams
+                if (lp != null) {
                     val side = minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
                     if (side > (48f * dm).toInt() && lp.width != side) {
                         lp.width = side
@@ -707,6 +712,7 @@ class FullPlayer(
         if (isOpen) {
             backdrop.setTrack(t, accent)
             coverArt.setTrack(t, accent)
+            bcBottomBlur.setTrack(t, accent)
         }
         titleView.text = t?.title ?: "Nothing playing"
         artistView.text = t?.artist ?: "Choose a song to begin."
@@ -800,8 +806,15 @@ class FullPlayer(
         bcBottomRow.visibility = if (bc) View.VISIBLE else View.GONE
         bcClose.visibility = if (bc) View.VISIBLE else View.GONE
         bcMore.visibility = if (bc) View.VISIBLE else View.GONE
-        artScrim.visibility = if (bc) View.VISIBLE else View.GONE
-        artRim.visibility = if (s.vfxBassRim && vfx != "off") View.VISIBLE else View.GONE
+        artScrim.visibility = View.GONE
+        artRim.visibility = if (!bc && s.vfxBassRim && vfx != "off") View.VISIBLE else View.GONE
+        bcArtScrim.visibility = if (bc) View.VISIBLE else View.GONE
+        val insaneActive = s.glassVfxMode == "insane" && s.insaneBackground && GlassMotion.enabled()
+        bcBottomBlur.insaneOverlay = insaneActive
+        bcBottomBlur.drawBottomBand = s.bitchordBottomBlur
+        bcBottomBlur.visibility = if (bc && (s.bitchordBottomBlur || insaneActive)) View.VISIBLE else View.GONE
+        backdrop.setInsaneActive(insaneActive && isOpen && !bc)
+        bcBottomBlur.setInsaneActive(insaneActive && isOpen && bc)
 
         // Title row lives over the art bottom-left in BitChord style, and in the
         // original place above the controls otherwise.
@@ -827,29 +840,37 @@ class FullPlayer(
                 content.addView(titleRow, content.indexOfChild(actionRow).coerceAtLeast(0), lp)
             }
         }
-        // Art fills the host in BitChord style and stays a centred rounded square otherwise.
-        val artLp = coverArt.layoutParams
-        if (artLp is FrameLayout.LayoutParams) {
-            if (bc) {
-                artLp.width = FrameLayout.LayoutParams.MATCH_PARENT
-                artLp.height = FrameLayout.LayoutParams.MATCH_PARENT
-                artLp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            } else {
+        // BitChord: the art stretches edge to edge across the whole screen, behind the
+        // controls and the blurred bottom band. Normal: a centred rounded square.
+        if (bc) {
+            if (coverArt.parent !== this) {
+                (coverArt.parent as? android.view.ViewGroup)?.removeView(coverArt)
+                addView(coverArt, indexOfChild(backdrop) + 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+            // Keep the z order: backdrop -> full art -> soft scrim -> bottom blur -> content.
+            removeView(bcArtScrim); addView(bcArtScrim, indexOfChild(coverArt) + 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            removeView(bcBottomBlur); addView(bcBottomBlur, indexOfChild(bcArtScrim) + 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            bcArtMounted = true
+        } else if (bcArtMounted || coverArt.parent !== coverHost) {
+            if (coverArt.parent !== coverHost) {
+                (coverArt.parent as? android.view.ViewGroup)?.removeView(coverArt)
                 val side = if (coverHost.width > 0 && coverHost.height > 0) {
                     minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
                 } else (200f * dm).toInt()
-                artLp.width = side
-                artLp.height = side
-                artLp.gravity = Gravity.CENTER
+                coverHost.addView(coverArt, 0, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
             }
-            coverArt.layoutParams = artLp
+            bcArtMounted = false
         }
         coverArt.insetDp = if (bc) 0f else 8f
         coverArt.cornerDp = if (bc) 0f else 26f
+        // In BitChord style the crisp full art sits over the blurred, dimmed copy;
+        // a slight transparency lets the song-colour backdrop glow through.
+        if (bc) coverArt.alpha = 0.94f else if (morphAnimator == null) coverArt.alpha = 1f
         artRim.cornerDp = if (bc) 0f else 26f
         artRim.insetDp = if (bc) 0f else 8f
         artRim.insane = vfx == "insane"
-        artRim.visible = s.vfxBassRim && vfx != "off"
+        artRim.visible = !bc && s.vfxBassRim && vfx != "off"
+        bcBottomBlur.invalidate()
         seek.thin = bc
         seek.accent = accent
         titleView.gravity = if (bc) Gravity.START else Gravity.START
@@ -875,8 +896,53 @@ class FullPlayer(
         applyTextScale()
         updateLayoutMetrics()
         syncArtRim()
+        if (!sheetOpen) restoreControlsAfterSheet()
+        syncBcIdleMotion()
         requestLayout()
         invalidate()
+    }
+
+    private fun stopBcIdleMotion() {
+        bcIdleAnimator?.cancel()
+        bcIdleAnimator = null
+    }
+
+    /** Gentle BitChord idle motion: the full-bleed art slowly breathes while the player is open. */
+    private fun syncBcIdleMotion() {
+        val should = AppState.settings.bitchordPlayer && isOpen && isAttachedToWindow && GlassMotion.enabled()
+        if (!should) {
+            stopBcIdleMotion()
+            return
+        }
+        if (bcIdleAnimator != null) return
+        coverArt.pivotX = width / 2f
+        coverArt.pivotY = height / 2f
+        bcIdleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = GlassMotion.duration(9000L)
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            addUpdateListener { va ->
+                if (!AppState.settings.bitchordPlayer || !isOpen) return@addUpdateListener
+                val v = va.animatedValue as Float
+                coverArt.alpha = 0.94f
+                coverArt.scaleX = 1.025f + 0.030f * v
+                coverArt.scaleY = coverArt.scaleX
+                coverArt.translationY = (-5f + 10f * v) * dm
+            }
+            start()
+        }
+    }
+
+    /** Restores transport and volume rows after a sheet closes. */
+    private fun restoreControlsAfterSheet() {
+        volumeRow.visibility = View.VISIBLE
+        val bc = AppState.settings.bitchordPlayer
+        transportRow.visibility = if (bc) View.GONE else View.VISIBLE
+        bcTransportRow.visibility = if (bc) View.VISIBLE else View.GONE
+        actionRow.visibility = if (bc) View.GONE else View.VISIBLE
+        bcBottomRow.visibility = if (bc) View.VISIBLE else View.GONE
+        sheetCard.drawGlassBackground = true
+        sheetCard.invalidate()
     }
 
     /** Keeps the bass rim aligned to the cover art bounds. */
@@ -929,6 +995,7 @@ class FullPlayer(
         repeatBtn.invalidate()
         updateVolume()
         backdrop.setPlaying(s.isPlaying)
+        bcBottomBlur.setPlaying(s.isPlaying)
         if (isOpen) backdrop.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
         if (!s.isPlaying) endNextHold()
         updateSleepButton()
@@ -1083,9 +1150,18 @@ class FullPlayer(
         val already = sheetOpen
         sheetOpen = true
         activePanel = panel
-        // The lyrics sheet footer sits over the player volume row; hide only that
-        // row while lyrics are open so the slider and speakers never show through.
-        volumeRow.visibility = if (panel == "lyrics") View.INVISIBLE else View.VISIBLE
+        // Lyrics open over a transparent background and hide every transport and
+        // volume control, in both the normal player and the BitChord player.
+        val lyrics = panel == "lyrics"
+        val bc = AppState.settings.bitchordPlayer
+        volumeRow.visibility = if (lyrics) View.INVISIBLE else View.VISIBLE
+        transportRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.GONE; else -> View.VISIBLE }
+        bcTransportRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.VISIBLE; else -> View.GONE }
+        actionRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.GONE; else -> View.VISIBLE }
+        bcBottomRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.VISIBLE; else -> View.GONE }
+        sheetCard.drawGlassBackground = !lyrics
+        sheetCard.invalidate()
+        val scrimAlpha = if (lyrics) 0.12f else 1f
         applyPanelVisibility()
         onSheetChanged?.invoke(true)
         bindPanel(panel)
@@ -1098,11 +1174,11 @@ class FullPlayer(
             sheetCard.translationY = h
             sheetCard.visibility = View.VISIBLE
             val on = GlassMotion.transitions()
-            sheetScrim.animate().alpha(1f).setDuration(if (on) GlassMotion.duration(200L) else 0L).start()
+            sheetScrim.animate().alpha(scrimAlpha).setDuration(if (on) GlassMotion.duration(200L) else 0L).start()
             sheetCard.animate().translationY(0f).setDuration(if (on) GlassMotion.duration(270L) else 0L).setInterpolator(DecelerateInterpolator()).start()
         } else {
             sheetScrim.visibility = View.VISIBLE
-            sheetScrim.alpha = 1f
+            sheetScrim.alpha = scrimAlpha
             sheetCard.visibility = View.VISIBLE
             sheetCard.translationY = 0f
         }
@@ -1128,7 +1204,7 @@ class FullPlayer(
             if (!sheetOpen) {
                 sheetCard.visibility = View.GONE
                 sheetCard.translationY = 0f
-                volumeRow.visibility = View.VISIBLE
+                restoreControlsAfterSheet()
                 lyricsPanel.clearRows()
             }
         }.start()
@@ -1153,13 +1229,16 @@ class FullPlayer(
         sheetScrim.alpha = 1f
         sheetCard.visibility = View.GONE
         sheetCard.translationY = 0f
-        volumeRow.visibility = View.VISIBLE
+        restoreControlsAfterSheet()
         lyricsPanel.clearRows()
     }
 
     // ---- Open / minimize (BitChord art grow/shrink and backdrop fade) ----
 
     private fun cancelAllMotion() {
+        stopBcIdleMotion()
+        backdrop.setInsaneActive(false)
+        bcBottomBlur.setInsaneActive(false)
         morphAnimator?.cancel()
         morphAnimator = null
         animate().cancel()
@@ -1248,6 +1327,7 @@ class FullPlayer(
     }
 
     private fun resetTransforms() {
+        stopBcIdleMotion()
         translationY = 0f
         alpha = 1f
         coverArt.scaleX = 1f
@@ -1306,6 +1386,7 @@ class FullPlayer(
             resetTransforms()
             resetMorphVisuals()
             applyStyle(force = true)
+            syncBcIdleMotion()
             host?.onPlayerOpened()
             host?.onArtMorphEnd()
             return
@@ -1572,17 +1653,28 @@ class FullPlayer(
         if (sheetOpen) {
             sheetCard.visibility = View.VISIBLE
             sheetCard.translationY = 0f
-            sheetScrim.visibility = View.VISIBLE
-            sheetScrim.alpha = 1f
-            volumeRow.visibility = if (activePanel == "lyrics") View.INVISIBLE else View.VISIBLE
+            if (activePanel == "lyrics") {
+                sheetScrim.visibility = View.VISIBLE
+                sheetScrim.alpha = 0.12f
+                volumeRow.visibility = View.INVISIBLE
+                transportRow.visibility = View.INVISIBLE
+                bcTransportRow.visibility = View.INVISIBLE
+                actionRow.visibility = View.INVISIBLE
+                bcBottomRow.visibility = View.INVISIBLE
+            } else {
+                restoreControlsAfterSheet()
+                sheetScrim.visibility = View.VISIBLE
+                sheetScrim.alpha = 1f
+            }
         } else {
             sheetCard.visibility = View.GONE
             sheetCard.translationY = 0f
             sheetScrim.visibility = View.GONE
             sheetScrim.alpha = 1f
-            volumeRow.visibility = View.VISIBLE
+            restoreControlsAfterSheet()
         }
         backdrop.stopAnimations()
+        bcBottomBlur.stopAnimations()
     }
 
     // ---- Swipe gestures: 1:1 drag, clamp, single smooth settle ----
@@ -1988,6 +2080,7 @@ private class PlayerSeekBar(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 dragging = true
+                if (AppState.settings.hapticEverywhere) io.github.twinighted.rustifymobile.core.BeatHaptic.tick()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 updateFromX(event.x.coerceIn(left, right), left, right, false)
                 return true
@@ -2036,26 +2129,32 @@ private class ArtRimView(context: Context) : View(context) {
     private val rect = RectF()
 
     override fun onDraw(canvas: Canvas) {
-        if (!visible || !AppState.settings.vfxBassRim || AppState.settings.glassVfxMode == "off") return
+        val s = AppState.settings
+        if (!visible || !s.vfxBassRim || s.glassVfxMode == "off") return
         val inset = insetDp * dm
         rect.set(inset, inset, width - inset, height - inset)
         if (rect.width() <= 4f || rect.height() <= 4f) return
         val r = cornerDp * dm
-        val pulse = if (AppState.settings.animations && AppState.settings.bpmPulse) BpmPulse.value else 0f
-        val gain = if (insane) 1.7f else 1f
-        if (pulse > 0.01f) {
-            glow.strokeWidth = ((4.5f + 7f * pulse) * dm * gain).coerceAtMost(rect.width() * 0.12f)
-            glow.color = Ui.withAlpha(accent, (0.20f + 0.34f * pulse).coerceIn(0f, 0.62f) * gain.coerceAtMost(1.3f))
-            canvas.drawRoundRect(rect, r, r, glow)
-        }
-        rim.strokeWidth = ((1.4f + 1.4f * pulse) * dm * gain).coerceAtMost(rect.width() * 0.06f)
-        rim.color = Ui.withAlpha(accent, (0.30f + 0.62f * pulse).coerceIn(0f, 0.96f))
+        // Bass-driven thumbnail pulse: the low end pumps the glow and rim smoothly.
+        val bass = if (s.animations && s.vfxBassRim) BpmPulse.bass else 0f
+        val beat = if (s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
+        val energy = maxOf(bass, beat * 0.35f)
+        val strong = s.strongerOutlines
+        val gain = (if (insane) 1.35f else 1f) * (if (strong) 1.25f else 1f)
+        // Fine outer glow: one thin stroke, never a fat chunky ring.
+        glow.strokeWidth = ((1.8f + 1.4f * energy) * dm * gain).coerceAtMost(rect.width() * 0.035f)
+        glow.color = Ui.withAlpha(accent, ((0.10f + 0.16f * energy) * gain).coerceIn(0f, 0.34f))
+        canvas.drawRoundRect(rect, r, r, glow)
+        // Thin rim that breathes with the beat/bass.
+        rim.strokeWidth = ((0.85f + 0.45f * energy) * dm * gain).coerceIn(0.7f * dm, 2.2f * dm)
+        rim.color = Ui.withAlpha(Ui.lighten(accent, 0.35f), (0.42f + 0.38f * energy).coerceIn(0f, 0.88f))
         canvas.drawRoundRect(rect, r, r, rim)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this) { AppState.settings.vfxBassRim && AppState.settings.glassVfxMode != "off" }
+        BpmPulse.registerLevel(this) { AppState.settings.vfxBassRim && AppState.settings.glassVfxMode != "off" }
     }
 
     override fun onDetachedFromWindow() {
@@ -2117,15 +2216,18 @@ private class BcIconButton(context: Context) : View(context) {
             val s = AppState.settings
             val pulse = if (s.animations && s.bpmPulse) BpmPulse.value else 0f
             val insane = s.glassVfxMode == "insane"
-            if (pulse > 0.01f) {
-                glow.color = Ui.withAlpha(accent, (0.16f + 0.22f * pulse).coerceIn(0f, 0.38f) * if (insane) 1.4f else 1f)
-                val g = (1.5f + 2f * pulse) * dm
-                canvas.drawRoundRect(rect.left - g, rect.top - g, rect.right + g, rect.bottom + g, r + g, r + g, glow)
-            }
-            fill.color = Ui.withAlpha(Color.WHITE, if (s.transparentGlass) 0.08f else 0.14f)
+            val strong = s.strongerOutlines
+            // Fine clean glow, then a thin glass rim; no fat ring.
+            glow.strokeWidth = ((1.6f + 1.2f * pulse) * dm * (if (strong) 1.25f else 1f)).coerceAtMost(3.2f * dm)
+            glow.color = Ui.withAlpha(accent, ((0.10f + 0.14f * pulse) * if (insane) 1.35f else 1f).coerceIn(0f, 0.30f))
+            glow.style = Paint.Style.STROKE
+            val gr = r + 1.2f * dm
+            canvas.drawRoundRect(cx - gr, cy - gr, cx + gr, cy + gr, gr, gr, glow)
+            glow.style = Paint.Style.FILL
+            fill.color = Ui.withAlpha(Color.WHITE, if (s.transparentGlass) 0.07f else 0.12f)
             canvas.drawRoundRect(rect, r, r, fill)
-            rim.strokeWidth = (if (pressed) 1.8f else 1.1f) * dm
-            rim.color = Ui.withAlpha(Color.WHITE, if (pressed) 0.5f else 0.28f)
+            rim.strokeWidth = (if (pressed) 1.25f else 0.85f) * dm * (if (strong) 1.2f else 1f)
+            rim.color = Ui.withAlpha(Color.WHITE, if (pressed) 0.55f else (0.30f + 0.16f * pulse))
             canvas.drawRoundRect(rect, r, r, rim)
         }
         iconPaint.color = Ui.withAlpha(iconColor, if (pressed) 0.72f else 1f)
@@ -2182,7 +2284,13 @@ private class BcIconButton(context: Context) : View(context) {
         return true
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this) { AppState.settings.bitchordPlayer && AppState.settings.bitchordGlassCircle && AppState.settings.bpmPulse }
+    }
+
     override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
         removeCallbacks(longRunnable)
         super.onDetachedFromWindow()
     }

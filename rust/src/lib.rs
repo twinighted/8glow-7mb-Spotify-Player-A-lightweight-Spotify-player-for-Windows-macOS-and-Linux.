@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.8.1";
+const VERSION: &str = "0.2.9";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -256,6 +256,10 @@ pub struct Settings {
     pub custom_color: String,
     /// Brightness of button and card outlines (0..1).
     pub outline_opacity: f32,
+    /// Stronger light and outlines behind every glass control.
+    pub stronger_outlines: bool,
+    /// Re-read the beat and equaliser during the song so the pulse fits slow and fast songs.
+    pub accurate_pulses: bool,
     /// Dark veil over the full-player cover backdrop and page colour wash (0..1, 0.5 is the default look).
     pub backdrop_dim: f32,
     /// Hidden glass circle behind the selected bottom tab (off keeps the glass bubble).
@@ -310,6 +314,10 @@ pub struct Settings {
     pub bitchord_player: bool,
     /// Optional glass circle behind the BitChord transport controls.
     pub bitchord_glass_circle: bool,
+    /// Soft blur across the bottom of the BitChord player.
+    pub bitchord_bottom_blur: bool,
+    /// Animated background blending the thumbnail in Insane mode.
+    pub insane_background: bool,
     /// Centre the current lyric line in the lyrics panel.
     pub lyrics_centered: bool,
     /// Double tap the mini pill to skip to the next song (off by default).
@@ -346,6 +354,19 @@ pub struct Settings {
     pub weather_song_petals: bool,
     /// Rain design: classic (default) or sticky drops that ride glass buttons.
     pub rain_style: String,
+    /// Per-effect switches for layers drawn over the player.
+    pub fx_rain: bool,
+    pub fx_moon: bool,
+    pub fx_sun: bool,
+    pub fx_bubbles: bool,
+    pub fx_snow: bool,
+    pub fx_lightning: bool,
+    pub fx_fog: bool,
+    pub fx_wet_glass: bool,
+    /// Home header visualizer and its colour choice.
+    pub home_visualizer: bool,
+    pub home_visualizer_mode: String,
+    pub home_visualizer_color: String,
     /// Blur only the strip behind the glass tab bar (off by default).
     pub tab_strip_blur: bool,
     /// Start page: home, search, library or settings.
@@ -388,6 +409,8 @@ impl Default for Settings {
             pulse_mode: "song".into(),
             custom_color: "#FF5FA2".into(),
             outline_opacity: 0.55,
+            stronger_outlines: false,
+            accurate_pulses: true,
             backdrop_dim: 0.5,
             tab_bubble_transparent: false,
             resume_last: false,
@@ -408,7 +431,7 @@ impl Default for Settings {
             pulse_all_text: false,
             pulse_thumbnail: true,
             pulse_haptic: true,
-            haptic_strength: 0.75,
+            haptic_strength: 0.9,
             haptic_everywhere: false,
             glass_vfx_mode: "normal".into(),
             vfx_bass_rim: true,
@@ -417,6 +440,8 @@ impl Default for Settings {
             vfx_color_drift: true,
             bitchord_player: false,
             bitchord_glass_circle: false,
+            bitchord_bottom_blur: true,
+            insane_background: true,
             lyrics_centered: false,
             hide_tab_labels: false,
             weather_shader: false,
@@ -433,6 +458,17 @@ impl Default for Settings {
             weather_fog: true,
             weather_song_petals: true,
             rain_style: "classic".into(),
+            fx_rain: true,
+            fx_moon: true,
+            fx_sun: true,
+            fx_bubbles: true,
+            fx_snow: true,
+            fx_lightning: true,
+            fx_fog: true,
+            fx_wet_glass: true,
+            home_visualizer: true,
+            home_visualizer_mode: "song".into(),
+            home_visualizer_color: "#1ED760".into(),
             tab_strip_blur: false,
             start_page: "home".into(),
             quick_startup: false,
@@ -504,6 +540,14 @@ impl Settings {
         if self.rain_style != "sticky" {
             self.rain_style = "classic".into();
         }
+        if self.home_visualizer_mode != "custom" {
+            self.home_visualizer_mode = "song".into();
+        }
+        if !valid_hex_color(&self.home_visualizer_color) {
+            self.home_visualizer_color = "#1ED760".into();
+        } else {
+            self.home_visualizer_color = self.home_visualizer_color.to_ascii_uppercase();
+        }
         self.start_page = match self.start_page.trim().to_ascii_lowercase().as_str() {
             "search" => "search".into(),
             "library" => "library".into(),
@@ -514,7 +558,7 @@ impl Settings {
             self.launcher_icon = "default".into();
         }
         if !self.haptic_strength.is_finite() {
-            self.haptic_strength = 0.75;
+            self.haptic_strength = 0.9;
         }
         self.haptic_strength = self.haptic_strength.clamp(0.0, 1.0);
         self.glass_vfx_mode = match self.glass_vfx_mode.trim().to_ascii_lowercase().as_str() {
@@ -554,9 +598,9 @@ fn clean_setting_text(value: &str, max_chars: usize) -> String {
 }
 
 /// Several weather effects can run together: accepts "off" or a comma list of
-/// sakura, rain, stars, wind, snow and fireflies (for example "sakura,rain").
+/// sakura, rain, stars, wind, snow, fireflies and bubbles (for example "sakura,rain").
 fn normalize_weather_type(value: &str) -> String {
-    const WEATHER: [&str; 6] = ["sakura", "rain", "stars", "wind", "snow", "fireflies"];
+    const WEATHER: [&str; 7] = ["sakura", "rain", "stars", "wind", "snow", "fireflies", "bubbles"];
     let lower = value.to_ascii_lowercase();
     if lower.trim().is_empty() {
         return "off".into();
@@ -2023,6 +2067,23 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerLevels<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::levels()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerState<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -2551,10 +2612,13 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!(defaults.pulse_mode, "song");
         assert!(defaults.pulse_haptic);
-        assert!(defaults.haptic_strength > 0.7 && defaults.haptic_strength < 0.8);
+        assert!(defaults.haptic_strength > 0.85 && defaults.haptic_strength <= 1.0);
         assert!(!defaults.haptic_everywhere);
         assert_eq!(defaults.glass_vfx_mode, "normal");
         assert!(defaults.vfx_bass_rim && defaults.vfx_dock_bounce && defaults.vfx_play_fade && defaults.vfx_color_drift);
+        assert!(defaults.accurate_pulses && !defaults.stronger_outlines && defaults.bitchord_bottom_blur && defaults.insane_background);
+        assert!(defaults.fx_rain && defaults.fx_moon && defaults.fx_sun && defaults.fx_bubbles && defaults.fx_snow && defaults.fx_lightning && defaults.fx_fog && defaults.fx_wet_glass);
+        assert!(defaults.home_visualizer && defaults.home_visualizer_mode == "song" && defaults.home_visualizer_color == "#1ED760");
         assert!(!defaults.bitchord_player && !defaults.bitchord_glass_circle && !defaults.lyrics_centered);
         assert!(!defaults.weather_shader);
         assert_eq!(defaults.weather_type, "off");

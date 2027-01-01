@@ -1,7 +1,9 @@
-//! Cheap beat (BPM) estimate from decoded audio. It keeps one energy value per
-//! 10 ms, autocorrelates the onset envelope a few times while the first 16 s
-//! decode, then stops. No FFT, no per-frame heap work and no timers: once the
-//! estimate is done the decoder thread does not touch it again.
+//! Cheap beat (BPM) and three-band energy estimate from decoded audio. It keeps
+//! one energy value per 5 ms, autocorrelates the onset envelope from the first
+//! 5 s on and keeps a rolling ~12 s window so tempo changes later in a song are
+//! followed too. Light one-pole filters measure bass, mid and treble energy for
+//! the bass thumbnail pulse, Home visualizer and Accurate pulses. No FFT, no
+//! per-frame heap work and no timers: the decoder thread only feeds PCM.
 
 const ENV_HZ: f32 = 200.0;
 const MIN_BUCKETS: usize = 1000; // 5 s
@@ -18,7 +20,23 @@ pub struct BeatEstimator {
     env: Vec<f32>,
     next_check: usize,
     bpm: f32,
+    /// Phase of the beat grid relative to the start of the track, 0..beat_ms.
+    beat_phase_ms: f32,
+    /// Source time of the first bucket still in `env`, in ms.
+    origin_ms: f32,
+    /// Real duration of one RMS bucket in ms (bucket_frames is rounded at 44.1 kHz).
+    bucket_ms: f32,
     done: bool,
+    alpha_low: f32,
+    alpha_mid: f32,
+    lp_low: f32,
+    lp_mid: f32,
+    low_sum: f32,
+    mid_sum: f32,
+    high_sum: f32,
+    low_level: f32,
+    mid_level: f32,
+    high_level: f32,
 }
 
 impl BeatEstimator {
@@ -33,7 +51,20 @@ impl BeatEstimator {
             env: Vec::with_capacity(MAX_BUCKETS + 2),
             next_check: MIN_BUCKETS,
             bpm: 0.,
+            beat_phase_ms: 0.,
+            origin_ms: 0.,
+            bucket_ms: 1000. * bucket_frames as f32 / sample_rate.max(1) as f32,
             done: false,
+            alpha_low: 1. - (-std::f32::consts::TAU * 160. / sample_rate.max(1) as f32).exp(),
+            alpha_mid: 1. - (-std::f32::consts::TAU * 2000. / sample_rate.max(1) as f32).exp(),
+            lp_low: 0.,
+            lp_mid: 0.,
+            low_sum: 0.,
+            mid_sum: 0.,
+            high_sum: 0.,
+            low_level: 0.,
+            mid_level: 0.,
+            high_level: 0.,
         }
     }
 
@@ -50,17 +81,46 @@ impl BeatEstimator {
             }
             mono /= ch as f32;
             self.acc += mono * mono;
+            // Three cheap one-pole views of the same mono sample:
+            // low (bass), low->mid band and the rest (treble).
+            self.lp_low += (mono - self.lp_low) * self.alpha_low;
+            self.lp_mid += (mono - self.lp_mid) * self.alpha_mid;
+            let low = self.lp_low;
+            let mid = self.lp_mid - self.lp_low;
+            let high = mono - self.lp_mid;
+            self.low_sum += low * low;
+            self.mid_sum += mid * mid;
+            self.high_sum += high * high;
             self.count += 1;
             if self.count >= self.bucket_frames {
-                let energy = (self.acc / self.count as f32).sqrt();
+                let n = self.count as f32;
+                let energy = (self.acc / n).sqrt();
+                let low = (self.low_sum / n).sqrt();
+                let mid = (self.mid_sum / n).sqrt();
+                let high = (self.high_sum / n).sqrt();
+                // Map RMS to a soft 0..1 display level. Music sits around
+                // 0.1-0.35 RMS, so these gains keep normal songs lively without
+                // clipping quiet details to zero.
+                let lt = (low * 4.2).clamp(0., 1.);
+                let mt = (mid * 6.0).clamp(0., 1.);
+                let ht = (high * 8.0).clamp(0., 1.);
+                self.low_level += (lt - self.low_level) * 0.45;
+                self.mid_level += (mt - self.mid_level) * 0.45;
+                self.high_level += (ht - self.high_level) * 0.45;
                 self.env.push(energy);
                 self.acc = 0.;
                 self.count = 0;
+                self.low_sum = 0.;
+                self.mid_sum = 0.;
+                self.high_sum = 0.;
                 if self.env.len() >= self.next_check || self.env.len() >= MAX_BUCKETS {
                     self.estimate();
                     if self.env.len() >= MAX_BUCKETS {
-                        self.done = true;
-                        break;
+                        // Keep a rolling ~12 s window so a slow start, a beat
+                        // change or a fast outro is re-read during the song.
+                        let dropped = REESTIMATE_EVERY * 2;
+                        self.env.drain(..dropped);
+                        self.origin_ms += dropped as f32 * self.bucket_ms;
                     }
                     self.next_check = self.env.len() + REESTIMATE_EVERY;
                 }
@@ -76,16 +136,51 @@ impl BeatEstimator {
         self.done
     }
 
+    /// Phase of the beat grid relative to track start, in ms (0..beat length).
+    pub fn beat_phase_ms(&self) -> f32 {
+        self.beat_phase_ms
+    }
+
+    /// Smoothed bass (low band) energy, 0..1.
+    pub fn bass(&self) -> f32 {
+        self.low_level
+    }
+
+    /// Smoothed mid band energy, 0..1.
+    pub fn mid(&self) -> f32 {
+        self.mid_level
+    }
+
+    /// Smoothed treble (high band) energy, 0..1.
+    pub fn treble(&self) -> f32 {
+        self.high_level
+    }
+
     /// Start again after a seek, so the onset envelope stays continuous.
     pub fn reset(&mut self) {
+        self.reset_at(0.);
+    }
+
+    /// Start again at a known source position (ms) after a seek or track change.
+    pub fn reset_at(&mut self, origin_ms: f32) {
         if self.done {
             return;
         }
+        self.origin_ms = origin_ms.max(0.);
+        self.beat_phase_ms = 0.;
         self.acc = 0.;
         self.count = 0;
         self.env.clear();
         self.next_check = MIN_BUCKETS;
         self.bpm = 0.;
+        self.lp_low = 0.;
+        self.lp_mid = 0.;
+        self.low_sum = 0.;
+        self.mid_sum = 0.;
+        self.high_sum = 0.;
+        self.low_level = 0.;
+        self.mid_level = 0.;
+        self.high_level = 0.;
     }
 
     fn estimate(&mut self) {
@@ -193,6 +288,25 @@ impl BeatEstimator {
             }
         }
         self.bpm = if refined_score > 1e-5 { refined as f32 } else { chosen as f32 };
+        // Beat-phase lock: correlate the onset envelope with the beat frequency
+        // to find where the beats really sit relative to track start. The pulse,
+        // haptics and visualizer use this phase instead of guessing from zero.
+        let beat_ms = 60_000. / self.bpm.max(1.);
+        let mut re = 0f32;
+        let mut im = 0f32;
+        for (i, &o) in onset.iter().enumerate() {
+            if o <= 0. {
+                continue;
+            }
+            let t = self.origin_ms + i as f32 * self.bucket_ms;
+            let ang = std::f32::consts::TAU * t / beat_ms;
+            re += o * ang.cos();
+            im += o * ang.sin();
+        }
+        if re * re + im * im > 1e-10 {
+            let phase = im.atan2(re) / std::f32::consts::TAU * beat_ms;
+            self.beat_phase_ms = ((phase % beat_ms) + beat_ms) % beat_ms;
+        }
     }
 }
 
@@ -277,6 +391,72 @@ mod tests {
         }
         let got = est.bpm();
         assert!((got - 600.).abs() <= 4., "expected 600, got {got}");
+    }
+
+    #[test]
+    fn follows_a_tempo_change_later_in_the_song() {
+        let rate = 8000u32;
+        let mut samples = clicks(120., 12., rate);
+        samples.extend(clicks(180., 14., rate));
+        let mut est = BeatEstimator::new(rate, 1);
+        for chunk in samples.chunks(1024) {
+            est.push(chunk);
+        }
+        let got = est.bpm();
+        assert!((got - 180.).abs() <= 4., "expected the new 180 BPM, got {got}");
+    }
+
+    #[test]
+    fn locks_beat_phase_to_real_onset_positions() {
+        let rate = 8000u32;
+        let samples = clicks(120., 12., rate);
+        let mut est = BeatEstimator::new(rate, 1);
+        for chunk in samples.chunks(1024) {
+            est.push(chunk);
+        }
+        assert!((est.bpm() - 120.).abs() <= 3., "bpm={}", est.bpm());
+        // clicks() starts at 250 ms and the beat is 500 ms: phase should be ~250 ms.
+        assert!((est.beat_phase_ms() - 250.).abs() <= 25., "phase={}", est.beat_phase_ms());
+    }
+
+    #[test]
+    fn locks_phase_at_normal_stream_rates_and_after_long_runs() {
+        // 44.1 kHz buckets are 221 frames (5.0113 ms), not exactly 5 ms: the phase
+        // and rolling origin must use the real bucket time or they drift.
+        for (rate, bpm, secs) in [(44_100u32, 120f32, 60f32), (48_000, 120., 60.), (44_100, 600., 30.), (48_000, 600., 30.)] {
+            let samples = clicks(bpm, secs, rate);
+            let mut est = BeatEstimator::new(rate, 1);
+            for chunk in samples.chunks(2048) {
+                est.push(chunk);
+            }
+            assert!((est.bpm() - bpm).abs() <= 3., "rate={rate} bpm={} est={}", bpm, est.bpm());
+            let beat_ms = 60_000. / bpm;
+            let expected = 250. % beat_ms;
+            let got = est.beat_phase_ms();
+            let raw = (got - expected).abs();
+            let diff = raw.min(beat_ms - raw);
+            assert!(diff <= 25., "rate={rate} bpm={bpm} secs={secs} phase={got} expected~{expected}");
+        }
+    }
+
+    #[test]
+    fn measures_bass_mid_and_silence_levels() {
+        let rate = 8000u32;
+        let mut bass = BeatEstimator::new(rate, 1);
+        let tone: Vec<f32> = (0..rate as usize * 2)
+            .map(|i| (std::f32::consts::TAU * 80. * i as f32 / rate as f32).sin() * 0.4)
+            .collect();
+        for chunk in tone.chunks(1024) {
+            bass.push(chunk);
+        }
+        assert!(bass.bass() > 0.35, "bass={}", bass.bass());
+        assert!(bass.bass() > bass.treble(), "bass={} treble={}", bass.bass(), bass.treble());
+
+        let mut quiet = BeatEstimator::new(rate, 1);
+        for chunk in vec![0f32; rate as usize * 2].chunks(1024) {
+            quiet.push(chunk);
+        }
+        assert!(quiet.bass() < 0.01 && quiet.mid() < 0.01 && quiet.treble() < 0.01);
     }
 
     #[test]

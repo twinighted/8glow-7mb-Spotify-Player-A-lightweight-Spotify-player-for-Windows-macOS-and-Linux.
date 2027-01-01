@@ -13,6 +13,11 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     var accent: Int = Ui.GREEN
     var cornerDp: Float = 24f
     var glowStrength: Float = 0.5f
+    /** False hides the glass fill, rim and sheen (used for the transparent lyrics sheet). */
+    var drawGlassBackground: Boolean = true
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
@@ -22,6 +27,7 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     private var cachedGlass = -1f
     private var cachedOutline = -1f
     private var cachedClear = false
+    private var cachedStrong = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -39,14 +45,17 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!drawGlassBackground) return
         val dm = resources.displayMetrics.density
         val r = cornerDp * dm
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         val glass = AppState.settings.glassOpacity
         val outline = AppState.settings.outlineOpacity
+        val strong = AppState.settings.strongerOutlines
+        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
         val clear = AppState.settings.transparentGlass
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
-            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStrong != strong) {
+            cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStrong = strong
             if (clear) {
                 val topAlpha = (0.025f + glass * glowStrength * 0.30f).coerceIn(0.02f, 0.28f)
                 val botAlpha = (0.012f + glass * 0.14f).coerceIn(0.01f, 0.16f)
@@ -66,9 +75,9 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
                 rimShader = LinearGradient(
                     0f, 0f, width.toFloat(), height.toFloat(),
                     intArrayOf(
-                        Ui.withAlpha(Color.WHITE, 0.90f * outline),
-                        Ui.withAlpha(Color.WHITE, 0.22f * outline),
-                        Ui.withAlpha(Color.WHITE, 0.72f * outline)
+                        Ui.withAlpha(Color.WHITE, rimAlpha),
+                        Ui.withAlpha(Color.WHITE, (0.36f * rimAlpha).coerceIn(0f, 1f)),
+                        Ui.withAlpha(Color.WHITE, (0.86f * rimAlpha).coerceIn(0f, 1f))
                     ),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
@@ -91,9 +100,9 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
                 rimShader = LinearGradient(
                     0f, 0f, width.toFloat(), height.toFloat(),
                     intArrayOf(
-                        Ui.withAlpha(Color.WHITE, 0.80f * outline),
-                        Ui.withAlpha(Ui.lighten(accent, 0.3f), 0.18f * outline),
-                        Ui.withAlpha(Ui.lighten(accent, 0.55f), 0.62f * outline)
+                        Ui.withAlpha(Color.WHITE, rimAlpha),
+                        Ui.withAlpha(Ui.lighten(accent, 0.3f), (0.30f * rimAlpha).coerceIn(0f, 1f)),
+                        Ui.withAlpha(Ui.lighten(accent, 0.55f), (0.80f * rimAlpha).coerceIn(0f, 1f))
                     ),
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
@@ -107,9 +116,18 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         canvas.drawRoundRect(rect, r, r, fill)
         fill.shader = null
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        rim.strokeWidth = 1.4f * dm
+        rim.strokeWidth = (if (strong) 1.35f else 1.0f) * dm
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
+        if (strong) {
+            // A fine inner light line gives the stronger-outline setting a clean glow.
+            rim.strokeWidth = 0.8f * dm
+            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.45f), 0.26f)
+            rect.set(1.4f * dm, 1.4f * dm, width - 1.4f * dm, height - 1.4f * dm)
+            canvas.drawRoundRect(rect, (r - 1.4f * dm).coerceAtLeast(0f), (r - 1.4f * dm).coerceAtLeast(0f), rim)
+            rect.set(0f, 0f, width.toFloat(), height.toFloat())
+            rim.color = Color.WHITE
+        }
     }
 }

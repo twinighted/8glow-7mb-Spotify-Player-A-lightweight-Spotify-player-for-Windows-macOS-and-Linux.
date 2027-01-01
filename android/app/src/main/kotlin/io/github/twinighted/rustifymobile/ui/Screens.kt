@@ -199,7 +199,10 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
             isClickable = true
             isFocusable = true
             contentDescription = "$title, $subtitle"
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                onClick()
+            }
             val v = (8f * dm).toInt()
             setPadding(v, v, v, v)
         }
@@ -250,14 +253,23 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        col.addView(SpotifyBrandView(context, accent), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (38f * dm).toInt().coerceAtLeast((38f * dm).toInt())))
+        col.addView(SpotifyBrandView(context, accent), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (38f * dm).toInt().coerceAtLeast((38f * dm).toInt())))
         col.addView(Ui.label(context, subtitle, 12.5f, Color.WHITE, 0.68f))
         row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (AppState.settings.homeVisualizer) {
+            val visualizer = HomeVisualizerView(context, accent)
+            val lpVis = LinearLayout.LayoutParams((66f * dm).toInt(), (34f * dm).toInt())
+            lpVis.rightMargin = (10f * dm).toInt()
+            row.addView(visualizer, lpVis)
+        }
         val avatar = AvatarView(context).apply {
             setAccentColor(accent)
             setAvatar(AppState.avatarUrl, AppState.profileName)
             contentDescription = "Account and profile"
-            setOnClickListener { onAccount() }
+            setOnClickListener {
+                if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                onAccount()
+            }
         }
         val lpAvatar = LinearLayout.LayoutParams((46f * dm).toInt(), (46f * dm).toInt())
         row.addView(avatar, lpAvatar)

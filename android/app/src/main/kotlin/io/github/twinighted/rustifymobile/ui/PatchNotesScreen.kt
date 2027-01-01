@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.8.1 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +46,21 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.9",
+            summary = "Smooth pulse and haptics rework, Accurate pulses, 600 BPM tests, fine-glow normal player, full-bleed BitChord player, Home visualizer, Insane backgrounds and Discord member-list fix.",
+            metrics = listOf(
+                m("ui", 94, "Rebuilds the normal pulse with fine glow and thin rims, makes the BitChord player full-bleed with bottom blur and transparent lyrics, adds the Home header visualizer and per-effect switches."),
+                m("stability", 91, "Uses the audio playback clock with anchored tempo changes, stops pulse and haptics when idle or screen-off, keeps the previous cover until the next loads, and clears Discord on pause or stop."),
+                m("interconnectivity", 84, "Discord member list now shows Listening to <artist> with STATE display type while keeping the Listening card, Spotify name, Bearer token and scope."),
+                m("performance", 82, "The beat estimator runs a rolling window and three light filters, all idle and hidden animations stop, and effects keep separate switches; phone measurements are still needed.")
+            ),
+            knownIssues = listOf(
+                "Real phone CPU and RAM readings for 0.2.9 are not measured yet. The 0.2.7.8 baseline was 38 to 61 percent on-screen playback and 86 to 137 MB.",
+                "Live Discord member-list display, launcher icon switch, BitChord visuals, sticky rain, pulse feel and haptics still need a phone check.",
+                "The launcher icon picker keeps the unchanged default icon and the existing built-in vector glass icon; no new picture is used."
+            )
+        ),
         Release(
             version = "0.2.8.1",
             summary = "Local music Library, glass launcher icon picker, start page, Quick startup, sticky rain design, tab strip blur and fixes from the phone video.",

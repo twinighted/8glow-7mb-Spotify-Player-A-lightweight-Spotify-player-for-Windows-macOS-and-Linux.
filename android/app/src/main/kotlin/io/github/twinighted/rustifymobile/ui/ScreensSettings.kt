@@ -43,7 +43,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var searchEmpty: TextView? = null
     private var draftDiscordTemplate: String? = null
     private var draftDiscordJoin: String? = null
-    private var draftDiscordIdle: String? = null
     private var discordPreviewView: TextView? = null
     private var discordStatusView: TextView? = null
     private var discordDiagView: TextView? = null
@@ -98,7 +97,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         dirty = false
         draftDiscordTemplate = null
         draftDiscordJoin = null
-        draftDiscordIdle = null
         // Cold start with Settings as the last tab must not start the Discord gateway.
         if (AppState.discordRuntimeOn && !discordListenerBound) {
             DiscordGatewayPresence.setStatusListener { text -> discordStatusView?.text = text }
@@ -174,6 +172,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { fraction ->
             AppState.update(JSONObject().put("outline_opacity", fraction.coerceIn(0f, 1f).toDouble()))
         })
+        appearance.addView(switchRow(
+            "Stronger light and outlines",
+            "Makes the thin glass rims and soft glow around buttons, cards, chips, switches and sliders a little brighter and clearer. Off keeps the default clean glass look.",
+            s.strongerOutlines
+        ) { on -> AppState.update(JSONObject().put("stronger_outlines", on)) })
         appearance.addView(explainedSlider(
             title = "Backdrop dim",
             subtitle = "How dark the edge to edge cover backdrop and song colour wash sit behind text. 50% is the original look; lower is brighter, higher is darker.",
@@ -235,13 +238,54 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             colours.add(pickerBtn)
             appearance.addView(chipRow(colours))
         }
+        appearance.addView(switchRow(
+            "Home visualizer",
+            "Shows a small animated equalizer on the right of the Home header. It follows the playing song's bass, mids and treble and rests flat when nothing plays.",
+            s.homeVisualizer
+        ) { on -> AppState.update(JSONObject().put("home_visualizer", on)) })
+        if (s.homeVisualizer) {
+            appearance.addView(labelRow(
+                "Home visualizer colour",
+                "Song colour follows the playing cover art. Custom colour uses one fixed colour for the Home visualizer bars."
+            ))
+            val vizRow = ArrayList<GlassButton>()
+            vizRow.add(chipButton("Song colour", s.homeVisualizerMode != "custom") {
+                AppState.update(JSONObject().put("home_visualizer_mode", "song"))
+            })
+            vizRow.add(chipButton("Custom colour", s.homeVisualizerMode == "custom") {
+                AppState.update(JSONObject().put("home_visualizer_mode", "custom"))
+            })
+            appearance.addView(chipRow(vizRow))
+            if (s.homeVisualizerMode == "custom") {
+                val vizPresets = listOf("#1ED760", "#38BDF8", "#FF5FA2", "#7C5CFF", "#F97316", "#FACC15", "#FFFFFF")
+                val vizColors = ArrayList<GlassButton>()
+                for (hex in vizPresets) {
+                    val parsed = runCatching { Color.parseColor(hex) }.getOrDefault(Ui.WHITE)
+                    val selected = s.homeVisualizerColor.equals(hex, ignoreCase = true)
+                    vizColors.add(GlassButton(context).apply {
+                        configure(null, hex, 38f, selected, parsed)
+                        textSp = 11.5f
+                        active = selected
+                        contentDescription = "Home visualizer colour $hex"
+                        action = { AppState.update(JSONObject().put("home_visualizer_mode", "custom").put("home_visualizer_color", hex)) }
+                    })
+                }
+                vizColors.add(GlassButton(context).apply {
+                    configure(null, "Custom…", 38f, false, accent, 15f)
+                    textSp = 12.5f
+                    contentDescription = "Open Home visualizer colour picker"
+                    action = { openColorPicker("home") }
+                })
+                appearance.addView(chipRow(vizColors))
+            }
+        }
         addCard(appearance)
 
         // ---- App & startup ----
         val startup = card("APP & STARTUP")
         startup.addView(labelRow(
             "App icon",
-            "Default keeps the current Spotify circle icon. Glass uses the glossy glass Spotify logo. Both use the same package and keep all app data; the launcher may take a moment to show the new icon."
+            "Default keeps the current Spotify circle icon. Glass uses the existing built-in vector glass Spotify logo. Both use the same package and keep all app data; the launcher may take a moment to show the new icon."
         ))
         val iconRow = ArrayList<GlassButton>()
         iconRow.add(chipButton("Default", s.launcherIcon != "glass") {
@@ -308,9 +352,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("anim_wash", on)) })
         anim.addView(switchRow(
             "BPM reactive outlines",
-            "Pulse glass outlines and glow in the song colour on the beat, following the real playback position up to 600 BPM. A gentle idle glow stays while this is on; it stops when paused, hidden or screen off.",
+            "Pulse glass outlines and glow in the song colour on the beat, following the real playback position up to 600 BPM. When nothing plays, outlines stay solid white and still. It stops when paused, hidden or screen off.",
             s.bpmPulse
         ) { on -> AppState.update(JSONObject().put("bpm_pulse", on)) })
+        anim.addView(switchRow(
+            "Accurate pulses",
+            "On by default. Re-reads the beat and the bass, mid and treble energy through the song and gently changes the pulse to fit slow songs and fast songs. Off keeps the first stable tempo.",
+            s.accuratePulses
+        ) { on -> AppState.update(JSONObject().put("accurate_pulses", on)) })
         anim.addView(switchRow(
             "Lyrics pulse",
             "The current lyric line pulses gently on the beat in the playing song's colour. Stops when lyrics are hidden or animation is off.",
@@ -329,14 +378,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val hapticOk = BeatHaptic.available()
         anim.addView(switchRow(
             "Haptic pulse",
-            if (hapticOk) "On by default. One synced tick per beat through the phone's vibrator, following the real song tempo up to 600 BPM. Faster tracks skip every other beat so the pulse stays clean. Runs even when visual pulses are off, and stops when paused, hidden, screen off or the toggle is off."
+            if (hapticOk) "On by default and strong. One synced tick every other beat through the phone's vibrator, following the real song tempo up to 600 BPM. Skipping every other beat keeps the tick clear and never a buzz. Runs even when visual pulses are off, and stops when paused, hidden, screen off or the toggle is off."
             else "This phone reports no usable vibrator, so the beat tick cannot run here.",
             s.pulseHaptic && hapticOk,
             enabled = hapticOk
         ) { on -> AppState.update(JSONObject().put("pulse_haptic", on)) })
         anim.addView(explainedSlider(
             title = "Haptic strength",
-            subtitle = "Sets how strong each beat tick feels, from a light tap to a firm pulse. The phone's vibrator motor decides the real maximum.",
+            subtitle = "Sets how strong each beat tick feels, from a light tap to a firm pulse. Strong is the default; the phone's vibrator motor decides the real maximum.",
             fraction = s.hapticStrength.coerceIn(0f, 1f),
             valueText = when {
                 s.hapticStrength < 0.25f -> "Light"
@@ -358,7 +407,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         anim.addView(switchRow(
             "Haptics everywhere",
-            "Adds a short light haptic tap to buttons, switches, chips, dock tabs and player controls in addition to the beat pulse. Off by default to save battery.",
+            "Adds a short haptic tap to buttons, switches, chips, dock tabs and player controls in addition to the beat pulse. It is off when the screen is off. Off by default to save battery.",
             s.hapticEverywhere
         ) { on -> AppState.update(JSONObject().put("haptic_everywhere", on)) })
         anim.addView(speedSliderRow(s.animSpeed))
@@ -463,6 +512,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         vfxRow.add(chipButton("Insane", s.glassVfxMode == "insane") { AppState.update(JSONObject().put("glass_vfx_mode", "insane")) })
         vfx.addView(chipRow(vfxRow))
         vfx.addView(switchRow(
+            "Animated Insane background",
+            if (s.glassVfxMode == "insane") "Blends the playing song's thumbnail into an animated background that drifts across the screen. Only runs in Insane mode."
+            else "Grayed out until Glass VFX mode is set to Insane. Insane mode adds animated backgrounds that blend the thumbnail and drift across it.",
+            s.insaneBackground,
+            enabled = s.glassVfxMode == "insane"
+        ) { on -> AppState.update(JSONObject().put("insane_background", on)) })
+        vfx.addView(switchRow(
             "Bass-driven art rim and glow",
             "The playing cover gets a bright song-colour rim and glow that swells on the bass and beat. Stronger in Insane mode.",
             s.vfxBassRim
@@ -488,9 +544,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val playerStyle = card("PLAYER")
         playerStyle.addView(switchRow(
             "BitChord player style",
-            "Off by default. Uses the full-width top art layout: cover art fills the top edge, blurred art sits behind, song and artist sit over the art with a star and more dots, thin progress bar, plain white transport controls, volume slider and a bottom row with lyrics, device and queue. Rustify keeps its own icons, tab bar and glass styling.",
+            "Off by default. Full-bleed cover art fills the whole screen edge to edge, with a blurred song-colour backdrop and an optional blur band across the bottom. Song and artist sit over the art with a star and more dots, a thin progress bar, transport and volume controls, and a bottom row with lyrics, device and queue. An optional glass circle sits behind transport. Rustify keeps its own icons, tab bar and glass styling.",
             s.bitchordPlayer
         ) { on -> AppState.update(JSONObject().put("bitchord_player", on)) })
+        playerStyle.addView(switchRow(
+            "Blur across the bottom",
+            "Adds a soft blurred strip across the lower part of the BitChord player so the controls stay easy to read over the art. Uses a little extra GPU time while the player is open.",
+            s.bitchordBottomBlur
+        ) { on -> AppState.update(JSONObject().put("bitchord_bottom_blur", on)) })
         playerStyle.addView(switchRow(
             "Glass circle behind transport controls",
             "Adds an optional soft glass circle behind the BitChord-style previous, play and next buttons. Off keeps the plain white icons only.",
@@ -613,7 +674,8 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "stars" to "Stars",
             "wind" to "Wind",
             "snow" to "Snow",
-            "fireflies" to "Fireflies"
+            "fireflies" to "Fireflies",
+            "bubbles" to "Bubbles"
         )) {
             val active = if (key == "off") selectedTypes.isEmpty() else key in selectedTypes
             typeRow.add(chipButton(label, active) {
@@ -643,36 +705,60 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             AppState.update(JSONObject().put("rain_style", "sticky"))
         })
         weather.addView(chipRow(rainRow))
+        weather.addView(labelRow(
+            "Effect switches over the player",
+            "Each effect drawn over the player has its own switch. Turn one off to keep that layer hidden while the others stay on."
+        ))
+        weather.addView(switchRow(
+            "Rain overlay",
+            "Falling rain streaks and resting drops over the player and screens.",
+            s.fxRain
+        ) { on -> AppState.update(JSONObject().put("fx_rain", on)) })
+        weather.addView(switchRow(
+            "Moon overlay",
+            "The soft crescent moon in the corner at night.",
+            s.fxMoon
+        ) { on -> AppState.update(JSONObject().put("fx_moon", on)) })
+        weather.addView(switchRow(
+            "Sun overlay",
+            "The soft sun glow in the corner during the day.",
+            s.fxSun
+        ) { on -> AppState.update(JSONObject().put("fx_sun", on)) })
+        weather.addView(switchRow(
+            "Bubbles overlay",
+            "Floating glass bubbles that drift upward and catch the song colour.",
+            s.fxBubbles
+        ) { on -> AppState.update(JSONObject().put("fx_bubbles", on)) })
+        weather.addView(switchRow(
+            "Snow overlay",
+            "Falling snowflakes with soft depth and gentle sway.",
+            s.fxSnow
+        ) { on -> AppState.update(JSONObject().put("fx_snow", on)) })
+        weather.addView(switchRow(
+            "Lightning overlay",
+            "Rare soft lightning flash over the player, independent of the other effects.",
+            s.fxLightning
+        ) { on -> AppState.update(JSONObject().put("fx_lightning", on)) })
+        weather.addView(switchRow(
+            "Fog overlay",
+            "Light drifting fog along the bottom of the screen.",
+            s.fxFog
+        ) { on -> AppState.update(JSONObject().put("fx_fog", on)) })
+        weather.addView(switchRow(
+            "Wet glass overlay",
+            "Wet reflections and drop glints on the glass, independent of the other effects.",
+            s.fxWetGlass
+        ) { on -> AppState.update(JSONObject().put("fx_wet_glass", on)) })
         weather.addView(switchRow(
             "Sakura tree",
             "Draw a hand-drawn swaying sakura tree that drops extra petals in the sakura effect. Adds a little GPU load.",
             s.weatherSakuraTree
         ) { on -> AppState.update(JSONObject().put("weather_sakura_tree", on)) })
         weather.addView(switchRow(
-            "Wet glass reflections",
-            "Rain leaves wet reflections, mirrored highlights and drop glints on the glass in the rain effect.",
-            s.weatherWetGlass
-        ) { on -> AppState.update(JSONObject().put("weather_wet_glass", on)) })
-        weather.addView(switchRow(
             "Rest on glass buttons",
             "Petals, snow, leaves and drops settle briefly on glass buttons and the tab bar, then fade or slide away. It is visual only and never blocks taps.",
             s.weatherPile
         ) { on -> AppState.update(JSONObject().put("weather_pile", on)) })
-        weather.addView(switchRow(
-            "Rare soft lightning",
-            "Occasional soft lightning flash in the rain effect. Very rare and cheap to draw.",
-            s.weatherLightning
-        ) { on -> AppState.update(JSONObject().put("weather_lightning", on)) })
-        weather.addView(switchRow(
-            "Sun or moon",
-            "A soft sun or moon glow in the corner that follows day and night.",
-            s.weatherSunMoon
-        ) { on -> AppState.update(JSONObject().put("weather_sun_moon", on)) })
-        weather.addView(switchRow(
-            "Bottom fog",
-            "A light drifting fog layer at the bottom of the screen.",
-            s.weatherFog
-        ) { on -> AppState.update(JSONObject().put("weather_fog", on)) })
         weather.addView(switchRow(
             "Petals use song colour",
             "Sakura petals pick up the playing song's cover-art colour. Off keeps them natural pink.",
@@ -761,7 +847,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         discord.addView(labelRow(
             "Discord connection",
-            "Rich Presence uses Discord's gateway WebSocket from the main process with the Discord OAuth token saved on this phone. It connects to gateway.discord.gg, identifies with the token, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. The old Discord Social SDK and :discord process were removed in 0.2.7.8. Sign in with Discord uses the OAuth2 authorization code flow with PKCE (public client, no client secret) and scopes openid sdk.social_layer_presence, Discord's minimum set for Rich Presence. The gateway IDENTIFY sends the token as a Bearer token. Register the redirect URI $REDIRECT_URI exactly under OAuth2 → Redirects in the Discord Developer Portal for your Application ID, turn on Public Client, then tap Sign in. A small no-UI callback Activity receives the browser redirect and returns to the app. The token refreshes automatically and stays in this app's private storage on this phone. It goes only to discord.com and Discord's gateway and is never logged."
+            "Rich Presence uses Discord's gateway WebSocket from the main process with the Discord OAuth token saved on this phone. It connects to Discord's gateway, identifies with the saved token, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. Sign in with Discord uses the OAuth2 authorization code flow with PKCE (public client, no client secret) and scopes openid sdk.social_layer_presence, Discord's minimum set for Rich Presence. The gateway sends the token as a Bearer token. Register the redirect URI $REDIRECT_URI exactly under OAuth2 → Redirects in the Discord Developer Portal for your Application ID, turn on Public Client, then tap Sign in. A small no-UI callback Activity receives the browser redirect and returns to the app. The token refreshes automatically and stays in this app's private storage on this phone. It goes only to discord.com and Discord's gateway and is never logged."
         ))
         discord.addView(titleWithBadge("Discord Application ID", 14.5f).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
@@ -898,7 +984,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Share playing song (Rich Presence)",
             when {
                 !discordSnap.signedIn -> "Connect Discord sign in above first. The gateway needs a saved Discord OAuth token; without one the switch stays off and explains what is needed. The rest of the app works without Discord sign in."
-                prReady -> "Sends the official Spotify-style Listening card over Discord's gateway WebSocket: heading Listening to Spotify, song title on the first line, artists below it, song cover as the large image, and a time bar with start and end times. Updates on song change, pause, resume and seek. The card stays on Discord while Rustify is in the background or the screen is off. Clears on switch off, real stop, sign out, or teardown. The gateway runs in the main process with no native SDK and no :discord process."
+                prReady -> "Sends the official Spotify-style Listening card over Discord's gateway WebSocket: heading Listening to Spotify, song title on the first line, artists below it, song cover as the large image, and a time bar with start and end times. Updates on song change, resume and seek, and clears fully on pause or stop. The card stays on Discord while Rustify is in the background or the screen is off during playback. It clears on switch off, pause, stop, sign out, or teardown. The gateway runs in the main process with no native SDK and no :discord process."
                 prRuntime -> DiscordGatewayPresence.STATUS_STARTING + " The gateway connects in the background and starts when a song plays."
                 prFailed -> DiscordGatewayPresence.STATUS_FAILED + " The rest of the app keeps working normally."
                 else -> "Connects to Discord's gateway WebSocket from the main process only after you turn this on and a song starts; never during app startup. It sends Presence updates with your saved Discord token and reconnects with backoff if the socket drops. No wake locks, no extra alarms and no polling while music is stopped. Rustify never fakes a status."
@@ -934,7 +1020,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             val v = (6f * dm).toInt()
             setPadding(0, v, 0, v)
         }
-        diagCol.addView(Ui.label(context, "Discord diagnostics", 15.5f, Color.WHITE))
+        diagCol.addView(titleWithBadge("Discord diagnostics", 15.5f))
         val diagBody = Ui.label(
             context,
             DiscordGatewayDiagnostics.snapshot().text(),
@@ -953,7 +1039,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Read-only. Shows the gateway socket state, last sign-in attempt stage, last presence send result, last error and last step. Updates when gateway or sign-in state changes. Copy the same lines from the Crash log row below without adb.",
             12f, Color.WHITE, 0.62f
         ).apply {
-            maxLines = 5
+            maxLines = 24
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -964,9 +1050,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             val v = (6f * dm).toInt()
             setPadding(0, v, 0, v)
         }
-        prStatusCol.addView(Ui.label(context, "Rich Presence status", 15.5f, Color.WHITE))
+        prStatusCol.addView(titleWithBadge("Rich Presence status", 15.5f))
         val prStatusBody = Ui.label(context, prStatus, 12.5f, Color.WHITE, 0.72f).apply {
-            maxLines = 10
+            maxLines = 40
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -975,10 +1061,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         prStatusCol.addView(prStatusBody)
         prStatusCol.addView(Ui.label(
             context,
-            "This status updates from the main-process gateway client. The gateway runs only while this switch is on and a card is active; it stops and closes the socket on switch off, real stop, sign out or teardown. While a song plays it keeps the card in sync even when Rustify is in the background or the screen is off. On track change, pause, resume or seek it sends the updated card directly without clearing first. Pausing keeps the song title and artists but removes the moving time bar; resuming adds fresh timestamps. A dropped socket reconnects with backoff, one clean path and no tight loop. No polling when music is stopped, no wake locks and no extra alarms.",
+            "This status updates from the main-process gateway client. The gateway runs only while this switch is on and a card is active; it stops and closes the socket on switch off, real stop, sign out or teardown. While a song plays it keeps the card in sync even when Rustify is in the background or the screen is off. On track change, resume or seek it sends the updated card. On pause or stop it clears the card completely so nothing old stays on Discord; resuming sends a fresh card with new timestamps. A dropped socket reconnects with backoff, one clean path and no tight loop. No polling when music is stopped, no wake locks and no extra alarms.",
             12f, Color.WHITE, 0.62f
         ).apply {
-            maxLines = 8
+            maxLines = 40
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -990,7 +1076,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val dc = card("DISCORD CARD")
         dc.addView(labelRow(
             "Discord card",
-            "The card now uses the official Spotify layout. Discord writes Listening to Spotify on the top line because the activity type is Listening (2) and the app name is Spotify. The song title sits on the first line and the artists joined with commas sit below it. The song cover is the large image. A time bar with start and end times shows while playing and updates on pause, resume, seek and song change. The member list shows Listening to Spotify."
+            "The card uses the Listening activity type (2) with the app name Spotify, so Discord writes Listening to Spotify above the card. The song title sits on the first line and the artists joined with commas sit below it. The song cover is the large image. A time bar shows while playing and updates on resume, seek and song change. The member list uses the artist line, so it shows Listening to <artist>. The card clears fully when playback pauses or stops."
         ))
         fun refreshDiscordPreview() {
             val cur = AppState.settings
@@ -1002,13 +1088,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 joinWords = draftDiscordJoin ?: cur.discordJoinWords,
                 showAlbum = cur.discordShowAlbum,
                 showProgress = cur.discordShowProgress,
-                showCoverArt = cur.discordCoverArt,
-                idleText = draftDiscordIdle ?: cur.discordIdleText
+                showCoverArt = cur.discordCoverArt
             )
             val payload = DiscordCard.build(options, st.track, st.isPlaying, controller.positionMs(), appId = cur.discordAppId)
             val text = if (payload == null) {
-                if (st.track == null) "Card preview\nStart a song to see the card. Nothing is shown while stopped because Idle text is empty."
-                else "Card preview\nSong and artists stay on the card while paused; the time bar runs only while playing."
+                "Card preview\nNothing is shown while paused or stopped: the card clears fully. Start or resume a song to show it again."
             } else {
                 val lines = ArrayList<String>()
                 lines.add("Card preview (what Discord shows)")
@@ -1018,7 +1102,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 val extra = ArrayList<String>()
                 if (payload.startSec > 0L) extra.add("time bar while playing")
                 extra.add(if (payload.largeImage.isNotEmpty()) "large image: song cover" else "large image: Discord app icon")
-                if (payload.idle) extra.add("idle card because playback is paused or stopped")
                 if (extra.isNotEmpty()) lines.add("(" + extra.joinToString(" · ") + ")")
                 lines.joinToString("\n")
             }
@@ -1026,7 +1109,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
 
         val previewLabel = Ui.label(context, "Card preview", 13f, Color.WHITE, 0.82f).apply {
-            maxLines = 10
+            maxLines = 40
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -1224,7 +1307,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses a main-process Kotlin WebSocket client written from Discord's gateway protocol documentation. It connects to gateway.discord.gg with the Discord OAuth token saved on this phone, sends IDENTIFY, heartbeats and Presence updates, and reconnects with backoff after a socket drop. The card uses the official Spotify Listening layout: type Listening, name Spotify, song title first, artists below, cover art as the large image and a time bar with start and end times while playing. The old Discord Social SDK and :discord path were removed in 0.2.7.8. A small saved step marker shows the last step reached. Sign in uses Discord's OAuth2 authorization code flow with PKCE, scopes openid sdk.social_layer_presence, and redirect URI rustifymobile://authorize/callback; the gateway IDENTIFY sends the OAuth token as a Bearer token, and a small no-UI callback Activity returns the browser redirect to the app. The token refreshes automatically and stays on this phone, and no client secret is used. Cover art is registered as a Discord external asset on a background daemon thread and sent as its mp: reference, with the raw URL as fallback. Rustify sends only real song data, keeps the song and artists on pause without the moving bar, clears on switch off, real stop, sign out or teardown, and never fakes a status."
+            "Shows Listening to Spotify with the song and artist, and the member list shows Listening to <artist>. Pause, stop, switch off, sign out or teardown clears the card fully. Sends real song data only."
         ))
         val crash = crashText
         val watchdog = watchdogText
@@ -1403,8 +1486,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     }
 
     /** Opens a simple in-app RGB colour picker and saves the result as #RRGGBB. */
-    private fun openColorPicker() {
-        val start = runCatching { Color.parseColor(AppState.settings.customColor) }.getOrDefault(Color.parseColor("#FF5FA2"))
+    private fun openColorPicker(target: String = "custom") {
+        val home = target == "home"
+        val savedHex = if (home) AppState.settings.homeVisualizerColor else AppState.settings.customColor
+        val start = runCatching { Color.parseColor(savedHex) }.getOrDefault(if (home) Color.parseColor("#1ED760") else Color.parseColor("#FF5FA2"))
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val p = (18f * dm).toInt()
@@ -1458,7 +1543,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         bars.add(addBar("B", Color.blue(start)))
         updatePreview()
         val dialog = AlertDialog.Builder(context)
-            .setTitle("Custom colour")
+            .setTitle(if (home) "Home visualizer colour" else "Custom colour")
             .setView(col)
             .setPositiveButton("Apply", null)
             .setNegativeButton("Cancel", null)
@@ -1467,7 +1552,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
                 val hex = String.format("#%02X%02X%02X", bars[0].progress, bars[1].progress, bars[2].progress)
                 dialog.dismiss()
-                AppState.update(JSONObject().put("pulse_mode", "custom").put("custom_color", hex))
+                if (home) {
+                    AppState.update(JSONObject().put("home_visualizer_mode", "custom").put("home_visualizer_color", hex))
+                } else {
+                    AppState.update(JSONObject().put("pulse_mode", "custom").put("custom_color", hex))
+                }
             }
         }
         dialog.show()
@@ -1496,7 +1585,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         row.addView(valueLabel, lpValue)
         col.addView(row)
         col.addView(Ui.label(context, subtitle, 12f, Color.WHITE, 0.62f).apply {
-            maxLines = 8
+            maxLines = 40
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
             setPadding(0, (1f * dm).toInt(), 0, (2f * dm).toInt())
@@ -1532,7 +1621,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Scales every button, player, sheet and tab animation. 0.5× is slower, 2× is twice as fast; idle motion also speeds up.",
             12f, Color.WHITE, 0.62f
         ).apply {
-            maxLines = 6
+            maxLines = 24
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
         })
@@ -1603,7 +1692,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
     /** Small explanation under an input box, in the app's usual dim label style. */
     private fun fieldNote(text: String): View = Ui.label(context, text, 12.5f, Color.WHITE, 0.64f).apply {
-        maxLines = 6
+        maxLines = 24
         ellipsize = null
         setLineSpacing(1f * dm, 1f)
         setPadding(0, (2f * dm).toInt(), 0, (8f * dm).toInt())
@@ -1611,36 +1700,45 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
     private data class Impact(val label: String, val color: Int, val massive: Boolean = false)
 
-    /** Plain impact label shown next to every setting title. */
+    /** Plain impact label shown next to every setting title: Low, Medium, High or Massive. */
     private fun impactFor(title: String): Impact {
         val t = title.lowercase()
         return when {
-            t.contains("glass vfx") || t.contains("insane") || t.contains("shader effects") ||
-                t.contains("weather effects") || t.contains("weather intensity") ||
-                t.contains("haptics everywhere") || t.contains("bpm reactive") ||
-                t.contains("all-text pulse") || t.contains("haptic pulse") ->
-                Impact("⚠ Massive · battery", Color.parseColor("#EF4444"), massive = true)
-            t.contains("blur strip") || t.contains("rain design") ||
-                t.contains("animation") || t.contains("play button") || t.contains("skip") ||
+            // Massive: heavy frame work, battery warning shown in red.
+            t.contains("shader effects") || t.contains("weather effects") ||
+                t.contains("weather intensity") || t.contains("glass vfx") ||
+                t.contains("insane") || t.contains("haptics everywhere") ||
+                t.contains("bpm reactive") || t.contains("accurate pulses") ||
+                t.contains("all-text pulse") || t.contains("haptic pulse") ||
+                t.contains("effect switches") || t.contains("weather speed") ||
+                t.contains("weather transparency") -> Impact("Massive · battery", Color.parseColor("#EF4444"), massive = true)
+            // High: continuous animation, vibration or GPU layers.
+            t.contains("animation") || t.contains("play button") || t.contains("skip") ||
                 t.contains("glass press") || t.contains("ripple") || t.contains("transitions") ||
-                t.contains("colour wash") || t.contains("weather") || t.contains("sakura") ||
+                t.contains("colour wash") || t.contains("bitchord") || t.contains("blur") ||
+                t.contains("haptic") || t.contains("strength") || t.contains("outline") ||
+                t.contains("home visualizer") || t.contains("rain design") ||
+                t.contains("weather") || t.contains("sakura") || t.contains("bubbles") ||
                 t.contains("wet glass") || t.contains("rest on glass") || t.contains("lightning") ||
-                t.contains("sun or moon") || t.contains("bottom fog") || t.contains("petals") ||
-                t.contains("haptic") || t.contains("bitchord") || t.contains("bass-driven") ||
-                t.contains("beat-bouncing") || t.contains("play/pause fade") || t.contains("cover-colour drift") ->
-                Impact("High", Color.parseColor("#EF4444"))
+                t.contains("moon") || t.contains("sun") || t.contains("fog") ||
+                t.contains("petals") || t.contains("bass-driven") ||
+                t.contains("beat-bouncing") || t.contains("play/pause fade") ||
+                t.contains("cover-colour drift") || t.contains("thumbnail outline") ||
+                t.contains("lyrics pulse") || t.contains("quick startup") ||
+                t.contains("volume normalise") -> Impact("High", Color.parseColor("#EF4444"))
+            // Medium: network, storage, playback behaviour and account features.
             t.contains("discord") || t.contains("rich presence") || t.contains("share playing") ||
                 t.contains("playback") || t.contains("auto-advance") || t.contains("resume") ||
                 t.contains("double tap") || t.contains("pause when") || t.contains("translated") ||
                 t.contains("volume") || t.contains("offline") || t.contains("centre lyrics") ||
-                t.contains("lyrics pulse") || t.contains("clear") || t.contains("cache") ||
-                t.contains("download") || t.contains("tab glass") || t.contains("show home") ||
-                t.contains("show search") || t.contains("show library") || t.contains("fall direction") ||
+                t.contains("clear") || t.contains("cache") || t.contains("download") ||
+                t.contains("tab glass") || t.contains("show home") || t.contains("show search") ||
+                t.contains("show library") || t.contains("fall direction") || t.contains("start page") ||
                 t.contains("audio quality") || t.contains("song colours") || t.contains("custom colour") ||
-                t.contains("fall") || t.contains("patch notes") || t.contains("sleep timer") ||
-                t.contains("stop playback") || t.contains("wrapped") || t.contains("account") ||
-                t.contains("sign") ->
-                Impact("Medium", Color.parseColor("#FB923C"))
+                t.contains("sleep timer") || t.contains("stop playback") || t.contains("wrapped") ||
+                t.contains("account") || t.contains("sign") || t.contains("diagnostics") ||
+                t.contains("status") -> Impact("Medium", Color.parseColor("#FB923C"))
+            // Low: static look, text and small conveniences.
             else -> Impact("Low", Color.parseColor("#34D399"))
         }
     }
@@ -1670,7 +1768,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(Ui.label(context, title, sizeSp, Color.WHITE).apply { maxLines = 3 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Ui.label(context, title, sizeSp, Color.WHITE).apply { maxLines = 6 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.leftMargin = (6f * dm).toInt()
         row.addView(impactBadge(title), lp)
@@ -1731,7 +1829,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         if (title.isNotEmpty()) col.addView(titleWithBadge(title))
         if (subtitle.isNotEmpty()) col.addView(Ui.label(context, subtitle, 12.5f, Color.WHITE, 0.64f).apply {
-            maxLines = 10
+            maxLines = 40
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
@@ -1749,7 +1847,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(titleWithBadge(title))
         col.addView(Ui.label(context, subtitle, 12f, Color.WHITE, 0.62f).apply {
-            maxLines = 9
+            maxLines = 24
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
