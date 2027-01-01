@@ -124,6 +124,21 @@ class PlayerController(private val app: RustifyApp) {
     private var lastLevelPollElapsed = 0L
     private var levelPollInFlight = false
 
+    // Spyware build logging state (no effect on playback behavior).
+    private var playReqAtElapsed = 0L
+    private var playReqTrackKey = ""
+    private var firstSoundLoggedKey = ""
+    private var lastLoggedLoading = false
+    private var bufferingSinceElapsed = 0L
+    private var lastLoggedGeneration = -1L
+    private var lastLoggedPlaybackError: String? = null
+    private val beatMaps = HashMap<String, String>()
+    private var lastBpmLogAt = 0L
+    private var lastAnomalyPosMs = -1L
+    private var lastAnomalyAtElapsed = 0L
+    private var prevBpmForLog = 0f
+    private var prevPhaseForLog = 0f
+
     private fun pollLevels() {
         if (levelPollInFlight || !app.nativeReady) return
         levelPollInFlight = true
@@ -184,7 +199,10 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun notifyTrackChanged() { for (l in listeners) l.onTrackChanged() }
-    private fun notifyPlaybackChanged() { for (l in listeners) l.onPlaybackChanged() }
+    private fun notifyPlaybackChanged() {
+        SpyLogger.playbackActive = state.isPlaying
+        for (l in listeners) l.onPlaybackChanged()
+    }
     private fun notifyProgress() { for (l in listeners) l.onProgress() }
     private fun notifyLyrics() { for (l in listeners) l.onLyricsChanged() }
     private fun notifyQueue() { for (l in listeners) l.onQueueChanged() }
@@ -193,7 +211,15 @@ class PlayerController(private val app: RustifyApp) {
     private fun notifyAppearance() { for (l in listeners) l.onAppearanceChanged() }
 
     private fun error(message: String) {
+        SpyLogger.error("PLAY", "ERROR ${pbInfo()} msg=$message")
         for (l in listeners) l.onError(message)
+    }
+
+    /** Compact playback context for event lines: track, artist, position, quality and source. */
+    private fun pbInfo(s: PlaybackState = state): String {
+        val t = s.track
+        val quality = listOf(s.formatLabel.ifBlank { "?" }, s.audioBackend.ifBlank { "?" }).joinToString("/")
+        return "track=\"${(t?.title ?: "-").replace('"', '\'')}\" artist=\"${(t?.artist ?: "-").replace('"', '\'')}\" id=${t?.id ?: "-"} posMs=${s.progressMs} quality=$quality source=${s.contextUri ?: "local"} vol=${"%.2f".format(s.volume)} loading=${s.audioLoading}"
     }
 
     /** MainActivity sets this so queue actions can show a short Undo toast. */
@@ -203,6 +229,7 @@ class PlayerController(private val app: RustifyApp) {
     /** Shares a short one-off message with the UI (shown in the player, not over lyrics). */
     fun postNotice(message: String) {
         if (message.isEmpty()) return
+        SpyLogger.event("PLAY", "notice msg=$message ${pbInfo()}")
         notice = message
         notifyNotice()
     }
@@ -216,6 +243,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun failPlayback(message: String) {
+        SpyLogger.error("PLAY", "FAIL ${pbInfo()} error=$message")
         playbackError = message.ifBlank { "Couldn't play this song. Tap Retry." }
         playbackRetryAfterSecs = 0L
         retryWaitUntilElapsed = 0L
@@ -270,7 +298,7 @@ class PlayerController(private val app: RustifyApp) {
         Repo.playerSnapshot { result ->
             if (epoch != sessionEpoch) return@playerSnapshot
             result.onSuccess { applySnapshot(it) }
-                .onFailure { error(it.message ?: "Couldn't read the player.") }
+                .onFailure { SpyLogger.error("PLAY", "FAIL snapshot ${it.message}", it); error(it.message ?: "Couldn't read the player.") }
         }
     }
 
@@ -306,7 +334,10 @@ class PlayerController(private val app: RustifyApp) {
         val prevPosition = state.progressMs
         val queueChanged = queue != snap.queue
         val next = snap.state
+        prevBpmForLog = state.bpm
+        prevPhaseForLog = state.beatPhaseMs
         state = next
+        SpyLogger.playbackActive = next.isPlaying
         val elapsedSinceObserved = if (lastObservedElapsed == 0L) 0L else SystemClock.elapsedRealtime() - lastObservedElapsed
         val expected = lastObservedPosition + if (next.isPlaying) elapsedSinceObserved else 0L
         val seekDetected = prevTrackId == next.track?.id && Math.abs(next.progressMs - expected) > 1800L
@@ -317,6 +348,8 @@ class PlayerController(private val app: RustifyApp) {
         val newTrackId = next.track?.id
         val trackChanged = newTrackId != prevTrackId
         if (trackChanged) {
+            SpyLogger.event("PLAY", "trackChanged ${pbInfo(next)}")
+            if (prevPlaying && next.isPlaying && next.track != null) SpyLogger.event("PLAY", "nextFromQueue track=\"${next.track.title.replace('"', '\'')}\" artist=\"${next.track.artist.replace('"', '\'')}\" posMs=${next.progressMs} quality=${next.formatLabel}/${next.audioBackend} source=${next.contextUri ?: "local"}")
             if (!backgroundEvent) loadLyrics(next.track) else {
                 lyrics = null
                 lyricsLoading = false
@@ -336,9 +369,11 @@ class PlayerController(private val app: RustifyApp) {
         if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()
             if (playingChanged) {
+                SpyLogger.event("PLAY", "state playing=${next.isPlaying} via=snapshot ${pbInfo(next)}")
                 if (next.isPlaying) startTicker() else stopTicker()
             }
         }
+        logSnapshotDetails(prevPosition, next, prevTrackId, bpmChanged, backgroundEvent)
         if (next.isPlaying && visible && !ticking) startTicker()
         // Push the system media card only on a real change: song, play/pause or seek.
         if (trackChanged || playingChanged || seekDetected) {
@@ -350,6 +385,7 @@ class PlayerController(private val app: RustifyApp) {
         if (snapError != null) {
             if (snap.errorSerial != lastErrorSerial) {
                 lastErrorSerial = snap.errorSerial
+                SpyLogger.error("PLAY", "snapshotError serial=${snap.errorSerial} retryAfter=${snap.retryAfterSecs} ${pbInfo(next)} error=$snapError")
                 playbackError = snapError
                 playbackRetryAfterSecs = snap.retryAfterSecs.coerceAtLeast(0L)
                 retryWaitUntilElapsed = if (snap.retryAfterSecs > 0L) {
@@ -368,6 +404,7 @@ class PlayerController(private val app: RustifyApp) {
         if (snap.endSerial != lastEndSerial) {
             val grew = snap.endSerial > lastEndSerial
             lastEndSerial = snap.endSerial
+            SpyLogger.event("PLAY", "end serial=${snap.endSerial} grew=$grew autoAdvance=${snap.autoAdvance} ${pbInfo(next)}")
             if (grew && snap.endSerial > 0L && snap.autoAdvance) extendWithSameArtist()
         }
         // Natural end of the last song (auto-advance on): keep the music going with
@@ -375,6 +412,7 @@ class PlayerController(private val app: RustifyApp) {
         if (snap.queueEndSerial != lastQueueEndSerial) {
             val grew = snap.queueEndSerial > lastQueueEndSerial
             lastQueueEndSerial = snap.queueEndSerial
+            SpyLogger.event("PLAY", "queueEnd serial=${snap.queueEndSerial} grew=$grew autoAdvance=${snap.autoAdvance} ${pbInfo(next)}")
             if (grew && snap.queueEndSerial > 0L) {
                 // A completed song starts a fresh play when played again.
                 wrappedPlayKey = ""
@@ -386,6 +424,7 @@ class PlayerController(private val app: RustifyApp) {
         if (snap.finishedSerial != lastFinishedSerial) {
             val grew = snap.finishedSerial > lastFinishedSerial
             lastFinishedSerial = snap.finishedSerial
+            SpyLogger.event("PLAY", "finished serial=${snap.finishedSerial} grew=$grew ${pbInfo(next)}")
             if (grew && !trackChanged && next.isPlaying && next.track != null) {
                 wrappedPlayKey = ""
                 WrappedStats.resetPlayKey()
@@ -394,6 +433,69 @@ class PlayerController(private val app: RustifyApp) {
         }
         notifyProgress()
     }
+
+    /** Spyware build: buffering, time to first sound, dropouts, BPM estimates and saved beat maps. */
+    private fun logSnapshotDetails(prevPosition: Long, next: PlaybackState, prevTrackId: String?, bpmChanged: Boolean, backgroundEvent: Boolean) {
+        val t = next.track
+        val key = t?.id ?: ""
+        val now = SystemClock.elapsedRealtime()
+        // Buffering / audio loading transitions and time to first sound.
+        if (next.audioLoading != lastLoggedLoading) {
+            lastLoggedLoading = next.audioLoading
+            if (next.audioLoading) {
+                bufferingSinceElapsed = now
+                SpyLogger.event("PLAY", "buffering=true bg=$backgroundEvent ${pbInfo(next)}")
+            } else {
+                val waited = if (bufferingSinceElapsed > 0L) now - bufferingSinceElapsed else 0L
+                if (bufferingSinceElapsed > 0L) SpyLogger.event("PLAY", "buffering=false waitMs=$waited ${pbInfo(next)}")
+                bufferingSinceElapsed = 0L
+                if (waited > 3000L) SpyLogger.slow("playback", "bufferWait", waited, "track=${t?.title ?: "-"}")
+            }
+        }
+        if (next.isPlaying && t != null && key != firstSoundLoggedKey && playReqAtElapsed > 0L && next.progressMs > 0L) {
+            firstSoundLoggedKey = key
+            val ms = now - playReqAtElapsed
+            SpyLogger.event("PLAY", "firstSound ms=$ms ${pbInfo(next)}")
+            if (ms > 4000L) SpyLogger.slow("playback", "firstSound", ms, "track=${t.title} artist=${t.artist}")
+            playReqAtElapsed = 0L
+        }
+        // Audio dropout: playing while the engine has no audio loaded, or generation changed while playing without a track change.
+        if (next.isPlaying && next.audioLoading && bufferingSinceElapsed > 0L && now - bufferingSinceElapsed > 250L && !backgroundEvent) {
+            // Log once per second while an active playback keeps waiting for audio.
+            if (now - lastAnomalyAtElapsed > 1000L) {
+                lastAnomalyAtElapsed = now
+                SpyLogger.event("PLAY", "dropout audioMissingWaitMs=${now - bufferingSinceElapsed} ${pbInfo(next)}")
+            }
+        }
+        if (lastLoggedGeneration >= 0L && next.playbackGeneration != lastLoggedGeneration && next.isPlaying && prevTrackId == key && next.progressMs < prevPosition - 2000L) {
+            SpyLogger.event("PLAY", "generationRestart old=${lastLoggedGeneration} new=${next.playbackGeneration} ${pbInfo(next)}")
+        }
+        lastLoggedGeneration = next.playbackGeneration
+        // Playback error cleared after a real recovery.
+        if (next.isPlaying && lastLoggedPlaybackError != null) {
+            SpyLogger.event("PLAY", "recovered ${pbInfo(next)}")
+            lastLoggedPlaybackError = null
+        }
+        // BPM estimates and the beat map saved for this song.
+        val phaseRefined = next.bpm >= 40f && next.bpm <= 600f && Math.abs(next.beatPhaseMs - prevPhaseForLog) >= 6f && now - lastBpmLogAt >= 400L
+        if (bpmChanged || phaseRefined) {
+            val valid = next.bpm.isFinite() && next.bpm >= 40f && next.bpm <= 600f
+            if (valid) {
+                SpyLogger.event("BPM", "estimate track=${t?.title ?: "-"} artist=${t?.artist ?: "-"} id=${t?.id ?: "-"} bpm=${"%.2f".format(next.bpm)} phaseMs=${"%.1f".format(next.beatPhaseMs)} prevBpm=${"%.2f".format(prevBpmForLog)} prevPhaseMs=${"%.1f".format(prevPhaseForLog)} changed=$bpmChanged")
+                lastBpmLogAt = now
+            }
+            if (valid && key.isNotEmpty()) {
+                val map = "bpm=${"%.2f".format(next.bpm)} phaseMs=${"%.1f".format(next.beatPhaseMs)}"
+                val old = beatMaps[key]
+                if (old == null || bpmChanged || Math.abs(parsePhase(old) - next.beatPhaseMs) > 20f) {
+                    beatMaps[key] = map
+                    SpyLogger.event("BEATMAP", "save trackId=$key track=\"${t?.title ?: "-"}\" artist=\"${t?.artist ?: "-"}\" $map old=${old ?: "none"} saved=1")
+                }
+            }
+        }
+    }
+
+    private fun parsePhase(map: String): Float = Regex("phaseMs=(-?\\d+(?:\\.\\d+)?)").find(map)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 0f
 
     /** Wrapped counts real playing time; called only on real state changes. */
     private fun updateWrapped(prev: Track?, next: PlaybackState, trackChanged: Boolean, playingChanged: Boolean) {
@@ -427,6 +529,7 @@ class PlayerController(private val app: RustifyApp) {
             return
         }
         queueExtensionCount++
+        SpyLogger.event("PLAY", "queueExtend artistId=$artistId artist=\"${artistName.take(80)}\" count=$queueExtensionCount ${pbInfo()}")
         val epoch = sessionEpoch
         Repo.bg {
             val res = Repo.api("GET", "/artists/$artistId/top-tracks?market=from_token")
@@ -504,6 +607,7 @@ class PlayerController(private val app: RustifyApp) {
      */
     fun onServiceStopped(userStop: Boolean = false) {
         if (PlaybackService.active) return
+        SpyLogger.event("PLAY", "serviceStopped userStop=$userStop ${pbInfo()}")
         serviceRunning = false
         lastPushPlaying = null
         lastPushTrackKey = ""
@@ -567,11 +671,16 @@ class PlayerController(private val app: RustifyApp) {
         lyrics = null
         lyricsLoading = true
         notifyLyrics()
+        val t0 = SystemClock.elapsedRealtime()
+        SpyLogger.event("LYRICS", "load track=${track.title} artist=${track.artist} id=${track.id} translate=$translate force=$force")
         Repo.lyrics(track, translate, force) { result ->
             // Only the newest request may update the lyrics, even when the key is the same.
             if (request != lyricsRequestSeq || lyricsTrackId != key) return@lyrics
             lyrics = result
             lyricsLoading = false
+            val ms = SystemClock.elapsedRealtime() - t0
+            SpyLogger.event("LYRICS", "loaded track=${track.title} ms=$ms synced=${result.synced.size} plain=${result.plain.size} source=${result.source} error=${result.error ?: "none"}")
+            if (result.error != null) SpyLogger.warn("LYRICS", "error track=${track.title} error=${result.error}")
             notifyLyrics()
         }
     }
@@ -644,11 +753,17 @@ class PlayerController(private val app: RustifyApp) {
         if (!PlaybackService.active && !serviceRunning && visible) {
             if (PlaybackService.start(app, true)) serviceRunning = true
         }
+        val picked = ordered.getOrNull(playIndex)
+        playReqAtElapsed = SystemClock.elapsedRealtime()
+        playReqTrackKey = picked?.id ?: ""
+        firstSoundLoggedKey = ""
+        SpyLogger.event("PLAY", "request action=play track=\"${(picked?.title ?: "-")}\" artist=\"${(picked?.artist ?: "-")}\" id=${picked?.id ?: "-"} posMs=0 quality=? source=${contextUri ?: label} label=$label count=${ordered.size} start=$playIndex")
         Repo.playContext(ordered, playIndex, label, contextUri) { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 900L)
             }.onFailure {
+                SpyLogger.error("PLAY", "FAIL play track=${picked?.title ?: "-"} artist=${picked?.artist ?: "-"} error=${it.message}", it)
                 if (state.track == null) stopService() else syncService(state)
                 failPlayback(it.message ?: "Couldn't start playback. Tap Retry.")
             }
@@ -808,6 +923,8 @@ class PlayerController(private val app: RustifyApp) {
                 return
             }
         }
+        if (!pause) { playReqAtElapsed = SystemClock.elapsedRealtime(); firstSoundLoggedKey = "" }
+        SpyLogger.event("PLAY", "request action=${if (pause) "pause" else "play"} via=button pause=$pause ${pbInfo()}")
         state = state.copy(isPlaying = !pause)
         notifyPlaybackChanged()
         pushSystemState(force = true)
@@ -816,8 +933,9 @@ class PlayerController(private val app: RustifyApp) {
         if (!pause) startTicker() else stopTicker()
         saveResumeState()
         Repo.playerSetPaused(pause) { res ->
-            res.onSuccess { handler.postDelayed(delayedRefresh, 120L) }
+            res.onSuccess { SpyLogger.event("PLAY", "result action=${if (pause) "pause" else "play"} ok=1 ${pbInfo()}"); handler.postDelayed(delayedRefresh, 120L) }
                 .onFailure {
+                    SpyLogger.error("PLAY", "FAIL ${if (pause) "pause" else "play"} error=${it.message}", it)
                     state = state.copy(isPlaying = pause)
                     notifyPlaybackChanged()
                     pushSystemState(force = true)
@@ -833,6 +951,8 @@ class PlayerController(private val app: RustifyApp) {
         if (state.track == null || state.isPlaying) return
         // A sleep-timer stop removes the service but keeps the song loaded; restart it before resuming.
         if (!ensureServiceForResume()) return
+        playReqAtElapsed = SystemClock.elapsedRealtime(); firstSoundLoggedKey = ""
+        SpyLogger.event("PLAY", "request action=play via=media pause=false ${pbInfo()}")
         state = state.copy(isPlaying = true)
         notifyPlaybackChanged()
         pushSystemState(force = true)
@@ -891,13 +1011,18 @@ class PlayerController(private val app: RustifyApp) {
             return
         }
         skipInFlight = true
+        SpyLogger.event("PLAY", "request action=skip dir=${if (dir > 0) "next" else "previous"} pending=$pendingSkip via=queue ${pbInfo()}")
         val cb: (Result<Unit>) -> Unit = { res ->
             skipInFlight = false
             res.onSuccess {
+                SpyLogger.event("PLAY", "result action=skip dir=${if (dir > 0) "next" else "previous"} ok=1 ${pbInfo()}")
                 clearPlaybackError()
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 800L)
-            }.onFailure { error(it.message ?: if (dir > 0) "Couldn't skip this song." else "Couldn't go back.") }
+            }.onFailure {
+                SpyLogger.error("PLAY", "FAIL skip dir=$dir error=${it.message}", it)
+                error(it.message ?: if (dir > 0) "Couldn't skip this song." else "Couldn't go back.")
+            }
             if (pendingSkip != 0) {
                 val step = if (pendingSkip > 0) {
                     pendingSkip -= 1
@@ -916,16 +1041,19 @@ class PlayerController(private val app: RustifyApp) {
     fun setVolume(value: Float) {
         val v = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.8f
         if (Math.abs(state.volume - v) < 0.002f) return
+        val oldVol = state.volume
+        SpyLogger.event("PLAY", "volume old=${"%.2f".format(oldVol)} new=${"%.2f".format(v)} ${pbInfo()}")
         state = state.copy(volume = v)
         notifyPlaybackChanged()
         Repo.playerSetVolume(v) { res ->
-            res.onFailure { error(it.message ?: "Couldn't change the volume.") }
+            res.onFailure { SpyLogger.error("PLAY", "FAIL volume new=${"%.2f".format(v)} error=${it.message}", it); error(it.message ?: "Couldn't change the volume.") }
         }
     }
 
     fun seekTo(ms: Long) {
         val duration = state.track?.durationMs ?: 0L
         val target = if (duration > 0) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
+        SpyLogger.event("PLAY", "request action=seek fromMs=${positionMs()} toMs=$target ${pbInfo()}")
         state = state.copy(progressMs = target)
         fetchedAtElapsed = SystemClock.elapsedRealtime()
         lastObservedPosition = target
@@ -934,15 +1062,17 @@ class PlayerController(private val app: RustifyApp) {
         pushSystemState(force = true)
         saveResumeState()
         Repo.playerSeek(target) { res ->
-            res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
-                .onFailure { error(it.message ?: "Couldn't seek.") }
+            res.onSuccess { SpyLogger.event("PLAY", "result action=seek ok=1 toMs=$target ${pbInfo()}"); handler.postDelayed(delayedRefresh, 200L) }
+                .onFailure { SpyLogger.error("PLAY", "FAIL seek toMs=$target error=${it.message}", it); error(it.message ?: "Couldn't seek.") }
         }
     }
 
     fun toggleShuffle() {
-        Repo.playerSetShuffle(!state.shuffle) { res ->
+        val nextShuffle = !state.shuffle
+        SpyLogger.event("PLAY", "shuffle old=${state.shuffle} new=$nextShuffle ${pbInfo()}")
+        Repo.playerSetShuffle(nextShuffle) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
-                .onFailure { error(it.message ?: "Couldn't change shuffle.") }
+                .onFailure { SpyLogger.error("PLAY", "FAIL shuffle error=${it.message}", it); error(it.message ?: "Couldn't change shuffle.") }
         }
     }
 
@@ -952,9 +1082,10 @@ class PlayerController(private val app: RustifyApp) {
             "context" -> "track"
             else -> "off"
         }
+        SpyLogger.event("PLAY", "repeat old=${state.repeatMode} new=$next ${pbInfo()}")
         Repo.playerSetRepeat(next) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
-                .onFailure { error(it.message ?: "Couldn't change repeat.") }
+                .onFailure { SpyLogger.error("PLAY", "FAIL repeat error=${it.message}", it); error(it.message ?: "Couldn't change repeat.") }
         }
     }
 
@@ -998,6 +1129,7 @@ class PlayerController(private val app: RustifyApp) {
             val triggerAt = endAt - FADE_MS
             am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 5_000L, pi)
         }
+        SpyLogger.event("PLAY", "sleepTimer minutes=$minutes ${pbInfo()}")
         notifyPlaybackChanged()
     }
 
@@ -1026,6 +1158,7 @@ class PlayerController(private val app: RustifyApp) {
         app.store.sleepMinutes = 0
         val saved = app.store.sleepSavedVolume.coerceIn(0.05f, 1f)
         val wasPlaying = state.isPlaying
+        SpyLogger.event("PLAY", "stop reason=sleepTimer wasPlaying=$wasPlaying ${pbInfo()}")
         if (wasPlaying) {
             state = state.copy(isPlaying = false, progressMs = positionMs())
             fetchedAtElapsed = SystemClock.elapsedRealtime()
@@ -1054,6 +1187,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun resetForSession() {
+        SpyLogger.event("PLAY", "reset reason=session ${pbInfo()}")
         sessionEpoch++
         stopTicker()
         handler.removeCallbacks(delayedRefresh)
@@ -1077,6 +1211,13 @@ class PlayerController(private val app: RustifyApp) {
         lastContextUri = null
         lastObservedPosition = 0L
         lastObservedElapsed = 0L
+        playReqAtElapsed = 0L
+        firstSoundLoggedKey = ""
+        lastLoggedLoading = false
+        bufferingSinceElapsed = 0L
+        lastLoggedGeneration = -1L
+        beatMaps.clear()
+        SpyLogger.playbackActive = false
         paletteTrackId = null
         paletteWarmedFor = null
         lyrics = null

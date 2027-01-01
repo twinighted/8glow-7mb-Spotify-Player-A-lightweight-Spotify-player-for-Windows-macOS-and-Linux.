@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.DecelerateInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
     var checked: Boolean = false
@@ -121,7 +122,9 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     private fun toggle() {
         if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
+        val old = checked
         checked = !checked
+        SpyLogger.event("UI", "toggle name=${contentDescription ?: tag ?: "GlassSwitch"} old=$old new=$checked screen=${SpyLogger.currentScreen ?: "?"}")
         onChange?.invoke(checked)
         animator?.cancel()
         animator = null

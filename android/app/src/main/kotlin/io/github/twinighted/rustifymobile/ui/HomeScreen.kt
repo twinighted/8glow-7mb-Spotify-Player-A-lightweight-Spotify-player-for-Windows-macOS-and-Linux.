@@ -10,6 +10,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.HomeData
 import io.github.twinighted.rustifymobile.core.Playlist
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 class HomeScreen(context: Context, activity: MainActivity) : Screen(context, activity) {
     private var data: HomeData? = null
@@ -137,14 +138,18 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         // With cached data on screen there is no loading card: the refresh stays quiet.
         if (data == null) render()
         val seq = ++loadSeq
+        val startedAt = SystemClock.elapsedRealtime()
+        SpyLogger.event("UI", "home_refresh_start cached=${data != null}")
         Repo.loadHome { result ->
             if (seq != loadSeq) return@loadHome
             loading = false
+            SpyLogger.event("UI", "home_refresh_end ok=${result.isSuccess} ms=${SystemClock.elapsedRealtime() - startedAt}")
             result.onSuccess {
                 data = it
                 error = it.warning
                 lastLoadedAt = SystemClock.elapsedRealtime()
             }.onFailure {
+                SpyLogger.error("HOME", "loadHome failed cached=${data != null}", it)
                 val msg = it.message ?: "Couldn't reach Spotify. Check your connection."
                 if (data == null) {
                     error = msg
@@ -235,6 +240,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
                 isClickable = true
                 setOnClickListener {
                     if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                    SpyLogger.event("UI", "tap button=home_refresh_warning screen=${SpyLogger.currentScreen ?: "?"}")
                     refresh()
                 }
                 contentDescription = "Home refresh warning. Tap to retry."

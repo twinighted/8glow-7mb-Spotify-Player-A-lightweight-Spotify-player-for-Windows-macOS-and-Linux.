@@ -70,6 +70,7 @@ object BeatHaptic {
                 amplitudeControl = false
             }
             ready = true
+            SpyLogger.event("HAPTIC", "init usable=$usable amplitudeControl=$amplitudeControl tickMs=$TICK_MS")
         }
     }
 
@@ -104,11 +105,14 @@ object BeatHaptic {
                     }
                 }
                 v.vibrate(effect)
+                SpyLogger.event("HAPTIC", "vibrate amp=${(MIN_AMPLITUDE + (MAX_AMPLITUDE - MIN_AMPLITUDE) * strength).toInt().coerceIn(1, 255)} strength=${"%.2f".format(strength)} ms=$TICK_MS up=${android.os.SystemClock.elapsedRealtime()}")
             } else {
                 v.vibrate(VibrationEffect.createOneShot(TICK_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+                SpyLogger.event("HAPTIC", "vibrate amp=default ms=$TICK_MS up=${android.os.SystemClock.elapsedRealtime()}")
             }
             true
         }.onFailure {
+            SpyLogger.error("HAPTIC", "FAIL tick error=${it.message}", it)
             Log.w(TAG, "Beat tick failed: ${it.javaClass.simpleName}")
         }.getOrDefault(false)
     }

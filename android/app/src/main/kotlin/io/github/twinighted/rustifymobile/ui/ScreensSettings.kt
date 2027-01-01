@@ -4,12 +4,14 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
+import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +30,7 @@ import io.github.twinighted.rustifymobile.core.DiscordGatewayDiagnostics
 import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.DiscordConnection.REDIRECT_URI
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -49,6 +52,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var aboutDiagView: TextView? = null
     private var aboutCrashSummary = ""
     private var discordListenerBound = false
+    private var spyExporting = false
 
     init {
         AppState.addListener(listener)
@@ -1227,6 +1231,82 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             setPadding(0, (4f * dm).toInt(), 0, 0)
         })
         addCard(cache)
+
+        // ---- Spyware logs (0.2.9.1 logging build only) ----
+        val spy = card("SPYWARE LOGS")
+        spy.addView(labelRow(
+            "Log files",
+            "Logs are saved in the app files folder as log-0001.txt, log-0002.txt and so on (25 MB per file). Logs cannot be cleared in this build: only uninstalling the app removes them."
+        ))
+        val logFiles = SpyLogger.files()
+        val logTotal = SpyLogger.totalBytes()
+        val logList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        if (logFiles.isEmpty()) {
+            logList.addView(Ui.label(context, "No log files yet.", 12.5f, Color.WHITE, 0.64f).apply {
+                setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
+            })
+        } else {
+            for (f in logFiles) {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, (2f * dm).toInt(), 0, (2f * dm).toInt())
+                }
+                row.addView(Ui.label(context, f.name, 12.5f, Color.WHITE, 0.82f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(Ui.label(context, formatBytes(f.length()), 12.5f, Color.WHITE, 0.64f))
+                logList.addView(row)
+            }
+        }
+        spy.addView(logList)
+        spy.addView(Ui.label(context, "Total ${logFiles.size} files · ${formatBytes(logTotal)}", 12.5f, Color.WHITE, 0.64f).apply {
+            setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
+        })
+        val exportLogs = GlassButton(context).apply {
+            configure("share", "Export / Share logs", 44f, false, accent, 17f)
+            textSp = 13.5f
+            contentDescription = "Export and share Spyware log files as one text file"
+            action = share@ {
+                if (spyExporting) return@share
+                spyExporting = true
+                isEnabled = false
+                alpha = 0.6f
+                val count = logFiles.size
+                val bytes = logTotal
+                SpyLogger.event("SETTINGS", "export_request files=$count bytes=$bytes")
+                Repo.bg {
+                    val file = SpyLogger.buildExportFile()
+                    mainHandler.post {
+                        spyExporting = false
+                        isEnabled = true
+                        alpha = 1f
+                        if (file == null) {
+                            SpyLogger.error("SETTINGS", "export_failed reason=buildExportFile returned null files=$count bytes=$bytes")
+                            activity.toast("Could not export the log files.")
+                            return@post
+                        }
+                        SpyLogger.event("SETTINGS", "export_ready file=${file.name} bytes=${file.length()} sourceFiles=$count")
+                        runCatching {
+                            val uri = Uri.parse("content://io.github.twinighted.rustifymobile.spylogs/rustify-spyware-logs.txt")
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "Rustify Mobile 0.2.9.1 Spyware logs")
+                                clipData = android.content.ClipData.newUri(context.contentResolver, "Rustify Spyware logs", uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            val chooser = Intent.createChooser(send, "Share Spyware logs")
+                            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            activity.startActivity(chooser)
+                        }.onFailure { err ->
+                            SpyLogger.error("SETTINGS", "export_share_failed", err)
+                            activity.toast("No app is available to share the log files.")
+                        }
+                    }
+                }
+            }
+        }
+        spy.addView(exportLogs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        addCard(spy)
 
         // ---- Downloads ----
         val downloads = card("DOWNLOADS")

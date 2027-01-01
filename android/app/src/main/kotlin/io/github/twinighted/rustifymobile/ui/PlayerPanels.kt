@@ -15,6 +15,7 @@ import android.widget.TextView
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Lyrics
 import io.github.twinighted.rustifymobile.core.PlayerController
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.Track
 
 /** Shared small helpers for the player panels. */
@@ -52,6 +53,7 @@ internal object PanelUi {
             contentDescription = "${track.title} by ${track.artist}" + if (isCurrent) ", now playing" else ""
             setOnClickListener {
                 if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                SpyLogger.event("UI", "track_tap title=${track.title} artist=${track.artist} current=$isCurrent screen=${SpyLogger.currentScreen ?: "?"}")
                 onClick()
             }
             val v = (8f * dm).toInt()
@@ -377,7 +379,10 @@ class LyricsPanel(
                 if (line.timeMs >= 0) {
                     isClickable = true
                     contentDescription = "Seek to ${line.text}"
-                    setOnClickListener { controller.seekTo(line.timeMs) }
+                    setOnClickListener {
+                        SpyLogger.event("UI", "lyric_seek targetMs=${line.timeMs} title=${controller.state.track?.title ?: ""} screen=${SpyLogger.currentScreen ?: "player"}")
+                        controller.seekTo(line.timeMs)
+                    }
                 }
             }
             val orig = lyricText(line.text, 21f, 0.56f, centered).apply {
@@ -417,7 +422,10 @@ class LyricsPanel(
             val btn = GlassButton(context).apply {
                 configure("repeat", retryLabel, 42f, false, accent, 16f)
                 textSp = 14f
-                action = { controller.reloadLyrics(translationOn, force = translationOn) }
+                action = {
+                    SpyLogger.event("UI", "lyrics_reload translation=$translationOn screen=${SpyLogger.currentScreen ?: "player"}")
+                    controller.reloadLyrics(translationOn, force = translationOn)
+                }
             }
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lp.topMargin = (8f * dm).toInt()
@@ -615,6 +623,7 @@ class SleepTimerPanel(
                 textSp = 12.5f
                 contentDescription = if (mins == 0) "Turn sleep timer off" else "Set sleep timer to $mins minutes"
                 action = {
+                    SpyLogger.event("UI", "sleep_timer_pick min=$mins screen=${SpyLogger.currentScreen ?: "player"}")
                     controller.setSleepTimer(mins)
                     bind(accent)
                     onChanged()
@@ -673,18 +682,27 @@ class MorePanel(
         column.addView(Ui.label(context, "More options", 11.5f, Color.WHITE, 0.62f).apply { letterSpacing = 0.12f })
         downloadBtn.configure("download", "Download", 46f, false, accent, 18f)
         downloadBtn.textSp = 14f
-        downloadBtn.action = { onDownload() }
+        downloadBtn.action = {
+            SpyLogger.event("UI", "more_download screen=${SpyLogger.currentScreen ?: "player"}")
+            onDownload()
+        }
         column.addView(downloadBtn, rowLp())
         val share = GlassButton(context).apply {
             configure("share", "Copy song link", 46f, false, accent, 18f)
             textSp = 14f
-            action = { onShare() }
+            action = {
+                SpyLogger.event("UI", "more_share screen=${SpyLogger.currentScreen ?: "player"}")
+                onShare()
+            }
         }
         column.addView(share, rowLp())
         val dj = GlassButton(context).apply {
             configure("dj", "Build DJ mix", 46f, false, accent, 18f)
             textSp = 14f
-            action = { onDj() }
+            action = {
+                SpyLogger.event("UI", "more_dj screen=${SpyLogger.currentScreen ?: "player"}")
+                onDj()
+            }
         }
         column.addView(dj, rowLp())
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -761,7 +779,10 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
             val clearBtn = GlassButton(context).apply {
                 configure("close", null, 34f, false, accent, 14f)
                 contentDescription = "Clear up next without stopping the current song"
-                action = { controller.clearUpcoming() }
+                action = {
+                    SpyLogger.event("UI", "queue_clear screen=${SpyLogger.currentScreen ?: "player"}")
+                    controller.clearUpcoming()
+                }
             }
             val lpClear = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lpClear.rightMargin = (4f * dm).toInt()
@@ -793,7 +814,12 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
                     contentDescription = if (canUp) "Move ${t.title} up in the queue" else "${t.title} cannot move up in this queue"
                     isEnabled = canUp
                     alpha = if (canUp) 1f else 0.35f
-                    action = { if (canUp) controller.moveQueueItem(i, i - 1) }
+                    action = {
+                        if (canUp) {
+                            SpyLogger.event("UI", "queue_move index=$i to=${i - 1} screen=${SpyLogger.currentScreen ?: "player"}")
+                            controller.moveQueueItem(i, i - 1)
+                        }
+                    }
                 }
                 val lpUp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lpUp.leftMargin = (2f * dm).toInt()
@@ -804,7 +830,12 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
                     contentDescription = if (canDown) "Move ${t.title} down in the queue" else "${t.title} cannot move down in this queue"
                     isEnabled = canDown
                     alpha = if (canDown) 1f else 0.35f
-                    action = { if (canDown) controller.moveQueueItem(i, i + 1) }
+                    action = {
+                        if (canDown) {
+                            SpyLogger.event("UI", "queue_move index=$i to=${i + 1} screen=${SpyLogger.currentScreen ?: "player"}")
+                            controller.moveQueueItem(i, i + 1)
+                        }
+                    }
                 }
                 val lpDown = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lpDown.leftMargin = (2f * dm).toInt()
@@ -972,7 +1003,10 @@ class DjPanel(context: Context, private val controller: PlayerController) : Scro
         build = GlassButton(context).apply {
             configure("dj", "Build DJ mix", 50f, true, accent, 20f)
             contentDescription = "Build DJ mix"
-            action = { startMix() }
+            action = {
+                SpyLogger.event("UI", "dj_start_mix screen=${SpyLogger.currentScreen ?: "player"}")
+                startMix()
+            }
         }
         val lpBtn = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpBtn.topMargin = (10f * dm).toInt()

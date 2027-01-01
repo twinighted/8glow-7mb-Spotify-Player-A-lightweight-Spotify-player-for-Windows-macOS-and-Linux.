@@ -116,7 +116,17 @@ object Repo {
     }
 
     fun api(method: String, path: String, body: String = ""): ApiResult {
+        val t0 = SystemClock.elapsedRealtime()
         val res = Core.api(method, path, body)
+        val ms = SystemClock.elapsedRealtime() - t0
+        val shortPath = path.take(120)
+        SpyLogger.event("NET", "api method=$method path=$shortPath status=${res.status} ok=${res.ok} ms=$ms reqBytes=${body.length}")
+        if (!res.ok) {
+            val detail = res.error?.take(600).orEmpty()
+            if (res.status >= 500 || res.status == 0 || res.status == 429) SpyLogger.error("NET", "api_failed method=$method path=$shortPath status=${res.status} retryAfter=${res.retryAfter} ms=$ms error=$detail")
+            else SpyLogger.warn("NET", "api_error method=$method path=$shortPath status=${res.status} ms=$ms error=$detail")
+        }
+        if (ms >= 800L) SpyLogger.slow("net", "api", ms, "method=$method path=$shortPath status=${res.status}")
         // The Rust core may have refreshed the access token; mirror it into encrypted storage.
         syncSessionToStore()
         if (!res.ok && res.status == 401 && AppState.signedIn && !hasCoreTokens()) expireLocalSession()
@@ -132,6 +142,7 @@ object Repo {
     private fun expireLocalSession() {
         if (sessionExpiryNotified) return
         sessionExpiryNotified = true
+        SpyLogger.warn("SESSION", "expired_local_session_cleared")
         Core.clearTokens()
         synchronized(tokenLock) {
             signedOut = true
@@ -150,12 +161,16 @@ object Repo {
     }
 
     fun bg(block: () -> Unit) {
-        io.execute { runCatching(block).onFailure { Log.w(TAG, "background task failed", it) } }
+        io.execute { runCatching(block).onFailure { Log.w(TAG, "background task failed", it); SpyLogger.error("REPO", "bg task failed", it) } }
     }
 
     fun <T> bgResult(block: () -> T, then: (Result<T>) -> Unit) {
         io.execute {
+            val t0 = SystemClock.elapsedRealtime()
             val result = runCatching(block)
+            val ms = SystemClock.elapsedRealtime() - t0
+            result.exceptionOrNull()?.let { SpyLogger.error("REPO", "bgResult failed ms=$ms", it) }
+            if (ms >= 3000L) SpyLogger.slow("repo", "bgResult", ms)
             main.post { then(result) }
         }
     }
@@ -164,6 +179,7 @@ object Repo {
     private fun <T> lyricsResult(block: () -> T, then: (Result<T>) -> Unit) {
         lyricsIo.execute {
             val result = runCatching(block)
+            result.exceptionOrNull()?.let { SpyLogger.error("LYRICS", "lyrics task failed", it) }
             main.post { then(result) }
         }
     }
@@ -172,6 +188,7 @@ object Repo {
     private fun <T> playerResult(block: () -> T, then: (Result<T>) -> Unit) {
         playerIo.execute {
             val result = runCatching(block)
+            result.exceptionOrNull()?.let { SpyLogger.error("PLAYER", "player task failed", it) }
             main.post { then(result) }
         }
     }
@@ -342,7 +359,12 @@ object Repo {
             return
         }
         bg {
+            val t0 = SystemClock.elapsedRealtime()
             val res = runCatching { fetchHome() }
+            val ms = SystemClock.elapsedRealtime() - t0
+            res.exceptionOrNull()?.let { SpyLogger.error("HOME", "load_failed ms=$ms", it) }
+            SpyLogger.event("HOME", "load ok=${res.isSuccess} ms=$ms")
+            if (ms >= 2500L) SpyLogger.slow("home", "load", ms)
             val waiters = synchronized(homeFetchLock) {
                 if (homeEpoch != epoch) {
                     // Signed out or cache cleared while fetching: drop this result and its waiters.
@@ -591,7 +613,11 @@ object Repo {
             beatPhaseMs = res.optDouble("beatPhaseMs", 0.0).toFloat().let { if (it.isFinite()) it else 0f },
             shuffle = res.optBoolean("shuffle", false),
             repeatMode = repeat,
-            contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") }
+            contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") },
+            audioLoading = res.optBoolean("audioLoading", false),
+            audioBackend = res.optString("audioBackend", ""),
+            formatLabel = res.optString("formatLabel", ""),
+            playbackGeneration = res.optLong("playbackGeneration", 0L)
         )
         val upcoming = ArrayList<Track>()
         res.optJSONArray("upcoming")?.let { arr ->
@@ -734,11 +760,18 @@ object Repo {
     /** Network lookup; a failed lookup carries a clean, readable reason instead of a URL. */
     private fun networkLyrics(track: Track): Lyrics {
         val artist = track.artist.substringBefore(",").trim()
+        val t0 = SystemClock.elapsedRealtime()
         val res = Core.lyrics(artist, track.title, track.album, track.durationMs)
+        val ms = SystemClock.elapsedRealtime() - t0
         if (!res.optBoolean("ok", false)) {
             val msg = res.optString("error").trim().ifEmpty { "No lyrics found for this song." }
+            SpyLogger.warn("LYRICS", "fetch_failed track=${track.title.take(80)} artist=${artist.take(60)} ms=$ms error=${msg.take(200)}")
+            if (ms >= 1500L) SpyLogger.slow("lyrics", "fetch", ms, "ok=false")
             return Lyrics(error = msg)
         }
+        val src = res.optString("source")
+        SpyLogger.event("LYRICS", "fetch_ok track=${track.title.take(80)} artist=${artist.take(60)} ms=$ms source=${src.take(60)} synced=${res.optString("synced").length} plainLen=${res.optString("plain").length}")
+        if (ms >= 1500L) SpyLogger.slow("lyrics", "fetch", ms, "ok=true source=${src.take(60)}")
         val synced = Json.parseLrc(res.optString("synced"))
         val plain = res.optString("plain").lines().map { it.trim() }.filter { it.isNotEmpty() }
         return Lyrics(
@@ -851,11 +884,13 @@ object Repo {
 
     fun toggleDownload(track: Track, cb: (Result<Boolean>) -> Unit) {
         if (track.id in store.downloadIds) {
+            SpyLogger.event("DOWNLOAD", "remove track=${track.title.take(80)}")
             store.removeDownload(track.id)
             Core.removeDownload(track.uri)
             cb(Result.success(false))
             return
         }
+        SpyLogger.event("DOWNLOAD", "start track=${track.title.take(80)} artist=${track.artist.take(60)}")
         synchronized(downloadingIds) {
             if (!downloadingIds.add(track.id)) {
                 cb(Result.failure(IllegalStateException("This song is already downloading.")))
@@ -864,6 +899,7 @@ object Repo {
         }
         val epoch = downloadEpoch
         downloadIo.execute {
+            val t0 = SystemClock.elapsedRealtime()
             var pinned = false
             val result = runCatching {
                 val audio = Core.downloadTrack(track.uri)
@@ -907,6 +943,10 @@ object Repo {
                 if (pinned) runCatching { Core.removeDownload(track.uri) }
             }
             synchronized(downloadingIds) { downloadingIds.remove(track.id) }
+            val ms = SystemClock.elapsedRealtime() - t0
+            result.exceptionOrNull()?.let { SpyLogger.error("DOWNLOAD", "failed track=${track.title.take(80)} ms=$ms", it) }
+            SpyLogger.event("DOWNLOAD", "done track=${track.title.take(80)} ok=${result.isSuccess} ms=$ms bytes=${result.getOrNull().let { if (it == true) "saved" else "none" }}")
+            if (ms >= 8000L) SpyLogger.slow("download", "track", ms, "ok=${result.isSuccess}")
             main.post { cb(result) }
         }
     }
@@ -982,6 +1022,7 @@ object Repo {
 
     /** Removes every saved download, including its pinned audio. */
     fun clearDownloads(cb: (() -> Unit)? = null) {
+        SpyLogger.event("DOWNLOAD", "clear_all")
         downloadEpoch++
         downloadIo.execute {
             val tracks = store.downloadedTracks()
@@ -999,6 +1040,7 @@ object Repo {
         val artFreed = ImageLoader.clearCache()
         lyricCache.evictAll()
         translationMiss.evictAll()
+        SpyLogger.event("CACHE", "clear ok=true audioFreed=$audioFreed artFreed=$artFreed spyLogsUntouched=${SpyLogger.files().size} files")
         audioFreed + artFreed
     }, cb)
 
@@ -1131,6 +1173,7 @@ object Repo {
     }
 
     fun restoreSession(): Boolean {
+        SpyLogger.event("SESSION", "restore_start")
         val saved = app.tokenStore.load() ?: return false
         if (saved.access.isEmpty() && saved.refresh.isEmpty()) return false
         val res = Core.setSession(saved.access, saved.refresh, saved.expiresAtMs, "")
@@ -1156,6 +1199,7 @@ object Repo {
     }
 
     fun signOut() {
+        SpyLogger.event("SESSION", "signout")
         Core.clearTokens()
         synchronized(tokenLock) {
             signedOut = true

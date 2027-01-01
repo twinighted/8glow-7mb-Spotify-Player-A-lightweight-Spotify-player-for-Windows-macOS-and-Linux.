@@ -17,6 +17,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 /**
  * Connected glass bottom tab bar with a sliding bubble.
@@ -82,6 +83,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var touching = false
     private var touchStartX = 0f
     private var lastTouchX = 0f
+    private var touchStartedAt = 0L
+    private var lastTabDragLogAt = 0L
+    private var lastTabDragX = 0f
 
     private var bubbleAnimator: ValueAnimator? = null
     private var pressAnimator: ValueAnimator? = null
@@ -260,9 +264,12 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider = nodeProvider
 
+    private fun tabNameAt(position: Int): String = labels.getOrNull(position) ?: "tab$position"
+
     private fun selectTabFromAccessibility(position: Int) {
         if (position !in screens.indices) return
         val wantedScreen = screens[position]
+        SpyLogger.event("UI", "tab_select tab=${tabNameAt(position)} index=$position source=a11y screen=${SpyLogger.currentScreen ?: "?"}")
         onSelect?.invoke(wantedScreen)
         if (selectedScreen != wantedScreen) {
             selectedScreen = wantedScreen
@@ -654,6 +661,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 touching = true
                 touchStartX = event.x
                 lastTouchX = event.x
+                touchStartedAt = android.os.SystemClock.elapsedRealtime()
+                lastTabDragLogAt = 0L
+                lastTabDragX = event.x
+                SpyLogger.event("UI", "tab_drag_start tab=${tabNameAt(tabIndexAt(event.x))} x=${event.x.toInt()} screen=${SpyLogger.currentScreen ?: "?"}")
                 bubbleAnimator?.cancel()
                 if (AppState.settings.hapticEverywhere) {
                     runCatching { BeatHaptic.tick() }
@@ -667,6 +678,12 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 // Keep one clean bubble: no stretch, no split, no snapshot blob.
                 bubbleStretch = 1f
                 moveBubble(event.x)
+                val nowMove = android.os.SystemClock.elapsedRealtime()
+                if (nowMove - lastTabDragLogAt >= 120L) {
+                    lastTabDragLogAt = nowMove
+                    lastTabDragX = event.x
+                    SpyLogger.event("UI", "tab_drag x=${event.x.toInt()} targetTab=${tabNameAt(tabIndexAt(event.x))} screen=${SpyLogger.currentScreen ?: "?"}")
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (touching) {
                 touching = false
@@ -674,6 +691,13 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 endPressFeedback()
                 val target = if (event.actionMasked == MotionEvent.ACTION_UP) tabIndexAt(event.x) else selected
                 val wasTap = Math.abs(event.x - touchStartX) < 12f * dm
+                val tabDur = android.os.SystemClock.elapsedRealtime() - touchStartedAt
+                val movedPx = Math.abs(event.x - touchStartX)
+                SpyLogger.event("UI", "tab_drag_end targetTab=${tabNameAt(target)} movedPx=${movedPx.toInt()} durMs=$tabDur wasTap=$wasTap screen=${SpyLogger.currentScreen ?: "?"}")
+                if (movedPx > 24f * dm && tabDur > 700L) SpyLogger.slow("tabDrag", "tabBar", tabDur, "targetTab=${tabNameAt(target)} movedPx=${movedPx.toInt()}")
+                if (event.actionMasked == MotionEvent.ACTION_UP && target != selected && target in screens.indices && (wasTap || movedPx > 24f * dm)) {
+                    SpyLogger.event("UI", "tab_select tab=${tabNameAt(target)} index=$target source=${if (wasTap) "tap" else "drag"} screen=${SpyLogger.currentScreen ?: "?"}")
+                }
                 if (target != selected && target in screens.indices && (wasTap || Math.abs(event.x - touchStartX) > 24f * dm)) {
                     // Let the host switch tabs first with animate=true; it moves the
                     // bubble from where it is now. Only fall back when no host answered.

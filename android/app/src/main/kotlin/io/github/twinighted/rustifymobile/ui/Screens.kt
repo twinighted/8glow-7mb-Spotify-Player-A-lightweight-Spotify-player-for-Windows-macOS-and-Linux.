@@ -17,6 +17,7 @@ import android.text.TextPaint
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.Track
 
 internal fun nowPlayingUri(activity: MainActivity): String? =
@@ -201,6 +202,7 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
             contentDescription = "$title, $subtitle"
             setOnClickListener {
                 if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                SpyLogger.event("UI", "row_tap title=$title subtitle=$subtitle screen=${SpyLogger.currentScreen ?: "?"}")
                 onClick()
             }
             val v = (8f * dm).toInt()
@@ -268,6 +270,7 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
             contentDescription = "Account and profile"
             setOnClickListener {
                 if (AppState.settings.hapticEverywhere) runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.tick() }
+                SpyLogger.event("UI", "tap button=account screen=${SpyLogger.currentScreen ?: "?"}")
                 onAccount()
             }
         }

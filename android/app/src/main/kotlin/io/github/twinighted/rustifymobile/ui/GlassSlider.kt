@@ -12,6 +12,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 class GlassSlider(context: Context) : View(context) {
     var value: Float = 0f
@@ -26,6 +27,9 @@ class GlassSlider(context: Context) : View(context) {
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
     private var dragging = false
+    private var dragStartedAt = 0L
+    private var lastDragLogAt = 0L
+    private var lastDragValue = 0f
     private var fillShader: LinearGradient? = null
     private var cachedAccent = 0
     private var cachedW = 0
@@ -127,11 +131,15 @@ class GlassSlider(context: Context) : View(context) {
 
     private fun setValueFromAccessibility(v: Float) {
         if (v == value) return
+        val old = value
         value = v
+        SpyLogger.event("UI", "slider_a11y name=${contentDescription ?: tag ?: "GlassSlider"} old=${"%.3f".format(old)} new=${"%.3f".format(value)} screen=${SpyLogger.currentScreen ?: "?"}")
         invalidate()
         onChange?.invoke(value)
         onCommit?.invoke(value)
     }
+
+    private fun sliderName(): String = (contentDescription ?: tag ?: "GlassSlider").toString()
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val pad = 12f * dm
@@ -141,17 +149,33 @@ class GlassSlider(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
                 dragging = true
+                dragStartedAt = android.os.SystemClock.elapsedRealtime()
+                lastDragLogAt = 0L
                 parent?.requestDisallowInterceptTouchEvent(true)
                 update(event.x, left, right, false)
+                lastDragValue = value
+                SpyLogger.event("UI", "slider_start name=${sliderName()} value=${"%.3f".format(value)} screen=${SpyLogger.currentScreen ?: "?"}")
                 return true
             }
-            MotionEvent.ACTION_MOVE -> if (dragging) update(event.x, left, right, false)
+            MotionEvent.ACTION_MOVE -> if (dragging) {
+                update(event.x, left, right, false)
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastDragLogAt >= 100L) {
+                    lastDragLogAt = now
+                    lastDragValue = value
+                    SpyLogger.event("UI", "slider name=${sliderName()} value=${"%.3f".format(value)} screen=${SpyLogger.currentScreen ?: "?"}")
+                }
+            }
             MotionEvent.ACTION_UP -> if (dragging) {
                 update(event.x, left, right, true)
                 dragging = false
+                val dur = android.os.SystemClock.elapsedRealtime() - dragStartedAt
+                SpyLogger.event("UI", "slider_end name=${sliderName()} old=${"%.3f".format(lastDragValue)} value=${"%.3f".format(value)} durMs=$dur screen=${SpyLogger.currentScreen ?: "?"}")
+                if (dur > 600L) SpyLogger.slow("slider", sliderName(), dur, "value=${"%.3f".format(value)}")
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                if (dragging) SpyLogger.event("UI", "slider_cancel name=${sliderName()} value=${"%.3f".format(value)} screen=${SpyLogger.currentScreen ?: "?"}")
                 dragging = false
                 invalidate()
             }

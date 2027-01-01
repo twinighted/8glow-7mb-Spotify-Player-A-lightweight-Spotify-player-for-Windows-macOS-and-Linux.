@@ -32,6 +32,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.Track
 
 /**
@@ -62,6 +63,11 @@ class FullPlayer(
     // mini pill thumb (and back) with one animator following the finger on drag.
     private var morphAnimator: ValueAnimator? = null
     private var dragMorph = 0f
+    // Spyware build logging timestamps (no behavior change).
+    private var sheetOpenedAt = 0L
+    private var playerLogName = "player"
+    private var playerPrevScreen = "home"
+    private var playerOpenedAt = 0L
     private val miniRect = RectF()
 
     private val backdrop = PlayerBackdropView(context)
@@ -1019,9 +1025,11 @@ class FullPlayer(
         if (remain > 0) {
             controller.setSleepTimer(0)
             onToast("Sleep timer off")
+            SpyLogger.event("UI", "sleep_timer oldMin=$remain newMin=0 screen=${SpyLogger.currentScreen ?: "player"}")
         } else {
             controller.setSleepTimer(DEFAULT_SLEEP_MINUTES)
             onToast("Sleep timer set for $DEFAULT_SLEEP_MINUTES minutes")
+            SpyLogger.event("UI", "sleep_timer oldMin=$remain newMin=$DEFAULT_SLEEP_MINUTES screen=${SpyLogger.currentScreen ?: "player"}")
         }
         updateSleepButton()
     }
@@ -1063,7 +1071,9 @@ class FullPlayer(
     }
 
     private fun toggleTranslation() {
+        val oldTr = translationOn
         translationOn = !translationOn
+        SpyLogger.event("UI", "translate old=$oldTr new=$translationOn screen=${SpyLogger.currentScreen ?: "player"}")
         val lyr = controller.lyrics
         if (translationOn && (lyr == null || !lyr.hasTranslation)) {
             controller.reloadLyrics(true, force = true)
@@ -1080,6 +1090,7 @@ class FullPlayer(
 
     private fun toggleLike() {
         val t = controller.state.track ?: return
+        SpyLogger.event("UI", "like action=${if (liked) "remove" else "add"} title=${t.title} artist=${t.artist} screen=${SpyLogger.currentScreen ?: "player"}")
         Repo.toggleLike(t) { result ->
             result.onSuccess {
                 liked = it
@@ -1095,6 +1106,7 @@ class FullPlayer(
         val t = controller.state.track ?: return
         val key = t.id
         val removing = t.id in app.store.downloadIds
+        SpyLogger.event("UI", "download action=${if (removing) "remove" else "add"} title=${t.title} artist=${t.artist} screen=${SpyLogger.currentScreen ?: "player"}")
         onToast(if (removing) "Removing download…" else "Downloading audio…")
         Repo.toggleDownload(t) { result ->
             result.onSuccess {
@@ -1112,6 +1124,7 @@ class FullPlayer(
 
     private fun copyLink() {
         val t = controller.state.track ?: return
+        SpyLogger.event("UI", "share_link title=${t.title} artist=${t.artist} screen=${SpyLogger.currentScreen ?: "player"}")
         val id = t.id
         if (id.isEmpty()) {
             onToast("This song has no Spotify link")
@@ -1148,8 +1161,13 @@ class FullPlayer(
         if (!isOpen) return
         if (panel != "lyrics" && panel != "queue" && panel != "dj" && panel != "sleep" && panel != "more") return
         val already = sheetOpen
+        val prevPanel = activePanel
+        val sheetStart = SystemClock.elapsedRealtime()
+        if (!already) sheetOpenedAt = sheetStart
         sheetOpen = true
         activePanel = panel
+        val tNow = controller.state.track
+        SpyLogger.event("UI", if (already && prevPanel != panel) "sheet_switch from=$prevPanel to=$panel screen=${SpyLogger.currentScreen ?: "player"} title=${tNow?.title ?: ""} posMs=${controller.positionMs()}" else "sheet_open panel=$panel screen=${SpyLogger.currentScreen ?: "player"} title=${tNow?.title ?: ""} posMs=${controller.positionMs()}")
         // Lyrics open over a transparent background and hide every transport and
         // volume control, in both the normal player and the BitChord player.
         val lyrics = panel == "lyrics"
@@ -1182,10 +1200,20 @@ class FullPlayer(
             sheetCard.visibility = View.VISIBLE
             sheetCard.translationY = 0f
         }
+        post {
+            if (sheetOpen && activePanel == panel) {
+                val loadMs = SystemClock.elapsedRealtime() - sheetStart
+                SpyLogger.event("SCREEN", "sheet_shown name=$panel loadMs=$loadMs")
+                if (loadMs > 300L) SpyLogger.slow("screen", "sheet:$panel", loadMs, "state=load")
+            }
+        }
     }
 
     fun closeSheet() {
         if (!sheetOpen) return
+        val closingPanel = activePanel
+        val openMs = if (sheetOpenedAt > 0L) SystemClock.elapsedRealtime() - sheetOpenedAt else 0L
+        SpyLogger.event("UI", "sheet_close panel=$closingPanel openMs=$openMs screen=${SpyLogger.currentScreen ?: "player"}")
         sheetOpen = false
         activePanel = ""
         applyPanelVisibility()
@@ -1219,6 +1247,7 @@ class FullPlayer(
 
     private fun closeSheetImmediate() {
         val wasOpen = sheetOpen
+        if (wasOpen) SpyLogger.event("UI", "sheet_close panel=$activePanel immediate=true screen=${SpyLogger.currentScreen ?: "player"}")
         sheetOpen = false
         activePanel = ""
         applyPanelVisibility()
@@ -1346,6 +1375,11 @@ class FullPlayer(
     fun open() {
         if (isOpen) return
         isOpen = true
+        playerLogName = if (AppState.settings.bitchordPlayer) "player_bit" else "player"
+        playerPrevScreen = SpyLogger.currentScreen ?: "home"
+        playerOpenedAt = SystemClock.elapsedRealtime()
+        SpyLogger.event("UI", "player_open style=$playerLogName title=${controller.state.track?.title ?: ""} artist=${controller.state.track?.artist ?: ""} screen=$playerPrevScreen")
+        SpyLogger.setScreen(playerLogName)
         visibility = View.VISIBLE
         closeSheetImmediate()
         cancelAllMotion()
@@ -1363,6 +1397,8 @@ class FullPlayer(
         controller.loadQueue()
         post {
             if (!isOpen) return@post
+            val shownMs = SystemClock.elapsedRealtime() - playerOpenedAt
+            if (shownMs in 0..60000L) SpyLogger.screenShown(playerLogName, shownMs)
             val w = (if (width > 0) width else resources.displayMetrics.widthPixels).coerceAtLeast(1)
             val h = (if (height > 0) height else resources.displayMetrics.heightPixels).coerceAtLeast(1)
             coverArt.pivotX = coverArt.width / 2f
@@ -1513,6 +1549,10 @@ class FullPlayer(
 
     fun minimize() {
         if (!isOpen) return
+        val closeMs = if (playerOpenedAt > 0L) SystemClock.elapsedRealtime() - playerOpenedAt else 0L
+        SpyLogger.event("UI", "player_close style=$playerLogName openMs=$closeMs title=${controller.state.track?.title ?: ""}")
+        playerOpenedAt = 0L
+        SpyLogger.setScreen(playerPrevScreen)
         isOpen = false
         draggingDown = false
         horizontalDrag = false

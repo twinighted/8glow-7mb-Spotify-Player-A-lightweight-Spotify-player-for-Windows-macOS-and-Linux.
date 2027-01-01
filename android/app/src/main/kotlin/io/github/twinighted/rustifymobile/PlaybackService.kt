@@ -1,5 +1,6 @@
 package io.github.twinighted.rustifymobile
 
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -41,6 +42,7 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        SpyLogger.event("SERVICE", "create playback")
         createChannel()
         val s = MediaSession(this, "Rustify").apply {
             // Media button and transport routing is automatic on Android 13+ (the old flags are deprecated).
@@ -285,6 +287,7 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        SpyLogger.event("SERVICE", "destroy playback wasCurrent=${instance === this}")
         // A replacement service can start before the old instance is destroyed; never clear
         // the replacement's active/instance state or remove its notification card.
         val wasCurrent = instance === this

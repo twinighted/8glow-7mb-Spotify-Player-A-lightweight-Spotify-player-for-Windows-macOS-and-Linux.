@@ -147,6 +147,7 @@ object DiscordConnection {
 
     /** Saves a plain-language stage for the last Discord sign-in attempt. Never includes a token. */
     private fun recordAttempt(stage: String) {
+        SpyLogger.event("DISCORD_AUTH", "attempt=${stage.take(240)}")
         if (!::prefs.isInitialized) return
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
         val text = "$stamp · " + stage.trim().take(200)
@@ -193,6 +194,7 @@ object DiscordConnection {
         if (expiresAt > 0L) {
             val now = System.currentTimeMillis()
             if (now >= expiresAt - REFRESH_MARGIN_MS) {
+                SpyLogger.event("DISCORD_AUTH", "token_near_expiry expiresInMs=${expiresAt - now}")
                 requestRefresh(rejectedToken = null, callback = null)
                 if (now >= expiresAt) return ""
             }
@@ -214,6 +216,7 @@ object DiscordConnection {
     fun signIn(appId: String) {
         if (!::prefs.isInitialized) {
             lastError = "Discord sign-in is not ready yet. Try again."
+            SpyLogger.error("DISCORD_AUTH", "signin_not_ready")
             recordAttempt("not started: Discord sign-in is not ready yet")
             notifyChanged()
             return
@@ -221,6 +224,7 @@ object DiscordConnection {
         val clientId = appId.trim()
         if (!clientId.matches(Regex("\\d{17,20}"))) {
             lastError = "Enter a 17 to 20 digit Discord Application ID first."
+            SpyLogger.warn("DISCORD_AUTH", "signin_invalid_app_id")
             recordAttempt("not started: invalid Discord Application ID")
             notifyChanged()
             return
@@ -362,6 +366,7 @@ object DiscordConnection {
      * Discord on a separate worker so a slow request never delays the UI.
      */
     fun signOut(): Boolean {
+        SpyLogger.event("DISCORD_AUTH", "signout")
         if (!::prefs.isInitialized) return true
         val access: String
         val refresh: String
@@ -443,6 +448,7 @@ object DiscordConnection {
 
     private fun completeAuthorization(myEpoch: Int, clientId: String, verifier: String, code: String) {
         if (myEpoch != epoch) return
+        SpyLogger.event("DISCORD_AUTH", "token_exchange_start epoch=$myEpoch")
         try {
             val reply = postForm(
                 TOKEN_ENDPOINT,
@@ -454,6 +460,7 @@ object DiscordConnection {
                     "code_verifier" to verifier
                 )
             )
+            SpyLogger.event("DISCORD_AUTH", "token_exchange_reply http=${reply.code} bodyLen=${reply.body.length}")
             val json = runCatching { JSONObject(reply.body) }.getOrNull()
             val access = json?.optString("access_token", "").orEmpty()
             val refresh = json?.optString("refresh_token", "").orEmpty()
@@ -489,6 +496,7 @@ object DiscordConnection {
                         else "token exchange HTTP ${reply.code}; token received but could not be saved"
                     )
                 }
+                SpyLogger.event("DISCORD_AUTH", "token_exchange_result saved=$saved scope=\"${scope.take(120)}\" expiresIn=${expiresIn}")
                 if (saved) {
                     notifyChanged()
                     main.post { onTokenChanged?.invoke(access) }
@@ -500,6 +508,7 @@ object DiscordConnection {
                 fail(myEpoch, message, "token exchange HTTP ${reply.code}; $message")
             }
         } catch (t: Throwable) {
+            SpyLogger.error("DISCORD_AUTH", "token_exchange_failed epoch=$myEpoch", t)
             fail(
                 myEpoch,
                 "Could not reach Discord to finish sign in. Check your connection and try again.",
@@ -535,6 +544,7 @@ object DiscordConnection {
             lastRefreshAttemptMs = now
             startEpoch = epoch
         }
+        SpyLogger.event("DISCORD_AUTH", "refresh_start rejected=${rejectedToken != null} epoch=$startEpoch")
         notifyChanged()
         worker.execute {
             var result = ""
@@ -596,8 +606,10 @@ object DiscordConnection {
                         }
                         if (ok) {
                             result = newAccess
+                            SpyLogger.event("DISCORD_AUTH", "refresh_ok epoch=$startEpoch expiresIn=$expiresIn")
                             if (rejectedToken == null) main.post { onTokenChanged?.invoke(newAccess) }
                         } else {
+                            SpyLogger.warn("DISCORD_AUTH", "refresh_not_saved epoch=$startEpoch currentEpoch=$epoch")
                             if (startEpoch != epoch) {
                                 result = ""
                             }
@@ -606,6 +618,7 @@ object DiscordConnection {
                         if (!ok) notifyRefreshFailedIfExpired(rejectedToken, startEpoch)
                     } else {
                         val err = json?.optString("error", "").orEmpty()
+                        SpyLogger.warn("DISCORD_AUTH", "refresh_http_error http=${reply.code} error=${err.take(80)} epoch=$startEpoch")
                         synchronized(lock) {
                             refreshing = false
                             lastError = if (err == "invalid_grant") {
@@ -619,6 +632,7 @@ object DiscordConnection {
                     }
                 }
             } catch (t: Throwable) {
+                SpyLogger.error("DISCORD_AUTH", "refresh_failed epoch=$startEpoch", t)
                 synchronized(lock) {
                     refreshing = false
                     lastError = "Could not reach Discord to refresh sign in. Check your connection and try again."
@@ -776,6 +790,7 @@ object DiscordConnection {
     }
 
     private fun postForm(url: String, fields: Map<String, String>): Reply {
+        val t0 = System.currentTimeMillis()
         val body = fields.entries.joinToString("&") { (k, v) ->
             URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
         }.toByteArray(Charsets.UTF_8)
@@ -793,7 +808,13 @@ object DiscordConnection {
             conn.outputStream.use { it.write(body) }
             val code = conn.responseCode
             val text = readBody(if (code in 200..299) conn.inputStream else conn.errorStream)
+            val ms = System.currentTimeMillis() - t0
+            SpyLogger.event("NET", "discord_post url=$url http=$code ms=$ms bytes=${body.size}")
+            if (ms >= 1200L) SpyLogger.slow("net", "discordPost", ms, "url=$url http=$code")
             Reply(code, text)
+        } catch (t: Throwable) {
+            SpyLogger.error("NET", "discord_post_failed url=$url ms=${System.currentTimeMillis() - t0}", t)
+            throw t
         } finally {
             conn.disconnect()
         }

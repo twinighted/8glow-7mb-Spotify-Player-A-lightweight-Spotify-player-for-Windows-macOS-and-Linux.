@@ -1,5 +1,6 @@
 package io.github.twinighted.rustifymobile.ui
 
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
@@ -17,7 +18,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.1 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +47,21 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.1 Spyware",
+            summary = "Spyware build: the logging edition. Same features as 0.2.9 plus heavy logging, log files in the app files folder, and a Spyware logs section with Export / Share.",
+            metrics = listOf(
+                m("ui", 94, "Keeps every 0.2.9 screen and adds a Spyware logs section that lists log files with sizes and has an Export / Share button for one combined text file."),
+                m("stability", 91, "Keeps every 0.2.9 fix and adds a crash writer that saves the full stack trace to the log before the app closes, plus start and exit lines."),
+                m("interconnectivity", 84, "Keeps the 0.2.9 Discord card and member-list line, and logs Discord gateway connect, reconnect, close code, card updates, member list and failures."),
+                m("performance", 80, "Adds light logging only: one 0.1 s sample of CPU, GPU, RAM, battery, screen, network and frames, plus event lines written and flushed as they happen.")
+            ),
+            knownIssues = listOf(
+                "Spyware build only: the logging layer, log files, Spyware logs section and export do not exist in the clean 0.2.9 build.",
+                "Log files are plain .txt files in the app files folder: log-0001.txt and up to 25 MB each. Logs cannot be cleared in this build; only uninstalling the app removes them.",
+                "Logging adds a small CPU load. Real phone readings, log export and the share sheet still need a phone check."
+            )
+        ),
         Release(
             version = "0.2.9",
             summary = "Smooth pulse and haptics rework, Accurate pulses, 600 BPM tests, fine-glow normal player, full-bleed BitChord player, Home visualizer, Insane backgrounds and Discord member-list fix.",
@@ -225,6 +241,8 @@ object PatchNotesScreen {
 
     /** Opens the patch notes as a full-screen in-app page. */
     fun show(context: Context, accent: Int) {
+        val openAt = android.os.SystemClock.elapsedRealtime()
+        SpyLogger.event("SCREEN", "open name=patch_notes screen=${SpyLogger.currentScreen ?: "?"}")
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val dm = context.resources.displayMetrics.density
@@ -275,6 +293,12 @@ object PatchNotesScreen {
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         dialog.show()
+        dialog.setOnShowListener { }
+        dialog.window?.decorView?.post {
+            val ms = android.os.SystemClock.elapsedRealtime() - openAt
+            SpyLogger.event("SCREEN", "shown name=patch_notes loadMs=$ms")
+            if (ms > 500L) SpyLogger.slow("screen", "patch_notes", ms, "state=load")
+        }
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 

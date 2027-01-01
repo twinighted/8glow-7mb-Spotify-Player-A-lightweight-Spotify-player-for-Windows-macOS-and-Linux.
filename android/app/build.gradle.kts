@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.twinighted.rustifymobile"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20900
-        versionName = "0.2.9"
+        versionCode = 20901
+        versionName = "0.2.9.1 Spyware"
         androidResources {
             localeFilters += listOf("en")
         }

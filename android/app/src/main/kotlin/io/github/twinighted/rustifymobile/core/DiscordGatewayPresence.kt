@@ -61,11 +61,13 @@ object DiscordGatewayPresence {
     private val client = DiscordGatewayClient(object : DiscordGatewayClient.Listener {
         override fun onSocketState(session: Long, state: String) {
             if (!isCurrentSession(session)) return
+            SpyLogger.event("DISCORD", "socket session=$session state=${state.replace("…", "").take(160)}")
             handleSocketState(state)
         }
 
         override fun onStep(session: Long, step: String) {
             if (!isCurrentSession(session)) return
+            SpyLogger.event("DISCORD", "step session=$session text=${step.take(240)}")
             recordStep(step)
         }
 
@@ -75,6 +77,7 @@ object DiscordGatewayPresence {
                 ready = true
                 initFailed = false
                 authRetryUsed = false
+                SpyLogger.event("DISCORD", "session_ready session=$session")
                 AppState.discordInitFailed = false
                 scheduleTokenRefresh()
                 setStatus(STATUS_CONNECTED)
@@ -96,6 +99,7 @@ object DiscordGatewayPresence {
                         lastActivity = activity
                     )
                 }
+                SpyLogger.event("DISCORD", "card_update result=\"${result.take(200)}\" activity=${activity.take(400)}")
                 if (result.startsWith("Presence update written")) {
                     setStatus("Sharing your playing song on Discord.")
                 }
@@ -105,6 +109,7 @@ object DiscordGatewayPresence {
         override fun onPresenceCleared(session: Long, result: String) {
             main.post {
                 if (!isCurrentSession(session)) return@post
+                SpyLogger.event("DISCORD", "card_cleared result=\"${result.take(200)}\"")
                 updateDiagnostics {
                     it.withToken().copy(
                         lastPresenceResult = result,
@@ -119,6 +124,7 @@ object DiscordGatewayPresence {
         override fun onError(session: Long, message: String) {
             main.post {
                 if (!isCurrentSession(session)) return@post
+                SpyLogger.error("DISCORD", "gateway_error session=$session message=${message.take(300)}")
                 updateDiagnostics { it.withToken().copy(lastError = message) }
             }
         }
@@ -126,6 +132,7 @@ object DiscordGatewayPresence {
         override fun onRestCheck(session: Long, result: String) {
             main.post {
                 if (!isCurrentSession(session)) return@post
+                SpyLogger.event("DISCORD", "rest_check session=$session result=\"${result.take(240)}\"")
                 updateDiagnostics { it.withToken().copy(restCheck = result) }
             }
         }
@@ -133,6 +140,7 @@ object DiscordGatewayPresence {
         override fun onIdentifyInfo(session: Long, info: String) {
             main.post {
                 if (!isCurrentSession(session)) return@post
+                SpyLogger.event("DISCORD", "identify session=$session info=\"${info.take(240)}\"")
                 updateDiagnostics { it.withToken().copy(identifyInfo = info) }
             }
         }
@@ -140,6 +148,7 @@ object DiscordGatewayPresence {
         override fun onAuthFailure(session: Long, closeCode: Int, message: String) {
             main.post {
                 if (!runtimeOn || !isCurrentSession(session)) return@post
+                SpyLogger.error("DISCORD", "auth_failure session=$session closeCode=$closeCode message=${message.take(300)}")
                 handleAuthFailure(session, closeCode, message)
             }
         }
@@ -148,6 +157,7 @@ object DiscordGatewayPresence {
             main.post {
                 if (!runtimeOn || !isCurrentSession(session)) return@post
                 ready = false
+                SpyLogger.event("DISCORD", "reconnect_scheduled session=$session delayMs=$delayMs")
                 val seconds = (delayMs / 1000L).coerceAtLeast(1L)
                 setStatus("Reconnecting to the Discord gateway in ${seconds}s…")
                 updateDiagnostics {
@@ -176,6 +186,7 @@ object DiscordGatewayPresence {
     fun activate(context: Context): Snapshot {
         val ctx = context.applicationContext ?: context
         appContext = ctx
+        SpyLogger.event("DISCORD", "activate runtimeOn=$runtimeOn initFailed=$initFailed")
         if (runtimeOn && !initFailed) return snapshot()
 
         cancelTokenRefresh()
@@ -191,12 +202,13 @@ object DiscordGatewayPresence {
             .ifEmpty { "No step recorded yet." }
         val appId = AppState.settings.discordAppId
         // Read the token first: a near-expiry check may start a refresh, and the snapshot must see it.
-        val token = runCatching { DiscordConnection.currentAccessToken() }.getOrDefault("")
-        val snap = runCatching { DiscordConnection.snapshot() }.getOrNull()
+        val token = runCatching { DiscordConnection.currentAccessToken() }.onFailure { SpyLogger.error("DISCORD", "token_read_failed", it) }.getOrDefault("")
+        val snap = runCatching { DiscordConnection.snapshot() }.onFailure { SpyLogger.error("DISCORD", "token_snapshot_failed", it) }.getOrNull()
 
         if (token.isBlank()) {
             val refreshing = snap?.refreshing == true
             val message = if (refreshing) "Refreshing Discord sign-in. Tap the switch again in a moment." else STATUS_NEEDS_SIGN_IN
+            SpyLogger.warn("DISCORD", "activate_no_token refreshing=$refreshing")
             setStatus(message)
             updateDiagnostics {
                 DiscordGatewayDiagnostics.Diagnostics(
@@ -217,6 +229,7 @@ object DiscordGatewayPresence {
         runtimeOn = true
         ready = false
         initFailed = false
+        SpyLogger.event("DISCORD", "activate_ok tokenLen=${token.length} appIdCustom=${appId.isNotBlank()}")
         setStatus(STATUS_STARTING)
         updateDiagnostics {
             DiscordGatewayDiagnostics.Diagnostics(
@@ -279,7 +292,8 @@ object DiscordGatewayPresence {
             }
             if (payload == null) {
                 // Clear before returning: pause/stop during a token refresh must not leave an old card.
-                        client.setCard(null)
+                SpyLogger.event("DISCORD", "card_clear_token_refresh")
+                client.setCard(null)
                 setStatus("Sharing is on. The card shows only while a song is playing.")
                 return
             }
@@ -300,7 +314,9 @@ object DiscordGatewayPresence {
         }
 
         if (payload == null) {
-                client.setCard(null)
+            SpyLogger.event("DISCORD", "card_clear no_track_or_paused member_list=cleared")
+            SpyLogger.event("DISCORD", "member_list display=off cleared=1")
+            client.setCard(null)
             setStatus("Sharing is on. The card shows only while a song is playing.")
             return
         }
@@ -316,6 +332,8 @@ object DiscordGatewayPresence {
             largeImage = payload.largeImage,
             appId = appId
         )
+        SpyLogger.event("DISCORD", "card_set name=${card.name.take(60)} details=\"${card.details.take(120)}\" state=\"${card.state.take(120)}\" startMs=${card.startMs} endMs=${card.endMs} largeImage=${if (card.largeImage.isNotBlank()) "yes" else "no"} ready=$ready")
+        SpyLogger.event("DISCORD", "member_list display=STATE status_display_type=1 state=\"${card.state.take(120)}\" details=\"${card.details.take(120)}\"")
         client.setCard(card)
         if (!ready) {
             setStatus("Connecting to the Discord gateway to share ${payload.label}…")
@@ -326,6 +344,7 @@ object DiscordGatewayPresence {
 
     /** MainActivity calls this on resume and when Discord sign-in changes. */
     fun setSignInState(signedIn: Boolean) {
+        SpyLogger.event("DISCORD", "signin_state signedIn=$signedIn runtimeOn=$runtimeOn")
         val snap = runCatching { DiscordConnection.snapshot() }.getOrNull()
         if (!signedIn) {
             if (runtimeOn && snap?.hasToken == false) {
@@ -361,6 +380,7 @@ object DiscordGatewayPresence {
      * token without closing it when a refresh succeeds.
      */
     fun onTokenUpdated(token: String) {
+        SpyLogger.event("DISCORD", "token_updated runtimeOn=$runtimeOn blank=${token.isBlank()} len=${token.length}")
         if (!runtimeOn) {
             refreshTokenDiagnostics()
             return
@@ -394,15 +414,18 @@ object DiscordGatewayPresence {
         val expiresAt = snap.expiresAtMs
         if (!snap.hasToken || expiresAt <= 0L) return
         val delay = (expiresAt - System.currentTimeMillis() - 5 * 60_000L).coerceAtLeast(60_000L)
+        SpyLogger.event("DISCORD", "token_refresh_scheduled delayMs=$delay")
         main.postDelayed(tokenRefreshRunnable, delay)
     }
 
     private fun cancelTokenRefresh() {
         main.removeCallbacks(tokenRefreshRunnable)
+        SpyLogger.event("DISCORD", "token_refresh_cancelled")
     }
 
     /** Turns Rich Presence off with a plain sign-in message when no usable token remains. */
     private fun turnOffForMissingToken(message: String, tokenStateText: String, sendClear: Boolean) {
+        SpyLogger.warn("DISCORD", "turn_off_missing_token sendClear=$sendClear message=${message.take(200)}")
         cancelTokenRefresh()
         client.shutdown(sendClear)
         runtimeOn = false
@@ -432,6 +455,7 @@ object DiscordGatewayPresence {
 
     /** Switch off, sign out or session reset: clears the card and closes the socket. */
     fun clear() {
+        SpyLogger.event("DISCORD", "clear runtimeOn=$runtimeOn")
         cancelTokenRefresh()
         client.shutdown(true)
         runtimeOn = false
@@ -488,6 +512,7 @@ object DiscordGatewayPresence {
         val retryable = closeCode == 4004 || closeCode == 4009 || closeCode == 4014
         if (retryable && !authRetryUsed) {
             authRetryUsed = true
+            SpyLogger.warn("DISCORD", "auth_retry closeCode=$closeCode message=${message.take(200)}")
             val rejectedToken = client.currentToken()
             setStatus("Discord rejected the token. Refreshing Discord sign-in and retrying once…")
             updateDiagnostics {
@@ -507,6 +532,7 @@ object DiscordGatewayPresence {
                     )
                 } else {
                     recordStep("Token refreshed; retrying gateway once")
+                    SpyLogger.event("DISCORD", "auth_retry_token_refreshed closeCode=$closeCode")
                     client.updateToken(newToken)
                     updateDiagnostics {
                         it.withToken().copy(
@@ -532,6 +558,7 @@ object DiscordGatewayPresence {
     }
 
     private fun finalAuthFailure(message: String, tokenRejected: Boolean = true) {
+        SpyLogger.error("DISCORD", "final_auth_failure tokenRejected=$tokenRejected message=${message.take(300)}")
         cancelTokenRefresh()
         client.shutdown(false)
         runtimeOn = false
@@ -626,6 +653,7 @@ object DiscordGatewayPresence {
     private fun setStatus(text: String) {
         if (status == text) return
         status = text
+        SpyLogger.event("DISCORD", "status=${text.take(300)}")
         val listener = statusListener ?: return
         if (Looper.myLooper() == Looper.getMainLooper()) {
             listener(text)

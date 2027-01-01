@@ -12,6 +12,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 class SeekBarView(context: Context) : View(context) {
     var positionMs: Long = 0L
@@ -27,6 +28,9 @@ class SeekBarView(context: Context) : View(context) {
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
     private var dragging = false
+    private var dragStartedAt = 0L
+    private var lastDragLogAt = 0L
+    private var lastDragPosMs = 0L
     private var dragFraction = 0f
     private var fillShader: LinearGradient? = null
     private var cachedAccent = 0
@@ -115,15 +119,21 @@ class SeekBarView(context: Context) : View(context) {
         when (action) {
             AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id -> {
                 val v = args?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE) ?: return false
-                onSeek?.invoke((durationMs * v.coerceIn(0f, 1f)).toLong())
+                val target = (durationMs * v.coerceIn(0f, 1f)).toLong()
+                SpyLogger.event("UI", "seek_a11y type=set posMs=${positionMs} targetMs=$target durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
+                onSeek?.invoke(target)
                 return true
             }
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
-                onSeek?.invoke((positionMs + durationMs / 20).coerceAtMost(durationMs))
+                val target = (positionMs + durationMs / 20).coerceAtMost(durationMs)
+                SpyLogger.event("UI", "seek_a11y type=fwd posMs=${positionMs} targetMs=$target durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
+                onSeek?.invoke(target)
                 return true
             }
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
-                onSeek?.invoke((positionMs - durationMs / 20).coerceAtLeast(0))
+                val target = (positionMs - durationMs / 20).coerceAtLeast(0)
+                SpyLogger.event("UI", "seek_a11y type=back posMs=${positionMs} targetMs=$target durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
+                onSeek?.invoke(target)
                 return true
             }
         }
@@ -139,27 +149,41 @@ class SeekBarView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 if (AppState.settings.hapticEverywhere) runCatching { BeatHaptic.tick() }
                 dragging = true
+                dragStartedAt = android.os.SystemClock.elapsedRealtime()
+                lastDragLogAt = 0L
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragFraction = ((event.x - left) / (right - left)).coerceIn(0f, 1f)
-                onScrub?.invoke((durationMs * dragFraction).toLong())
+                lastDragPosMs = (durationMs * dragFraction).toLong()
+                SpyLogger.event("UI", "seek_start posMs=$positionMs targetMs=${lastDragPosMs} durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
+                onScrub?.invoke(lastDragPosMs)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> if (dragging) {
                 dragFraction = ((event.x - left) / (right - left)).coerceIn(0f, 1f)
-                onScrub?.invoke((durationMs * dragFraction).toLong())
+                lastDragPosMs = (durationMs * dragFraction).toLong()
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastDragLogAt >= 100L) {
+                    lastDragLogAt = now
+                    SpyLogger.event("UI", "seek_drag targetMs=${lastDragPosMs} durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
+                }
+                onScrub?.invoke(lastDragPosMs)
                 invalidate()
             }
             MotionEvent.ACTION_UP -> if (dragging) {
                 dragFraction = ((event.x - left) / (right - left)).coerceIn(0f, 1f)
                 dragging = false
                 val target = (durationMs * dragFraction).toLong()
+                val dur = android.os.SystemClock.elapsedRealtime() - dragStartedAt
+                SpyLogger.event("UI", "seek_end posMs=$positionMs targetMs=$target durMs=$durationMs dragMs=$dur screen=${SpyLogger.currentScreen ?: "?"}")
+                if (dur > 600L) SpyLogger.slow("seekDrag", "seekBar", dur, "targetMs=$target durMs=$durationMs")
                 onScrub?.invoke(null)
                 onSeek?.invoke(target)
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> if (dragging) {
                 dragging = false
+                SpyLogger.event("UI", "seek_cancel posMs=$positionMs targetMs=${lastDragPosMs} durMs=$durationMs screen=${SpyLogger.currentScreen ?: "?"}")
                 onScrub?.invoke(null)
                 invalidate()
             }

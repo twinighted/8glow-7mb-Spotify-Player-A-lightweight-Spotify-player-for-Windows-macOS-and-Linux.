@@ -124,6 +124,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         val clean = newToken.trim()
         if (clean.isEmpty()) return
         synchronized(lock) { token = clean }
+        SpyLogger.event("DISCORD", "gateway_token_updated len=${clean.length}")
     }
 
     /** Current token value, used only to detect whether a rejected token was already replaced. */
@@ -140,6 +141,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             appId = cleanAppId
             restart = socket != null || connecting || reconnectFuture != null
         }
+        SpyLogger.event("DISCORD", "gateway_configure tokenLen=${cleanToken.length} appIdCustom=${cleanAppId.isNotBlank()} restart=$restart")
         if (restart) {
             stopConnection(sendClear = true)
             startOrUpdate()
@@ -148,6 +150,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
 
     /** Turns the gateway on or off. Turning it off clears and closes the socket. */
     fun setEnabled(value: Boolean) {
+        SpyLogger.event("DISCORD", "gateway_enabled=$value")
         if (value) {
             synchronized(lock) {
                 if (enabled) return
@@ -171,6 +174,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             desiredCard = card
             stop = card == null
         }
+        SpyLogger.event("DISCORD", "gateway_set_card action=${if (stop) "clear" else "set"} details=\"${card?.details?.take(80) ?: ""}\"")
         if (stop) {
             stopConnection(sendClear = true)
         } else {
@@ -180,6 +184,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
 
     /** Stops all work. If `sendClear` is true and a session is ready, clears the card first. */
     fun shutdown(sendClear: Boolean) {
+        SpyLogger.event("DISCORD", "gateway_shutdown sendClear=$sendClear")
         synchronized(lock) {
             enabled = false
             desiredCard = null
@@ -212,6 +217,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             connecting = true
             gen = generation
         }
+        SpyLogger.event("DISCORD", "gateway_connect_now gen=$gen")
         reader.execute { runConnection(gen) }
     }
 
@@ -249,6 +255,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             lastAck = true
             backoffMs = INITIAL_BACKOFF_MS
         }
+        SpyLogger.event("DISCORD", "gateway_stop sendClear=$sendClear shouldClear=$shouldClear session=$session")
         if (shouldClear && oldOutput != null) {
             listener.onSocketState(session, "Clearing presence…")
             val s = oldSocket
@@ -259,6 +266,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                     }
                     listener.onPresenceCleared(session, "Presence cleared at ${clockTime()}")
                 } catch (t: Throwable) {
+                    SpyLogger.error("DISCORD", "gateway_clear_failed session=$session", t)
                     listener.onError(session, "Could not clear Discord presence: ${safeMessage(t)}")
                 } finally {
                     closeQuietly(s)
@@ -282,6 +290,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 }
                 cfg = Config(token, appId)
             }
+            SpyLogger.event("DISCORD", "gateway_tls_start gen=$gen host=$HOST port=$PORT")
             listener.onSocketState(gen, "Connecting…")
             listener.onStep(gen, "Opening TLS connection to $HOST:$PORT")
 
@@ -295,6 +304,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             synchronized(lock) {
                 if (gen == generation) lastRestCheck = restResult
             }
+            SpyLogger.event("DISCORD", "gateway_rest_result gen=$gen result=\"${restResult.take(200)}\"")
             listener.onRestCheck(gen, restResult)
 
             val context = SSLContext.getInstance("TLS")
@@ -330,6 +340,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 return
             }
 
+            SpyLogger.event("DISCORD", "gateway_tls_connected gen=$gen")
             listener.onSocketState(gen, "Connected (WebSocket handshake)")
             listener.onStep(gen, "TLS connected; sending WebSocket upgrade")
             val out = s.outputStream
@@ -348,6 +359,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 output = out
             }
             s.soTimeout = HELLO_TIMEOUT_MS
+            SpyLogger.event("DISCORD", "gateway_upgrade_ok gen=$gen")
             listener.onSocketState(gen, "Connected (waiting for HELLO)")
             listener.onStep(gen, "WebSocket upgrade accepted (HTTP 101)")
 
@@ -358,15 +370,18 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             } catch (closed: ClosedByServer) {
                 closeCode = closed.code
                 closeReason = closed.reason
+                SpyLogger.warn("DISCORD", "gateway_close_frame gen=$gen closeCode=${closed.code} reason=${closed.reason.take(200)}")
             }
             closeQuietly(s)
             connectionEnded(gen, s, null, closeCode, closeReason)
         } catch (reconnect: ReconnectRequested) {
+            SpyLogger.warn("DISCORD", "gateway_reconnect_requested gen=$gen reason=${reconnect.reason.take(200)}")
             closeQuietly(s)
             connectionEnded(gen, s, null, null, reconnect.reason)
         } catch (t: Throwable) {
             closeQuietly(s)
             val message = if (isCurrent(gen)) safeMessage(t) else null
+            if (message != null) SpyLogger.error("DISCORD", "gateway_connection_error gen=$gen message=${message.take(200)}", t)
             connectionEnded(gen, s, message, null, null)
         }
     }
@@ -415,6 +430,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                     } else {
                         ""
                     }
+                    SpyLogger.warn("DISCORD", "gateway_server_close gen=$gen closeCode=$code reason=${reason.take(200)}")
                     runCatching {
                         synchronized(writeLock) { writeFrame(out, OP_CLOSE, frame.payload) }
                     }
@@ -434,6 +450,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         val json = try {
             JSONObject(text)
         } catch (t: Throwable) {
+            SpyLogger.error("DISCORD", "gateway_bad_json gen=$gen len=${text.length}", t)
             listener.onError(gen, "Gateway sent invalid JSON: ${safeMessage(t)}")
             return
         }
@@ -451,6 +468,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                     if (gen != generation) return
                     lastAck = true
                 }
+                SpyLogger.event("DISCORD", "gateway_hello gen=$gen heartbeatMs=$interval")
                 listener.onStep(gen, "HELLO received (heartbeat interval ${interval}ms)")
                 listener.onSocketState(gen, "Connected (identifying)")
                 sendIdentify(gen, out)
@@ -480,6 +498,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             }
             OP_DISPATCH -> {
                 val type = json.optString("t", "")
+                SpyLogger.event("DISCORD", "gateway_dispatch gen=$gen type=${type.take(60)}")
                 if (type == "READY") {
                     synchronized(lock) {
                         if (gen == generation) {
@@ -538,6 +557,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         synchronized(lock) {
             if (gen == generation) lastIdentifyInfo = info
         }
+        SpyLogger.event("DISCORD", "gateway_identify_sent gen=$gen tokenLen=${cfg.token.length} intents=0 capabilities=0")
         listener.onIdentifyInfo(gen, info)
         listener.onStep(gen, "IDENTIFY sent with Bearer token (length ${cfg.token.length})")
     }
@@ -562,7 +582,10 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             } finally {
                 conn.disconnect()
             }
-        }.getOrElse { t -> "users/@me check failed: ${safeMessage(t)}" }
+        }.getOrElse { t ->
+            SpyLogger.warn("DISCORD", "gateway_rest_check_failed error=${safeMessage(t)}")
+            "users/@me check failed: ${safeMessage(t)}"
+        }
 
     private fun startHeartbeat(gen: Long, intervalMs: Long) {
         synchronized(lock) {
@@ -572,6 +595,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 1L,
                 intervalMs.coerceAtLeast(2L)
             )
+            SpyLogger.event("DISCORD", "gateway_heartbeat_start gen=$gen intervalMs=$intervalMs firstDelayMs=$firstDelay")
             heartbeatFuture = scheduler.scheduleAtFixedRate(
                 { heartbeatTick(gen) },
                 firstDelay,
@@ -598,6 +622,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             }
         }
         if (missed) {
+            SpyLogger.warn("DISCORD", "gateway_heartbeat_ack_missed gen=$gen")
             // Close outside the lock: TLS close can wait on network I/O and would block the UI.
             closeQuietly(socketToClose)
             listener.onError(gen, "Heartbeat ACK not received; reconnecting")
@@ -662,6 +687,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 }
                 writeTextFrame(out, msg.toString())
             }
+            SpyLogger.event("DISCORD", "gateway_presence_written gen=$gen summary=\"${summary.take(400)}\"")
             listener.onPresenceResult(
                 gen,
                 "Presence update written to Discord gateway at ${clockTime()}",
@@ -669,6 +695,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             )
         } catch (t: Throwable) {
             val message = "Presence update failed: ${safeMessage(t)}"
+            SpyLogger.error("DISCORD", "gateway_presence_failed gen=$gen summary=\"${summary.take(300)}\" message=${message.take(200)}", t)
             listener.onPresenceResult(gen, message, summary)
             listener.onError(gen, message)
             closeCurrentSocket(gen)
@@ -698,11 +725,13 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 val resolved = registerExternalAsset(appId, url, tokenForAsset)
                 assetPending.remove(key)
                 if (resolved.isNotEmpty()) {
+                    SpyLogger.event("DISCORD", "asset_resolved ok=true path=$resolved")
                     assetFailedAt.remove(key)
                     if (assetPaths.size > 128) assetPaths.clear()
                     assetPaths[key] = resolved
                     sender.execute { sendDesiredPresence() }
                 } else {
+                    SpyLogger.warn("DISCORD", "asset_resolved ok=false url=${url.take(140)}")
                     if (assetFailedAt.size > 128) assetFailedAt.clear()
                     assetFailedAt[key] = System.currentTimeMillis()
                 }
@@ -852,6 +881,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 backoffMs = (backoffMs * 2L).coerceAtMost(MAX_BACKOFF_MS)
             }
         }
+        SpyLogger.event("DISCORD", "gateway_ended gen=$gen fatal=$fatal schedule=$schedule delay=$delay closeCode=${closeCode ?: -1} closeReason=${(closeReason ?: "").take(160)} error=${(errorMessage ?: "").take(200)}")
         if (fatal) {
             listener.onSocketState(gen, "Stopped (gateway closed with code $closeCode)")
             listener.onStep(gen, "Gateway closed with fatal code $closeCode")
@@ -872,6 +902,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             listener.onStep(gen, "Gateway connection closed: $detail")
         }
         if (schedule) {
+            SpyLogger.event("DISCORD", "gateway_reconnect_scheduled gen=$gen delayMs=$delay")
             val seconds = (delay / 1000L).coerceAtLeast(1L)
             listener.onSocketState(gen, "Reconnecting in ${seconds}s…")
             listener.onReconnectScheduled(gen, delay)
@@ -1095,6 +1126,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                     val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(16_384) }
                     JSONObject(body).optString("name", "").trim().take(80)
                 } else {
+                    SpyLogger.warn("DISCORD", "app_name_lookup http=${conn.responseCode} id=$id")
                     ""
                 }
             } finally {

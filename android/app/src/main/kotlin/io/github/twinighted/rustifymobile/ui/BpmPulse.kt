@@ -4,6 +4,7 @@ import android.view.Choreographer
 import android.view.View
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import java.util.WeakHashMap
 import kotlin.math.PI
 import kotlin.math.abs
@@ -46,6 +47,10 @@ object BpmPulse {
     private var lastBeatIndex = Long.MIN_VALUE
     private var lastTickAtMs = 0L
     private var lastPosition = Long.MIN_VALUE
+    // Spyware build logging state (no effect on pulse behavior).
+    private var lastPulseBeatIndex = Long.MIN_VALUE
+    private var lastDriftLogAt = 0L
+    private var lastClockLogAt = 0L
 
     /** Optional one-shot beat callback (used for the soft haptic tick). Main thread. */
     var onBeat: (() -> Unit)? = null
@@ -103,6 +108,7 @@ object BpmPulse {
             // on bass/mid/treble changes even when the BPM pulse switch is off.
             if (visualChanged) invalidateTargets()
             if (levelsChanged) invalidateLevelTargets()
+            logPulseTick(position, visual)
             fireBeatIfNeeded(position)
             choreographer.postFrameCallback(this)
         }
@@ -142,9 +148,54 @@ object BpmPulse {
         if (diff < -beatMs / 2.0) diff += beatMs
         when {
             // A fresh lock after a seek may be far from the old grid: snap to it.
-            abs(diff) > 80.0 -> anchorPosMs += diff
+            abs(diff) > 80.0 -> {
+                anchorPosMs += diff
+                logDrift(diff, "snap", raw)
+            }
             // Small refinements glide at most 1.5 ms per frame so nothing jumps.
-            abs(diff) > 12.0 -> anchorPosMs += diff.coerceIn(-1.5, 1.5)
+            abs(diff) > 12.0 -> {
+                anchorPosMs += diff.coerceIn(-1.5, 1.5)
+                logDrift(diff, "glide", raw)
+            }
+        }
+    }
+
+    /** Spyware build: logs when the beat grid is pulled back toward measured phase. */
+    private fun logDrift(diff: Double, action: String, measured: Float) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastDriftLogAt < 400L) return
+        lastDriftLogAt = now
+        SpyLogger.event("DRIFT", "action=$action diffMs=${"%.2f".format(diff)} bpm=${"%.2f".format(anchorBpm)} anchorMs=${"%.2f".format(anchorPosMs)} measuredMs=${"%.1f".format(measured)} up=$now")
+    }
+
+    /** Spyware build: every pulse beat trigger, plus a periodic beat-clock drift check. */
+    private fun logPulseTick(positionMs: Long, visual: Boolean) {
+        if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val beatMs = 60_000.0 / anchorBpm.toDouble()
+        val index = floor((positionMs.toDouble() - anchorPosMs) / beatMs).toLong()
+        if (index != lastPulseBeatIndex) {
+            val first = lastPulseBeatIndex == Long.MIN_VALUE
+            val jump = !first && abs(index - lastPulseBeatIndex) > 8
+            lastPulseBeatIndex = index
+            if (!first && !jump) {
+                val phaseMs = positionMs - (anchorPosMs + index * beatMs)
+                SpyLogger.event("PULSE", "beat idx=$index bpm=${"%.2f".format(anchorBpm)} posMs=$positionMs phaseOffsetMs=${"%.2f".format(phaseMs)} visual=${if (visual) 1 else 0} value=${"%.2f".format(value)} up=$now")
+            }
+        }
+        if (now - lastClockLogAt >= 2000L) {
+            lastClockLogAt = now
+            val raw = phaseProvider?.invoke()
+            val measured = if (raw != null && raw.isFinite() && raw >= 0f) raw else Float.NaN
+            var drift = 0.0
+            if (measured.isFinite()) {
+                val target = ((measured.toDouble() % beatMs) + beatMs) % beatMs
+                val current = ((anchorPosMs % beatMs) + beatMs) % beatMs
+                drift = target - current
+                if (drift > beatMs / 2.0) drift -= beatMs
+                if (drift < -beatMs / 2.0) drift += beatMs
+            }
+            SpyLogger.event("CLOCK", "bpm=${"%.2f".format(anchorBpm)} anchorMs=${"%.2f".format(anchorPosMs)} posMs=$positionMs measuredMs=${if (measured.isFinite()) "%.1f".format(measured) else "NA"} driftMs=${"%.2f".format(drift)} accurate=$accurateNow up=$now")
         }
     }
 
@@ -172,6 +223,7 @@ object BpmPulse {
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
         if (nowElapsed - lastTickAtMs < 90L) return
         lastTickAtMs = nowElapsed
+        SpyLogger.event("HAPTIC", "trigger idx=$index bpm=${"%.2f".format(anchorBpm)} posMs=$positionMs leadMs=$HAPTIC_LEAD_MS up=$nowElapsed phaseOffsetMs=${"%.2f".format(positionMs - (anchorPosMs + index * beatMs))}")
         runCatching { onBeat?.invoke() }
     }
 
@@ -240,7 +292,9 @@ object BpmPulse {
                 anchorBpm = bpmNow
                 anchorPosMs = phaseOrigin(livePhase(beatPhaseMs), bpmNow, pos)
                 value = pulseAnchored(pos.toLong())
+                SpyLogger.event("BPM", "est bpm=${"%.2f".format(bpmNow)} phaseMs=${"%.1f".format(livePhase(beatPhaseMs))} anchorMs=${"%.2f".format(anchorPosMs)} accurate=$accurate levelsOnly=$levelsOnly first=1 posMs=${pos.toLong()} up=${android.os.SystemClock.elapsedRealtime()}")
             } else {
+                SpyLogger.event("BPM", "levelsOnly=1 bpm=unknown posMs=${pos.toLong()}")
                 anchorBpm = 0f
                 value = 0f
             }
@@ -254,6 +308,7 @@ object BpmPulse {
             // Tempo became unknown (for example after a seek): drop the old beat grid
             // but keep running for levels. The next lock re-anchors from live phase.
             if (anchorBpm != 0f) {
+                SpyLogger.event("BPM", "lost oldBpm=${"%.2f".format(anchorBpm)} posMs=${pos.toLong()}")
                 anchorBpm = 0f
                 anchorPosMs = 0.0
                 lastBeatIndex = Long.MIN_VALUE
@@ -266,12 +321,15 @@ object BpmPulse {
             anchorBpm = bpmNow
             anchorPosMs = phaseOrigin(livePhase(beatPhaseMs), bpmNow, pos)
             lastBeatIndex = Long.MIN_VALUE
+            lastPulseBeatIndex = Long.MIN_VALUE
             value = pulseAnchored(pos.toLong())
+            SpyLogger.event("BPM", "est bpm=${"%.2f".format(bpmNow)} phaseMs=${"%.1f".format(livePhase(beatPhaseMs))} anchorMs=${"%.2f".format(anchorPosMs)} accurate=$accurate levelsOnly=$levelsOnly first=0 posMs=${pos.toLong()} up=${android.os.SystemClock.elapsedRealtime()}")
         } else if (abs(bpmNow - anchorBpm) > 0.05f) {
             if (accurate || !locked) {
                 val newBeat = 60_000.0 / bpmNow.toDouble()
                 val oldBeat = 60_000.0 / anchorBpm.toDouble()
                 val phase = (((pos - anchorPosMs) / oldBeat) % 1.0 + 1.0) % 1.0
+                val oldBpmForLog = anchorBpm
                 anchorBpm = bpmNow
                 // Prefer the measured onset grid when Accurate pulses is on; keep
                 // the current phase continuous otherwise.
@@ -283,7 +341,9 @@ object BpmPulse {
                 }
                 if (!accurate) locked = true
                 lastBeatIndex = Long.MIN_VALUE
+                lastPulseBeatIndex = Long.MIN_VALUE
                 value = pulseAnchored(pos.toLong())
+                SpyLogger.event("BPM", "tempoChange oldBpm=${"%.2f".format(oldBpmForLog)} newBpm=${"%.2f".format(bpmNow)} livePhaseMs=${"%.1f".format(live)} anchorMs=${"%.2f".format(anchorPosMs)} locked=$locked accurate=$accurate posMs=${pos.toLong()} up=${android.os.SystemClock.elapsedRealtime()}")
             }
         } else {
             if (!accurate) locked = true
@@ -314,10 +374,12 @@ object BpmPulse {
         midProvider = null
         trebleProvider = null
         phaseProvider = null
+        if (active) SpyLogger.event("PULSE", "stop posMs=${lastPosition} bpm=${"%.2f".format(anchorBpm)} up=${android.os.SystemClock.elapsedRealtime()}")
         anchorBpm = 0f
         lastPosition = Long.MIN_VALUE
         locked = false
         lastBeatIndex = Long.MIN_VALUE
+        lastPulseBeatIndex = Long.MIN_VALUE
         if (posted) {
             posted = false
             choreographer.removeFrameCallback(frame)

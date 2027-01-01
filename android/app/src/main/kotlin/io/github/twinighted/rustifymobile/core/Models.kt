@@ -80,7 +80,12 @@ data class PlaybackState(
     val beatPhaseMs: Float = 0f,
     val shuffle: Boolean = false,
     val repeatMode: String = "off",
-    val contextUri: String? = null
+    val contextUri: String? = null,
+    /** Engine load/quality details used by the Spyware log (no UI behavior). */
+    val audioLoading: Boolean = false,
+    val audioBackend: String = "",
+    val formatLabel: String = "",
+    val playbackGeneration: Long = 0L
 )
 
 data class LyricLine(val timeMs: Long, val text: String, val translation: String = "")

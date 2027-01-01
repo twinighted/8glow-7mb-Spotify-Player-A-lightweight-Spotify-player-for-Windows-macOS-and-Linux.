@@ -11,6 +11,7 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.PlayerController
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.Store
 import io.github.twinighted.rustifymobile.core.TokenBridge
 import io.github.twinighted.rustifymobile.core.TokenStore
@@ -40,6 +41,13 @@ class RustifyApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Spyware build: open the log file and write the device header before any other init.
+        SpyLogger.init(this)
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(Thread {
+                SpyLogger.event("APP", "EXIT shutdownHook pid=${android.os.Process.myPid()}")
+            })
+        }
         store = Store(this)
         tokenStore = TokenStore(this)
         TokenBridge.init(tokenStore)
@@ -53,6 +61,8 @@ class RustifyApp : Application() {
         val device = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
         val init = Core.init(this, files, cache, external, device)
         nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
+        if (!nativeReady) SpyLogger.error("RUST", "native init failed error=${Native.loadError ?: init.optString("error", "unknown")}")
+        else SpyLogger.event("RUST", "native ready core=${Core.version()}")
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
@@ -82,6 +92,8 @@ class RustifyApp : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             if (handlingCrash.compareAndSet(false, true)) {
+                // Write the full crash stack to the Spyware log synchronously before the app dies.
+                runCatching { SpyLogger.crash(thread, throwable) }
                 runCatching { writeCrashLog(thread, throwable) }
             }
             previous?.uncaughtException(thread, throwable)
@@ -122,8 +134,13 @@ class RustifyApp : Application() {
         runCatching { getExternalFilesDir(null)?.let { File(it, "last-crash.txt").delete() } }
     }
 
+    override fun onTerminate() {
+        SpyLogger.event("APP", "EXIT onTerminate")
+        super.onTerminate()
+    }
+
     companion object {
-        const val VERSION_NAME = "0.2.9"
-        const val VERSION_CODE = 20900
+        const val VERSION_NAME = "0.2.9.1 Spyware"
+        const val VERSION_CODE = 20901
     }
 }

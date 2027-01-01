@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import io.github.twinighted.rustifymobile.core.DiscordConnection
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 /**
  * Tiny no-UI Activity for the Discord OAuth redirect `rustifymobile://authorize/callback`.
@@ -30,6 +31,7 @@ class DiscordOAuthCallbackActivity : Activity() {
 
     private fun handle(intent: Intent?) {
         val data = intent?.data ?: return
+        SpyLogger.event("DISCORD_AUTH", "oauth_callback received scheme=${data.scheme} host=${data.host} path=${data.path}")
         if (DiscordConnection.handleRedirect(data)) {
             runCatching {
                 startActivity(

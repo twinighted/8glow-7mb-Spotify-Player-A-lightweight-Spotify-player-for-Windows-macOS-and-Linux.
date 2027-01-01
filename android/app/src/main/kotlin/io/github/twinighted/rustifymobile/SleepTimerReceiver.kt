@@ -1,5 +1,6 @@
 package io.github.twinighted.rustifymobile
 
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,7 @@ import io.github.twinighted.rustifymobile.core.Repo
  */
 class SleepTimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        SpyLogger.event("SERVICE", "sleepTimerAlarm action=${intent.action}")
         val pending = goAsync()
         val app = context.applicationContext as? RustifyApp
         if (app == null) {

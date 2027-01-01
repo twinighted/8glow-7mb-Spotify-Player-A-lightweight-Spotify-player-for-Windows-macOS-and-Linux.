@@ -142,8 +142,17 @@ object AppState {
         return if (out.isEmpty()) "off" else out.joinToString(",")
     }
 
+    @Volatile private var rawSettingsJson: String = "{}"
+
     fun loadFromCore() {
         val res = Core.settingsGet()
+        if (res.optBoolean("ok", false)) {
+            val raw = res.optJSONObject("settings") ?: res
+            rawSettingsJson = raw.toString()
+            if (res.has("amoled_idle") || raw.has("amoled_idle")) SpyLogger.event("SET", "loaded keys=${raw.length()}")
+        } else {
+            SpyLogger.error("SET", "FAIL load error=${res.optString("error", "unknown")}")
+        }
         if (res.optBoolean("ok", true) && res.has("amoled_idle")) {
             settings = parse(res)
         }
@@ -154,10 +163,25 @@ object AppState {
     /** Applies a settings patch in the Rust core and reports on the main thread whether it was saved. */
     fun update(patch: JSONObject, onResult: ((Boolean) -> Unit)? = null) {
         Repo.bg {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val old = runCatching { JSONObject(rawSettingsJson) }.getOrNull()
             val res = Core.settingsSet(patch)
             val ok = res.optBoolean("ok", false)
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
             if (ok) {
                 val s = res.optJSONObject("settings")
+                if (s != null) {
+                    // Log every changed setting with its old and new value, the moment it is saved.
+                    val it = patch.keys()
+                    while (it.hasNext()) {
+                        val key = it.next()
+                        val before = old?.opt(key)?.toString() ?: "?"
+                        val after = s.opt(key)?.toString() ?: "null"
+                        if (before != after) SpyLogger.event("SET", "key=$key old=$before new=$after ms=$ms")
+                    }
+                    rawSettingsJson = s.toString()
+                }
+                if (ms >= 300L) SpyLogger.slow("setting", "save", ms, "patch=${patch.toString().take(120)}")
                 val next = if (s != null) parse(s) else settings
                 main.post {
                     settings = next
@@ -165,6 +189,7 @@ object AppState {
                     onResult?.invoke(true)
                 }
             } else {
+                SpyLogger.error("SET", "FAIL save patch=${patch.toString().take(200)} ms=$ms error=${res.optString("error", "unknown")}")
                 main.post { onResult?.invoke(false) }
             }
         }
