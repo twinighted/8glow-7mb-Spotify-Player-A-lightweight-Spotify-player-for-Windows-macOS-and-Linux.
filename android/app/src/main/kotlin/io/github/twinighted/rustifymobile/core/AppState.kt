@@ -53,6 +53,15 @@ object AppState {
         doubleTapSeekSeconds = o.optInt("double_tap_seek_seconds", 10).let { if (it == 5 || it == 10 || it == 15 || it == 30) it else 10 },
         textSize = o.optString("text_size", "normal").trim().lowercase().let { if (it == "small" || it == "large") it else "normal" },
         discordPresence = o.optBoolean("discord_presence", false),
+        discordLineTemplate = cleanSettingText(o.optString("discord_line_template", "Listening to {song}"), 120).ifEmpty { "Listening to {song}" },
+        discordOrder = o.optString("discord_order", "song_first").let { if (it == "artist_first") "artist_first" else "song_first" },
+        discordJoinWords = cleanSettingText(o.optString("discord_join_words", "by"), 16).ifEmpty { "by" },
+        discordShowAlbum = o.optBoolean("discord_show_album", false),
+        discordShowProgress = o.optBoolean("discord_show_progress", true),
+        discordCoverArt = o.optBoolean("discord_cover_art", true),
+        discordIdleText = cleanSettingText(o.optString("discord_idle_text", ""), 120),
+        doubleTapMiniSkip = o.optBoolean("double_tap_mini_skip", false),
+        pauseOnUnplug = o.optBoolean("pause_on_unplug", true),
         pulseLyrics = o.optBoolean("pulse_lyrics", true),
         pulseAllText = o.optBoolean("pulse_all_text", false),
         pulseThumbnail = o.optBoolean("pulse_thumbnail", true),
@@ -80,6 +89,9 @@ object AppState {
         tabLibrary = o.optBoolean("tab_library", true),
         setupGuideDone = o.optBoolean("setup_guide_done", false)
     )
+
+    private fun cleanSettingText(value: String, maxChars: Int): String =
+        value.filter { !it.isISOControl() }.take(maxChars).trim()
 
     /** Weather effects can run together; "off" or a comma list of valid types. */
     fun parseWeatherTypes(raw: String): String {

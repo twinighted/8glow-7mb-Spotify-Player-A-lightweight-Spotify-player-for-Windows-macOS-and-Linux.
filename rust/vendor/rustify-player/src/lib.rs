@@ -346,6 +346,10 @@ pub enum PlayerCommand {
     PlayUpcoming(usize),
     /// Moves a track within the user queue, context order or autoplay tail.
     MoveUpcoming { from: usize, to: usize },
+    /// Removes one row from the published upcoming list and keeps an undo copy.
+    RemoveUpcoming(usize),
+    /// Restores the queue to the state before the last remove or clear.
+    UndoUpcoming,
     AppendDj { revision: u64, tracks: Vec<Track> },
     SkipDjSpeech(bool),
     /// How fast podcasts are played.
@@ -571,6 +575,15 @@ impl Player {
         self.send(PlayerCommand::ClearUpcoming);
     }
 
+    pub fn remove_upcoming(&self, index: usize) {
+        self.send(PlayerCommand::RemoveUpcoming(index));
+    }
+
+    /// Restores the queue to the state before the last remove or clear.
+    pub fn undo_upcoming(&self) {
+        self.send(PlayerCommand::UndoUpcoming);
+    }
+
     pub fn stop(&self) {
         self.send(PlayerCommand::Stop);
     }
@@ -578,6 +591,22 @@ impl Player {
 
 /// Smart Shuffle has one suggestion after so many songs of the context.
 const SONGS_PER_PICK: usize = 3;
+
+/// Copy of the queue state saved before a remove or clear so Undo can restore it.
+#[derive(Clone)]
+struct QueueSnapshot {
+    up_next: Vec<Track>,
+    context_tracks: Vec<Track>,
+    context_index: usize,
+    shuffle: bool,
+    shuffle_order: Vec<usize>,
+    shuffle_pos: usize,
+    repeat: RepeatMode,
+    picks: usize,
+    autoplay_tracks: Vec<Track>,
+    autoplay_next: usize,
+    autoplay_current: Option<usize>,
+}
 
 /// Pure queue/context state machine, independent of audio I/O.
 pub struct QueueModel {
@@ -607,6 +636,7 @@ pub struct QueueModel {
     broken: HashSet<String>,
     mix_context: String,
     blends: HashMap<(String, String), Blend>,
+    undo: Option<QueueSnapshot>,
 }
 
 impl Default for QueueModel {
@@ -635,6 +665,7 @@ impl Default for QueueModel {
             broken: HashSet::new(),
             mix_context: String::new(),
             blends: HashMap::new(),
+            undo: None,
         }
     }
 }
@@ -1310,10 +1341,133 @@ impl QueueModel {
         }
     }
 
+    fn snapshot_queue(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            up_next: self.up_next.clone(),
+            context_tracks: self.context_tracks.clone(),
+            context_index: self.context_index,
+            shuffle: self.shuffle,
+            shuffle_order: self.shuffle_order.clone(),
+            shuffle_pos: self.shuffle_pos,
+            repeat: self.repeat,
+            picks: self.picks,
+            autoplay_tracks: self.autoplay_tracks.clone(),
+            autoplay_next: self.autoplay_next,
+            autoplay_current: self.autoplay_current,
+        }
+    }
+
+    fn restore_queue_snapshot(&mut self, snap: QueueSnapshot) {
+        self.up_next = snap.up_next;
+        self.context_tracks = snap.context_tracks;
+        self.context_index = snap.context_index;
+        self.shuffle = snap.shuffle;
+        self.shuffle_order = snap.shuffle_order;
+        self.shuffle_pos = snap.shuffle_pos;
+        self.repeat = snap.repeat;
+        self.picks = snap.picks;
+        self.autoplay_tracks = snap.autoplay_tracks;
+        self.autoplay_next = snap.autoplay_next;
+        self.autoplay_current = snap.autoplay_current;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Removes one item from the upcoming snapshot, never the current window row.
+    pub fn remove_upcoming(&mut self, index: usize) -> bool {
+        let items = self.upcoming(usize::MAX);
+        let Some(item) = items.get(index) else {
+            return false;
+        };
+        if item.move_locked {
+            return false;
+        }
+        let backup = self.snapshot_queue();
+        let changed = match item.source {
+            UpcomingSource::UserQueue(i) => {
+                if i < self.up_next.len() {
+                    self.up_next.remove(i);
+                    true
+                } else {
+                    false
+                }
+            }
+            UpcomingSource::Context(i) => {
+                if i == self.context_index || i >= self.context_tracks.len() {
+                    false
+                } else if self.shuffle {
+                    let Some(pos) = self.shuffle_order.iter().position(|x| *x == i) else {
+                        return false;
+                    };
+                    if pos <= self.shuffle_pos {
+                        return false;
+                    }
+                    let own_len = self.own_len();
+                    let was_pick = i >= own_len;
+                    self.shuffle_order.remove(pos);
+                    self.context_tracks.remove(i);
+                    for x in self.shuffle_order.iter_mut() {
+                        if *x > i {
+                            *x -= 1;
+                        }
+                    }
+                    if self.context_index > i {
+                        self.context_index -= 1;
+                    }
+                    if was_pick && self.picks > 0 {
+                        self.picks -= 1;
+                    }
+                    true
+                } else {
+                    if i <= self.context_index {
+                        return false;
+                    }
+                    let own_len = self.own_len();
+                    let was_pick = i >= own_len;
+                    self.context_tracks.remove(i);
+                    if was_pick && self.picks > 0 {
+                        self.picks -= 1;
+                    }
+                    true
+                }
+            }
+            UpcomingSource::Autoplay(i) => {
+                if i >= self.autoplay_tracks.len() || self.autoplay_current == Some(i) {
+                    false
+                } else {
+                    self.autoplay_tracks.remove(i);
+                    if self.autoplay_next > i {
+                        self.autoplay_next -= 1;
+                    }
+                    if let Some(cur) = self.autoplay_current {
+                        if cur > i {
+                            self.autoplay_current = Some(cur - 1);
+                        }
+                    }
+                    true
+                }
+            }
+        };
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+            self.undo = Some(backup);
+        }
+        changed
+    }
+
+    /// Restores the queue to the state before the last remove or clear.
+    pub fn undo_queue_change(&mut self) -> bool {
+        let Some(snap) = self.undo.take() else {
+            return false;
+        };
+        self.restore_queue_snapshot(snap);
+        true
+    }
+
     /// Clears the "up next" list (user queue, later context songs and autoplay
     /// tail) while keeping the current song playing. Earlier history stays so
-    /// Previous still works.
+    /// Previous still works. An undo copy is kept for a few seconds by the UI.
     pub fn clear_upcoming(&mut self) -> bool {
+        let backup = self.snapshot_queue();
         let mut changed = false;
         if !self.up_next.is_empty() {
             self.up_next.clear();
@@ -1356,6 +1510,10 @@ impl QueueModel {
             self.context_tracks.truncate(keep);
             self.picks = 0;
             changed = true;
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+            self.undo = Some(backup);
         }
         changed
     }
@@ -2790,6 +2948,20 @@ impl Engine {
             }
             PlayerCommand::MoveUpcoming { from, to } => {
                 if self.queue.move_upcoming(from, to) {
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
+            PlayerCommand::RemoveUpcoming(index) => {
+                if self.queue.remove_upcoming(index) {
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
+            PlayerCommand::UndoUpcoming => {
+                if self.queue.undo_queue_change() {
+                    self.autoplay_suppress = None;
+                    self.picks_suppress = None;
                     self.sync_queue_state();
                     self.publish();
                 }

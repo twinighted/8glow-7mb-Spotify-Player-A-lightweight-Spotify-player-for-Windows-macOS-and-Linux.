@@ -169,6 +169,10 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         if (isVisible) refresh()
     }
 
+    override fun refreshNowPlaying() {
+        if (isVisible && data != null) render()
+    }
+
     /** Rebuilds the header when the profile name/picture arrives (no network call). */
     fun refreshHeader() {
         if (isVisible) render()
@@ -247,14 +251,14 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
             content.addView(sectionTitle("Recently played"))
             val list = recentList
             for ((i, t) in list.withIndex()) {
-                content.addView(trackRow(t, accent) { activity.playTracks(list, i) })
+                content.addView(trackRow(t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, i) })
             }
         }
         if (current.topTracks.isNotEmpty()) {
             content.addView(sectionTitle("Your top tracks"))
             val list = current.topTracks
             for ((i, t) in list.withIndex()) {
-                content.addView(trackRow(t, accent) { activity.playTracks(list, i) })
+                content.addView(trackRow(t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, i) })
             }
         }
         if (current.playlists.size > 4) {

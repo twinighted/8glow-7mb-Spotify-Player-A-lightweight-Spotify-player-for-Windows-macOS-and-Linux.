@@ -2,7 +2,12 @@ package io.github.twinighted.rustifymobile
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -85,6 +90,27 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var overlay: FrameLayout? = null
     private var snackbar: TextView? = null
     private var snackbarHide: Runnable? = null
+    private var autoPausedByUnplug = false
+    private val headsetReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!AppState.settings.pauseOnUnplug) return
+            when (intent.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    if (controller.state.isPlaying) {
+                        autoPausedByUnplug = true
+                        controller.onMediaPause()
+                    }
+                }
+                Intent.ACTION_HEADSET_PLUG -> {
+                    val plugged = intent.getIntExtra("state", 0) == 1
+                    if (plugged && autoPausedByUnplug) {
+                        autoPausedByUnplug = false
+                        controller.onMediaPlay()
+                    }
+                }
+            }
+        }
+    }
     private var lastSnackMessage = ""
     private var playbackDialog: FrameLayout? = null
     private var playbackDialogMessage: TextView? = null
@@ -116,6 +142,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         setupWindow()
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
         AppState.addListener(settingsListener)
+        controller.undoToast = { message, undo -> showUndoSnack(message, undo) }
+        val headsetFilter = IntentFilter().apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+        }
+        runCatching { registerReceiver(headsetReceiver, headsetFilter, Context.RECEIVER_NOT_EXPORTED) }
         buildUi()
         controller.addListener(this)
         app.onSessionExpired = { onExpiredSession() }
@@ -233,6 +265,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             onOpen = { openPlayer() }
             onPlayPause = { controller.togglePlay() }
             onNext = { controller.next() }
+            onDoubleTapNext = { controller.next() }
             snapshotProvider = { w, h, top -> captureRegion(w, h, top) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
@@ -764,13 +797,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             detail.refreshTextSize()
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
+        if (!s.pauseOnUnplug) autoPausedByUnplug = false
         if (!s.discordPresence) DiscordRichPresence.clear()
+        else DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
         val t = controller.state.track
         val accent = currentAccent()
         if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
-        // The glass tab bar stays neutral; song colour only comes from the art wash and
-        // the mini pill's soft glow, so it is never painted green while playing.
-        tabBar.applyAccent(Ui.WHITE)
+        // The tab bar follows the real song accent (white when idle); Transparent mode
+        // uses it for the brighter selected icon/label and its soft glow.
+        tabBar.applyAccent(accent)
         for (scr in screens) scr.applyAccent(accent)
         detail.applyLookAccent(accent)
         // Glass, outline, transparency, tab visibility and label settings repaint every glass view.
@@ -1021,6 +1056,31 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         main.postDelayed(hide, 2800L)
     }
 
+    /** Short toast with an Undo action that stays for a few seconds. */
+    fun showUndoSnack(message: String, onUndo: () -> Unit) {
+        snackbar?.let { runCatching { root.removeView(it) } }
+        snackbarHide?.let { main.removeCallbacks(it) }
+        val tv = Ui.pill(this, "$message · Undo", currentAccent(), 13f).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            contentDescription = "$message. Tap to undo."
+            setOnClickListener {
+                hideSnack()
+                onUndo()
+            }
+        }
+        val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            setMargins((20f * dm).toInt(), 0, (20f * dm).toInt(), bottomInset + (128f * dm).toInt())
+        }
+        root.addView(tv, lp)
+        snackbar = tv
+        lastSnackMessage = "$message#undo"
+        val hide = Runnable { hideSnack() }
+        snackbarHide = hide
+        main.postDelayed(hide, 4800L)
+    }
+
     private fun hideSnack() {
         snackbar?.let { runCatching { root.removeView(it) } }
         snackbar = null
@@ -1134,9 +1194,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         for (v in weatherViews) v.paused = true
         screenBg.stopAnimations()
         controller.removeListener(this)
+        controller.undoToast = null
         AppState.removeListener(settingsListener)
+        runCatching { unregisterReceiver(headsetReceiver) }
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
+        DiscordRichPresence.shutdown()
         if (::player.isInitialized) player.release()
         super.onDestroy()
     }
@@ -1157,6 +1220,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onTrackChanged() {
         applyLook()
         if (player.isOpen) player.bindTrack()
+        for (s in screens) s.refreshNowPlaying()
+        detail.refreshNowPlaying()
         applyInsets()
         updateMini()
         if (::mini.isInitialized) mini.invalidateSnapshot()
@@ -1172,6 +1237,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onPlaybackChanged() {
+        if (controller.state.isPlaying) autoPausedByUnplug = false
         if (player.isOpen) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
         updateMini()

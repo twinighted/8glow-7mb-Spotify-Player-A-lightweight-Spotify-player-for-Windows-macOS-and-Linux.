@@ -23,6 +23,7 @@ import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_APP_ID
 import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_PUBLIC_KEY
+import io.github.twinighted.rustifymobile.core.DiscordCard
 import io.github.twinighted.rustifymobile.core.DiscordConnection
 import io.github.twinighted.rustifymobile.core.DiscordRichPresence
 import io.github.twinighted.rustifymobile.core.Repo
@@ -39,6 +40,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var confirmClearHistory = false
     private var searchQuery = ""
     private var searchEmpty: TextView? = null
+    private var draftDiscordTemplate: String? = null
+    private var draftDiscordJoin: String? = null
+    private var draftDiscordIdle: String? = null
+    private var discordPreviewView: TextView? = null
+    private var discordStatusView: TextView? = null
 
     init {
         AppState.addListener(listener)
@@ -46,6 +52,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
     override fun onDetachedFromWindow() {
         AppState.removeListener(listener)
+        DiscordRichPresence.setStatusListener(null)
         logsRequested = false
         super.onDetachedFromWindow()
     }
@@ -80,6 +87,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     override fun onShown() {
         isVisible = true
         dirty = false
+        draftDiscordTemplate = null
+        draftDiscordJoin = null
+        draftDiscordIdle = null
+        DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
         render()
     }
 
@@ -314,6 +325,16 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             }
             playback.addView(chipRow(secRow))
         }
+        playback.addView(switchRow(
+            "Pause when headphones unplug",
+            "Stops the music when headphones or earbuds disconnect, and resumes when wired headphones plug back in. Bluetooth reconnection does not auto-resume because it would need Bluetooth permission. On by default.",
+            s.pauseOnUnplug
+        ) { on -> AppState.update(JSONObject().put("pause_on_unplug", on)) })
+        playback.addView(switchRow(
+            "Double tap mini pill to skip",
+            "Off by default so it never clashes with swipe gestures. When on, double tap the mini player pill to skip to the next song. A single tap still opens the full player and never restarts the song.",
+            s.doubleTapMiniSkip
+        ) { on -> AppState.update(JSONObject().put("double_tap_mini_skip", on)) })
         playback.addView(switchRow(
             "Translated lyrics",
             "Show English under each original lyric line. No Premium needed; original only when none exists.",
@@ -557,9 +578,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val firstSnap = DiscordConnection.snapshot()
         if (firstSnap.expired && !firstSnap.busy && !firstSnap.refreshing) DiscordConnection.refreshIfNeeded()
         val discordSnap = DiscordConnection.snapshot()
+        val prSnap = DiscordRichPresence.snapshot()
         discord.addView(labelRow(
             "Discord connection",
-            "Sign in once with Discord using the OAuth2 device flow (public client, scope openid sdk.social_layer_presence: no client secret and no redirect URI are needed). Rustify opens Discord's approval page in your browser. While waiting it checks Discord for approval only while this app is visible; polling stops when Rustify is hidden or the screen is off. The token is stored only in this app's private storage on this phone, sent only to discord.com, and never logged. The Public Key below is for Discord's Social SDK and is not used for sign-in. Rich Presence sending is blocked in this build (see the status row below)."
+            "Rich Presence uses the official Discord Social SDK bundled in this app. On Android it works without sign-in: the SDK talks to the Discord app installed and signed in on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and is never logged. Rich Presence uses no token."
         ))
         discord.addView(Ui.label(context, "Discord Application ID", 14.5f, Color.WHITE).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
@@ -571,7 +593,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             contentDescription = "Discord Application ID"
         }
         discord.addView(appIdInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
-        discord.addView(fieldNote("Paste your Discord app's Application ID (17 to 20 digits) from the Discord Developer Portal. The default $DISCORD_DEFAULT_APP_ID is the public Rustify app id. It is the OAuth client_id and is not a secret. Discord currently rejects device sign-in for the default id with 'Invalid client id' until its owner enables the Social SDK and Public Client for that app."))
+        discord.addView(fieldNote("Paste your Discord app's Application ID (17 to 20 digits) from the Discord Developer Portal. The default $DISCORD_DEFAULT_APP_ID is the public Rustify app id; it is not a secret. On 1 January 2027 Discord still answered device sign-in for the default id with 'Invalid client id' (Public Client appears to be off for it). Rich Presence may still work with the default id when the Discord app is signed in; if it does not, paste an app id that has the Social SDK and Public Client turned on."))
 
         discord.addView(Ui.label(context, "Discord Public Key", 14.5f, Color.WHITE).apply {
             setPadding(0, (6f * dm).toInt(), 0, (6f * dm).toInt())
@@ -583,7 +605,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             contentDescription = "Discord Public Key"
         }
         discord.addView(publicKeyInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
-        discord.addView(fieldNote("Paste your Discord app's Public Key (64 letters a-f and digits 0-9). The default $DISCORD_DEFAULT_PUBLIC_KEY is the public Rustify key. Discord's Social SDK uses it to verify the app; OAuth sign-in does not use it, and it is not a secret."))
+        discord.addView(fieldNote("Paste your Discord app's Public Key (64 letters a-f and digits 0-9) from the Discord Developer Portal. The default $DISCORD_DEFAULT_PUBLIC_KEY is the public Rustify key. It is not a secret and is not used by Rich Presence or OAuth sign-in."))
 
         val discordBtns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val saveDiscord = GlassButton(context).apply {
@@ -681,11 +703,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             }
             discordSnap.busy -> {
                 dnStatusTitle = "Starting Discord sign in"
-                dnStatusText = "Contacting discord.com for a device sign-in code. Your app must be a valid Discord application with Social SDK enabled and Public Client turned on."
+                dnStatusText = "Contacting discord.com for a device sign-in code. Your app must be a valid Discord application with Social SDK enabled and Public Client turned on in OAuth2."
             }
             discordSnap.signedIn -> {
                 dnStatusTitle = "Signed in to Discord"
-                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. Rich Presence stays off until the Social SDK transport is added and turned on below."
+                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. Signing in is optional for Rich Presence; turn on Share playing song below."
             }
             discordSnap.expired -> {
                 dnStatusTitle = "Sign in expired"
@@ -696,24 +718,215 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 dnStatusText = discordSnap.error
             }
             else -> {
-                dnStatusTitle = "Not signed in"
-                dnStatusText = "Tap Sign in to start the Discord device flow. Your app must use a valid Application ID with Social SDK enabled and Public Client turned on in the Discord Developer Portal. The default id currently returns Invalid client id from Discord."
+                dnStatusTitle = "Not signed in (optional)"
+                dnStatusText = "Sign in is not needed for Rich Presence. If you want device sign-in, your app must have Social SDK enabled and Public Client turned on in OAuth2. The default id currently returns Invalid client id from Discord."
             }
         }
         discord.addView(labelRow(dnStatusTitle, dnStatusText))
-        val prSnap = DiscordRichPresence.snapshot()
         discord.addView(switchRow(
             "Share playing song (Rich Presence)",
-            if (prSnap.transportReady) "Sends the song title, artist and play/pause to Discord only when the song or play/pause changes. Clears when paused in the background or signed out; no timer or polling."
-            else "Unavailable in this build. To turn it on: Discord Developer Portal → your app → Discord Social SDK → Getting Started (submit the form) → Downloads → download discord_partner_sdk.aar, add it to the APK with a small JNI bridge, then turn on OAuth2 → Public Client and sign in above. Details are in docs/DISCORD-RICH-PRESENCE.md.",
+            if (prSnap.transportReady) "Sends a real Listening card with the song title, artist and play/pause to Discord only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. No polling and no wake lock."
+            else "The Discord Social SDK transport is not available on this phone, so the toggle stays off. Rustify never fakes a status.",
             s.discordPresence && prSnap.transportReady,
             enabled = prSnap.transportReady
         ) { on -> AppState.update(JSONObject().put("discord_presence", on)) })
-        discord.addView(labelRow(
-            "Rich Presence status",
-            prSnap.status + " Android Rich Presence needs Discord's Social SDK native transport (arm64 libdiscord_partner_sdk.so inside discord_partner_sdk.aar plus a JNI bridge). Discord has no public REST or OAuth endpoint that sets a user's Listening status, and its SDK terms forbid bundling the files here. Rustify checks for the SDK at runtime, opens no gateway, runs no presence timer or polling, and never shows a fake status."
-        ))
+        val prStatusCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val v = (6f * dm).toInt()
+            setPadding(0, v, 0, v)
+        }
+        prStatusCol.addView(Ui.label(context, "Rich Presence status", 15.5f, Color.WHITE))
+        val prStatusBody = Ui.label(context, prSnap.status, 12.5f, Color.WHITE, 0.72f).apply {
+            maxLines = 10
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+        }
+        discordStatusView = prStatusBody
+        prStatusCol.addView(prStatusBody)
+        prStatusCol.addView(Ui.label(
+            context,
+            "This status changes only from the SDK's own result callback. While playing in front it keeps the card in sync. On pause with no idle text, on hide, on screen off and in onDestroy it clears and disconnects. With Idle text set, pausing pushes that idle card once and stops the callback pump; the client stays connected only to keep the idle card visible. No retry timer, polling or wake lock stays alive.",
+            12f, Color.WHITE, 0.62f
+        ).apply {
+            maxLines = 8
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+        })
+        discord.addView(prStatusCol)
         addCard(discord)
+
+        // ---- Discord card ----
+        val dc = card("DISCORD CARD")
+        dc.addView(labelRow(
+            "Discord card",
+            "Choose what the Listening card says. Song, artist and album always come from the real playing track. The preview below updates as you type."
+        ))
+        val tplValue = draftDiscordTemplate ?: s.discordLineTemplate
+        val joinValue = draftDiscordJoin ?: s.discordJoinWords
+        val idleValue = draftDiscordIdle ?: s.discordIdleText
+
+        fun refreshDiscordPreview() {
+            val cur = AppState.settings
+            val controller = (context.applicationContext as RustifyApp).controller
+            val st = controller.state
+            val options = DiscordCard.Options(
+                lineTemplate = draftDiscordTemplate ?: cur.discordLineTemplate,
+                order = cur.discordOrder,
+                joinWords = draftDiscordJoin ?: cur.discordJoinWords,
+                showAlbum = cur.discordShowAlbum,
+                showProgress = cur.discordShowProgress,
+                coverArt = cur.discordCoverArt,
+                idleText = draftDiscordIdle ?: cur.discordIdleText
+            )
+            val payload = DiscordCard.build(options, st.track, st.isPlaying, controller.positionMs())
+            val text = if (payload == null) {
+                if (st.track == null) "Card preview\nStart a song to see the card. Nothing is shown while stopped because Idle text is empty."
+                else "Card preview\nCleared while paused because Idle text is empty."
+            } else {
+                val lines = ArrayList<String>()
+                lines.add("Card preview (what Discord shows)")
+                lines.add(payload.previewTop)
+                if (payload.details.isNotEmpty()) lines.add(payload.details)
+                if (payload.state.isNotEmpty()) lines.add(payload.state)
+                val extra = ArrayList<String>()
+                if (payload.startSec > 0L) extra.add("time bar while playing")
+                extra.add(if (payload.largeImage.isNotEmpty()) "large image: real song cover" else "large image: app icon")
+                if (payload.idle) extra.add("idle card because playback is paused or stopped")
+                if (extra.isNotEmpty()) lines.add("(" + extra.joinToString(" · ") + ")")
+                lines.joinToString("\n")
+            }
+            discordPreviewView?.text = text
+        }
+
+        dc.addView(Ui.label(context, "Line text", 14.5f, Color.WHITE).apply {
+            setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
+        })
+        dc.addView(fieldNote("The top line of the card. Placeholders: {song}, {artist}, {album}. Default: Listening to {song}. If the line does not start with \"Listening to\", Discord adds it for a Listening card, so \"Spotify\" shows as \"Listening to Spotify\"."))
+        val templateInput = Ui.glassInput(context, "Listening to {song}").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(InputFilter.LengthFilter(120))
+            setText(tplValue)
+            contentDescription = "Discord card line text"
+        }
+        templateInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                draftDiscordTemplate = s?.toString().orEmpty()
+                refreshDiscordPreview()
+            }
+        })
+        dc.addView(templateInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+
+        val orderCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        orderCol.addView(labelRow("Song and artist order", "Song first shows song then artist on the line under the heading. Artist first swaps them."))
+        val orderRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        for ((value, label) in listOf("song_first" to "Song first", "artist_first" to "Artist first")) {
+            val selected = s.discordOrder == value
+            val chip = GlassButton(context).apply {
+                configure(null, label, 38f, selected, accent)
+                textSp = 13f
+                contentDescription = "$label Discord card order"
+                action = {
+                    AppState.update(JSONObject().put("discord_order", value))
+                    post { refreshDiscordPreview() }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            if (value == "artist_first") lp.leftMargin = (8f * dm).toInt()
+            orderRow.addView(chip, lp)
+        }
+        orderCol.addView(orderRow)
+        dc.addView(orderCol)
+
+        dc.addView(Ui.label(context, "Join words", 14.5f, Color.WHITE).apply {
+            setPadding(0, (6f * dm).toInt(), 0, (4f * dm).toInt())
+        })
+        dc.addView(fieldNote("The connector between song and artist, default \"by\". For example \"by\" gives Song by Artist; \"-\" gives Song - Artist."))
+        val joinInput = Ui.glassInput(context, "by").apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(InputFilter.LengthFilter(16))
+            setText(joinValue)
+            contentDescription = "Discord card join words"
+        }
+        joinInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                draftDiscordJoin = s?.toString().orEmpty()
+                refreshDiscordPreview()
+            }
+        })
+        dc.addView(joinInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+
+        dc.addView(switchRow(
+            "Show album",
+            "Adds the album name as a second line under the song and artist when the track has an album.",
+            s.discordShowAlbum
+        ) { on -> AppState.update(JSONObject().put("discord_show_album", on)) })
+        dc.addView(switchRow(
+            "Show progress",
+            "Shows the elapsed and remaining time bar while a song plays. The Discord Social SDK supports timestamps; they are sent only while playing.",
+            s.discordShowProgress
+        ) { on -> AppState.update(JSONObject().put("discord_show_progress", on)) })
+        dc.addView(switchRow(
+            "Card large image",
+            "On sends the real song cover as the large image when the track has a secure web cover link; otherwise the app icon is shown. Off always uses the app icon.",
+            s.discordCoverArt
+        ) { on -> AppState.update(JSONObject().put("discord_cover_art", on)) })
+
+        dc.addView(Ui.label(context, "Idle text", 14.5f, Color.WHITE).apply {
+            setPadding(0, (6f * dm).toInt(), 0, (4f * dm).toInt())
+        })
+        dc.addView(fieldNote("What the card shows when paused or stopped. Placeholders work here too. Leave empty (the default) to clear the card on pause and stop."))
+        val idleInput = Ui.glassInput(context, "Empty (clear on pause)").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(InputFilter.LengthFilter(120))
+            setText(idleValue)
+            contentDescription = "Discord card idle text"
+        }
+        idleInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                draftDiscordIdle = s?.toString().orEmpty()
+                refreshDiscordPreview()
+            }
+        })
+        dc.addView(idleInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+
+        val saveCard = GlassButton(context).apply {
+            configure("check", "Save card text", 42f, true, accent, 16f)
+            textSp = 13f
+            contentDescription = "Save Discord card text"
+            action = {
+                val tpl = (draftDiscordTemplate ?: AppState.settings.discordLineTemplate).trim()
+                val join = (draftDiscordJoin ?: AppState.settings.discordJoinWords).trim()
+                val idle = (draftDiscordIdle ?: AppState.settings.discordIdleText).trim()
+                draftDiscordTemplate = null
+                draftDiscordJoin = null
+                draftDiscordIdle = null
+                AppState.update(JSONObject().put("discord_line_template", tpl).put("discord_join_words", join).put("discord_idle_text", idle)) { ok ->
+                    if (ok) activity.toast("Discord card text saved")
+                    else activity.toast("Could not save Discord card text")
+                }
+            }
+        }
+        dc.addView(saveCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val previewLabel = Ui.label(context, "Card preview", 13f, Color.WHITE, 0.82f).apply {
+            maxLines = 10
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+            setPadding(0, (8f * dm).toInt(), 0, (4f * dm).toInt())
+        }
+        discordPreviewView = previewLabel
+        dc.addView(previewLabel)
+        refreshDiscordPreview()
+        addCard(dc)
 
         // ---- Setup guide ----
         val guide = card("SETUP GUIDE")
@@ -936,7 +1149,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Sign-in uses Discord's device flow and stays on this phone. Rich Presence is still not sent: Android Rich Presence needs the Discord Social SDK native transport, which this Kotlin-only app does not include. Rustify never fakes a status."
+            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app; on Android it works without sign-in through the Discord app installed and signed in on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText

@@ -12,6 +12,7 @@ import io.github.twinighted.rustifymobile.core.Artist
 import io.github.twinighted.rustifymobile.core.LibraryData
 import io.github.twinighted.rustifymobile.core.Playlist
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.Track
 
 class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, activity) {
     private val kinds = listOf("playlists" to "Playlists", "albums" to "Albums", "artists" to "Artists", "liked" to "Liked", "downloads" to "Downloads")
@@ -19,6 +20,7 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
     private var kind = "playlists"
     private val listColumn = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var data: LibraryData? = null
+    private var downloadSort = "date"
     private var loading = false
     private var error: String? = null
     private var requestSeq = 0
@@ -107,6 +109,10 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
         load()
     }
 
+    override fun refreshNowPlaying() {
+        if (isVisible && data != null && !loading) render()
+    }
+
     protected override fun onAccentChanged() {
         for (b in chips) b.setAccentColor(accent)
         newPlaylistBtn.setAccentColor(accent)
@@ -125,6 +131,13 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
             b.invalidate()
         }
         load()
+    }
+
+    private fun formatSavedBytes(bytes: Long): String = when {
+        bytes <= 0L -> "Size unknown"
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format("%.0f KB", bytes / 1024.0)
+        else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     }
 
     private fun load() {
@@ -177,11 +190,44 @@ class LibraryScreen(context: Context, activity: MainActivity) : Screen(context, 
         if (d.tracks.isNotEmpty()) {
             val list = d.tracks
             if (kind == "downloads") {
-                listColumn.addView(smallTitle("${list.size} SAVED FOR OFFLINE LISTENING"))
-            }
-            for ((i, t) in list.withIndex()) {
-                listColumn.addView(trackRow(t, accent) { activity.playTracks(list, i) })
-                shown++
+                val total = list.sumOf { it.downloadBytes.coerceAtLeast(0L) }
+                listColumn.addView(smallTitle("${list.size} SAVED FOR OFFLINE LISTENING · ${formatSavedBytes(total)} TOTAL"))
+                listColumn.addView(Ui.label(
+                    context,
+                    "Each song shows its saved audio size. Sort by newest first or largest first.",
+                    12f, Color.WHITE, 0.62f
+                ).apply {
+                    val p = (8f * dm).toInt()
+                    setPadding(p, (2f * dm).toInt(), p, (2f * dm).toInt())
+                    maxLines = 3
+                    ellipsize = null
+                })
+                val sorted = if (downloadSort == "size") {
+                    list.sortedWith(compareByDescending<Track> { it.downloadBytes }.thenByDescending { it.savedAtMs })
+                } else {
+                    list.sortedByDescending { it.savedAtMs }
+                }
+                val sortRow = ArrayList<GlassButton>()
+                sortRow.add(chipButton("Newest", downloadSort == "date") {
+                    downloadSort = "date"
+                    render()
+                })
+                sortRow.add(chipButton("Largest", downloadSort == "size") {
+                    downloadSort = "size"
+                    render()
+                })
+                listColumn.addView(chipRow(sortRow))
+                for ((i, t) in sorted.withIndex()) {
+                    listColumn.addView(trackRow(t, accent, isCurrent = t.uri == currentTrackUri(), subtitleExtra = formatSavedBytes(t.downloadBytes)) {
+                        activity.playTracks(sorted, i)
+                    })
+                    shown++
+                }
+            } else {
+                for ((i, t) in list.withIndex()) {
+                    listColumn.addView(trackRow(t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, i) })
+                    shown++
+                }
             }
         }
         if (d.albums.isNotEmpty()) {

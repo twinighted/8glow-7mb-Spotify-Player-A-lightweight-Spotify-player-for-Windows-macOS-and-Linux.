@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.6-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -38,7 +38,7 @@ require_in() {
     *) echo "$3" >&2; exit 1 ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20600' versionName='0.2.6'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20700' versionName='0.2.7'" "Unexpected package name or version in APK"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -51,6 +51,15 @@ echo "== Native library =="
 LISTING="$(unzip -l "$APK")"
 printf '%s\n' "$LISTING" | grep -E "lib/"
 require_in "$LISTING" "lib/arm64-v8a/librustify_core.so" "Missing arm64-v8a librustify_core.so in APK"
+require_in "$LISTING" "lib/arm64-v8a/libdiscord_partner_sdk.so" "Missing arm64-v8a libdiscord_partner_sdk.so in APK"
+
+# Rich Presence only: the Social SDK's unused audio/calling extras must stay removed.
+for banned in RECORD_AUDIO FOREGROUND_SERVICE_MICROPHONE BLUETOOTH BLUETOOTH_CONNECT BLUETOOTH_SCAN; do
+  if printf '%s\n' "$BADGING" | grep -E "uses-permission: name='android.permission.$banned'" >/dev/null; then
+    echo "Unexpected permission kept from the Discord SDK manifest: $banned" >&2
+    exit 1
+  fi
+done
 
 echo "== 16 KB page alignment =="
 "$BT/zipalign" -c -P 16 4 "$APK"

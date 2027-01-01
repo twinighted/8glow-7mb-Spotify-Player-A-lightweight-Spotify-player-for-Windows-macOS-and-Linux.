@@ -17,6 +17,9 @@ import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Track
 
+internal fun nowPlayingUri(activity: MainActivity): String? =
+    (activity.application as io.github.twinighted.rustifymobile.RustifyApp).controller.state.track?.uri
+
 abstract class Screen(context: Context, protected val activity: MainActivity) : FrameLayout(context) {
     protected val dm = resources.displayMetrics.density
     protected val scroll = ScrollView(context)
@@ -77,6 +80,9 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
 
     open fun refresh() {}
 
+    /** Re-renders the retained list so the now-playing dot follows the current song. */
+    open fun refreshNowPlaying() {}
+
     open fun applyAccent(color: Int) {
         if (accent == color) return
         accent = color
@@ -105,7 +111,15 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
         return thumb
     }
 
-    protected fun trackRow(track: Track, accentColor: Int, onClick: () -> Unit): View = PanelUi.trackRow(context, track, accentColor, onClick)
+    protected fun currentTrackUri(): String? = nowPlayingUri(activity)
+
+    protected fun trackRow(
+        track: Track,
+        accentColor: Int,
+        isCurrent: Boolean = false,
+        subtitleExtra: String = "",
+        onClick: () -> Unit
+    ): View = PanelUi.trackRow(context, track, accentColor, isCurrent, subtitleExtra, onClick)
 
     protected fun simpleRow(title: String, subtitle: String, artUrl: String, colorHex: String?, accentColor: Int, onClick: () -> Unit): View {
         val row = LinearLayout(context).apply {

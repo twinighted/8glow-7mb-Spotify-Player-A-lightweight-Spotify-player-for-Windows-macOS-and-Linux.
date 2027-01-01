@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.twinighted.rustifymobile"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20600
-        versionName = "0.2.6"
+        versionCode = 20700
+        versionName = "0.2.7"
         androidResources {
             localeFilters += listOf("en")
         }
@@ -39,6 +39,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -69,6 +70,9 @@ kotlin {
     }
 }
 
-// No third-party libraries: the whole shell uses platform APIs only.
+// The official Discord Social SDK wrapper jar (Rich Presence only). Its native
+// arm64 library lives in src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so.
+// No other third-party libraries are used.
 dependencies {
+    implementation(files("libs/discord_partner_sdk.jar"))
 }

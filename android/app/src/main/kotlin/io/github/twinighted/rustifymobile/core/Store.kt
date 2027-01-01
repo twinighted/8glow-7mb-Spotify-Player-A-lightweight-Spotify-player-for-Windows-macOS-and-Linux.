@@ -94,7 +94,7 @@ class Store(context: Context) {
 
     private fun safeName(id: String): String = id.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(80)
 
-    fun saveDownload(track: Track, lyrics: Lyrics?, artFile: File?): Boolean {
+    fun saveDownload(track: Track, lyrics: Lyrics?, artFile: File?, audioBytes: Long = 0L): Boolean {
         return try {
             val json = JSONObject()
                 .put("id", track.id).put("uri", track.uri).put("title", track.title)
@@ -104,6 +104,7 @@ class Store(context: Context) {
                 .put("explicit", track.explicit).put("colorHex", track.colorHex ?: "")
                 .put("artFile", artFile?.absolutePath ?: "")
                 .put("savedAt", System.currentTimeMillis())
+                .put("audioBytes", audioBytes.coerceAtLeast(0L))
             if (lyrics != null) {
                 val l = JSONObject()
                     .put("instrumental", lyrics.instrumental)
@@ -164,7 +165,9 @@ class Store(context: Context) {
                         album = o.optString("album"), albumId = o.optString("albumId"),
                         artUrl = art, durationMs = o.optLong("durationMs"),
                         explicit = o.optBoolean("explicit"),
-                        colorHex = o.optString("colorHex").takeIf { it.isNotEmpty() }
+                        colorHex = o.optString("colorHex").takeIf { it.isNotEmpty() },
+                        downloadBytes = o.optLong("audioBytes", 0L),
+                        savedAtMs = o.optLong("savedAt", f.lastModified())
                     )
                 )
             }

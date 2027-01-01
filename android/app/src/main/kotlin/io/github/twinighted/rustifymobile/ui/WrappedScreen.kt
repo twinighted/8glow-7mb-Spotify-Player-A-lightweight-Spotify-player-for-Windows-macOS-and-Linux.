@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.text.TextPaint
 import android.view.Gravity
 import android.view.View
@@ -32,6 +34,7 @@ import kotlin.math.roundToInt
 class WrappedScreen(context: Context, private val activity: MainActivity) : FrameLayout(context) {
     private val dm = resources.displayMetrics.density
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val backdrop = WrappedBackdropView(context)
     private val card: GlassCard
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val periodButtons = LinkedHashMap<String, GlassButton>()
@@ -46,9 +49,11 @@ class WrappedScreen(context: Context, private val activity: MainActivity) : Fram
 
     init {
         visibility = View.GONE
-        setBackgroundColor(0xDD000000.toInt())
+        // Opaque AMOLED black page backdrop: nothing behind Wrapped can show through.
+        setBackgroundColor(0xFF000000.toInt())
         isClickable = true
         setOnClickListener { }
+        addView(backdrop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         card = GlassCard(context).apply {
             cornerDp = 28f
@@ -145,6 +150,8 @@ class WrappedScreen(context: Context, private val activity: MainActivity) : Fram
         lastSnapshot = null
         selectChips()
         card.applyAccent(accentColor())
+        backdrop.accent = accentColor()
+        backdrop.invalidate()
         applyCardMargins()
         visibility = View.VISIBLE
         bringToFront()
@@ -169,6 +176,8 @@ class WrappedScreen(context: Context, private val activity: MainActivity) : Fram
 
     private fun selectChips() {
         val accent = accentColor()
+        backdrop.accent = accent
+        backdrop.invalidate()
         for ((key, chip) in periodButtons) {
             val on = key == period
             chip.accent = accent
@@ -436,6 +445,39 @@ class WrappedScreen(context: Context, private val activity: MainActivity) : Fram
         val h = total / 60
         val m = total % 60
         return if (m == 0) "$h h" else "$h h $m min"
+    }
+}
+
+/** Opaque AMOLED black page with a soft song-colour glow behind the sheet. */
+private class WrappedBackdropView(context: Context) : View(context) {
+    var accent: Int = Color.WHITE
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var shader: Shader? = null
+    private var cachedAccent = 0
+    private var cachedW = 0
+    private var cachedH = 0
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(0xFF000000.toInt())
+        if (width <= 0 || height <= 0) return
+        if (shader == null || cachedAccent != accent || cachedW != width || cachedH != height) {
+            cachedAccent = accent
+            cachedW = width
+            cachedH = height
+            shader = RadialGradient(
+                width / 2f, height * 0.12f, maxOf(width, height) * 0.86f,
+                intArrayOf(
+                    Ui.withAlpha(accent, 0.22f),
+                    Ui.withAlpha(accent, 0.07f),
+                    0x00000000
+                ),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        paint.shader = shader
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.shader = null
     }
 }
 

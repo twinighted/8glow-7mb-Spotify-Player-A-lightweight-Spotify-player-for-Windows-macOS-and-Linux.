@@ -120,6 +120,10 @@ class SearchScreen(context: Context, activity: MainActivity) : Screen(context, a
         render()
     }
 
+    override fun refreshNowPlaying() {
+        if (isVisible) render()
+    }
+
     protected override fun onAccentChanged() {
         for (b in chips) b.setAccentColor(accent)
         if (isVisible) render() else restyle = true
@@ -195,7 +199,7 @@ class SearchScreen(context: Context, activity: MainActivity) : Screen(context, a
             resultsColumn.addView(sectionTitle("Songs"))
             val list = r.tracks
             for ((i, t) in list.withIndex()) {
-                resultsColumn.addView(trackRow(t, accent) { activity.playTracks(list, i) })
+                resultsColumn.addView(trackRow(t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, i) })
                 shown++
             }
         }

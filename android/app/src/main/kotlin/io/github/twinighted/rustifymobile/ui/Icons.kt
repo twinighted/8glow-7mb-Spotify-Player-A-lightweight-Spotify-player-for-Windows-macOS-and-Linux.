@@ -251,16 +251,11 @@ object Icons {
                 }
                 canvas.drawPath(wave, paint)
             }
-            "connect" -> {
-                r.set(5.2f, 4.6f, 20.2f, 16.2f); canvas.drawRoundRect(r, 2.6f, 2.6f, paint)
-                canvas.drawLine(10.0f, 19.6f, 15.4f, 19.6f, paint)
-                canvas.drawLine(12.7f, 16.2f, 12.7f, 19.6f, paint)
-                val cast = Path().apply {
-                    moveTo(7.8f, 14.0f); cubicTo(9.6f, 14.0f, 11.0f, 12.6f, 11.0f, 10.8f)
-                    moveTo(7.8f, 11.4f); cubicTo(9.2f, 11.4f, 10.4f, 10.2f, 10.4f, 8.8f)
-                }
-                canvas.drawPath(cast, paint)
-                canvas.drawCircle(8.0f, 8.4f, 1.15f, f)
+            "moon" -> {
+                val moon = Path().apply { addCircle(12f, 12f, 8.2f, Path.Direction.CW) }
+                val cut = Path().apply { addCircle(16.6f, 8.6f, 7.4f, Path.Direction.CW) }
+                moon.op(cut, Path.Op.DIFFERENCE)
+                canvas.drawPath(moon, f)
             }
             "globe" -> {
                 canvas.drawCircle(12f, 12f, 8.4f, paint)

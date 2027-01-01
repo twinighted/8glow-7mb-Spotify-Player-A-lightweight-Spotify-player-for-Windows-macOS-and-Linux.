@@ -60,9 +60,24 @@ fun weatherConfigFrom(s: Settings): WeatherConfig = WeatherConfig(
 )
 
 /**
+ * A glass view can report its visible face (without glow padding) so weather
+ * drops rest on the pill or switch face, not under it.
+ */
+interface GlassSurface {
+    fun surfaceBounds(out: RectF): Boolean
+}
+
+/** One reusable entry in the live surface list. */
+class SurfaceEntry {
+    var view: View? = null
+    val bounds = RectF()
+    val rect = RectF()
+}
+
+/**
  * Glass views (round buttons, pills and the tab bar) register themselves here.
- * The weather overlay asks for their current window rectangles so petals, snow
- * and leaves can rest briefly on the glass, then fade or slide away.
+ * The weather overlay reads their current window rectangles every frame while
+ * resting is on, so drops ride smoothly with buttons while a list scrolls.
  */
 object EffectSurfaces {
     private val refs = WeakHashMap<View, Boolean>()
@@ -76,18 +91,33 @@ object EffectSurfaces {
         synchronized(refs) { refs.remove(view) }
     }
 
-    fun snapshot(): List<RectF> {
-        val out = ArrayList<RectF>()
+    /** Fills [out] with visible surfaces in window coordinates, reusing entries. */
+    fun collect(out: ArrayList<SurfaceEntry>) {
+        var n = 0
         synchronized(refs) {
             for (view in refs.keys) {
                 if (view.width <= 0 || view.height <= 0 || !view.isAttachedToWindow || !view.isShown) continue
+                while (out.size <= n) out.add(SurfaceEntry())
+                val entry = out[n]
+                val ok = if (view is GlassSurface) {
+                    view.surfaceBounds(entry.bounds)
+                } else {
+                    entry.bounds.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
+                    true
+                }
+                if (!ok) continue
                 view.getLocationInWindow(loc)
-                val l = loc[0].toFloat()
-                val t = loc[1].toFloat()
-                out.add(RectF(l, t, l + view.width, t + view.height))
+                entry.view = view
+                entry.rect.set(
+                    entry.bounds.left + loc[0],
+                    entry.bounds.top + loc[1],
+                    entry.bounds.right + loc[0],
+                    entry.bounds.bottom + loc[1]
+                )
+                n++
             }
         }
-        return out
+        while (out.size > n) out.removeAt(out.size - 1)
     }
 }
 
@@ -141,9 +171,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     private var fieldDirection = ""
     private var fieldTree = false
     private var activeCount = 0
-    private var surfaceTimer = 0f
-    private val surfaceRects = ArrayList<RectF>()
-    private val surfaceTmp = ArrayList<RectF>()
+    private val surfaces = ArrayList<SurfaceEntry>()
     private var lightX = 0f
     private var lightY = 0f
     private var lightningNext = 7.5f
@@ -179,9 +207,10 @@ class WeatherEffectsView(context: Context) : View(context) {
         var state = 0 // 0 falling, 1 resting, 2 sliding/fading
         var stateTime = 0f
         var restTime = 0f
-        var landX = 0f
-        var landY = 0f
-        var landW = 0f
+        var landSurface: View? = null
+        var landOffX = 0f
+        var landStack = 0f
+        var slideT = 0f
         var slideVx = 0f
         var slideVy = 0f
         var seed = 0f
@@ -298,8 +327,7 @@ class WeatherEffectsView(context: Context) : View(context) {
         lightningT = -1f
         shootingNext = 2.0f + rnd.nextFloat() * 4f
         shootingT = -1f
-        surfaceTimer = 0f
-        surfaceRects.clear()
+        surfaces.clear()
         rnd = Random(1009L + type.hashCode() * 31L + config.direction.hashCode())
         activeCount = targetCount(type)
         for (i in 0 until activeCount) spawn(particles[i], randomY = true)
@@ -335,6 +363,10 @@ class WeatherEffectsView(context: Context) : View(context) {
         val h = height.toFloat().coerceAtLeast(1f)
         p.state = 0
         p.stateTime = 0f
+        p.landSurface = null
+        p.landOffX = 0f
+        p.landStack = 0f
+        p.slideT = 0f
         p.vr = 0f
         p.rot = rnd.nextFloat() * 360f
         p.depth = rnd.nextFloat()
@@ -435,11 +467,9 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun updateWeather(dt: Float) {
-        surfaceTimer -= dt
-        if (surfaceTimer <= 0f) {
-            surfaceTimer = 0.22f
-            if (config.pile) refreshSurfaces() else surfaceRects.clear()
-        }
+        // Read the button faces every frame while resting is on: a resting drop is
+        // anchored to its own surface view, so it moves with the list as it scrolls.
+        if (config.pile) refreshSurfaces() else if (surfaces.isNotEmpty()) surfaces.clear()
         val w = width.toFloat()
         val h = height.toFloat()
         val sp = speedScale()
@@ -455,18 +485,35 @@ class WeatherEffectsView(context: Context) : View(context) {
             val p = particles[i]
             if (p.state == 1) {
                 p.stateTime -= dt
+                val cur = surfaceRectFor(p.landSurface)
+                if (cur == null || cur.bottom < -24f * dm || cur.top > h + 24f * dm) {
+                    spawn(p)
+                    continue
+                }
+                p.x = (cur.left + p.landOffX).coerceIn(cur.left + p.size * 0.25f, (cur.right - p.size * 0.25f).coerceAtLeast(cur.left + p.size * 0.25f))
+                p.y = cur.top - p.size * 0.18f - p.landStack * p.size * 0.22f
                 if (p.stateTime <= 0f) {
                     p.state = 2
                     p.stateTime = 0.55f
-                    p.slideVx = if (rnd.nextBoolean()) 60f * dm else -60f * dm
-                    p.slideVy = 26f * dm
+                    p.slideT = 0f
+                    p.slideVx = if (rnd.nextBoolean()) 54f * dm else -54f * dm
+                    p.slideVy = 30f * dm
                 }
                 continue
             }
             if (p.state == 2) {
                 p.stateTime -= dt
-                p.x += p.slideVx * dt
-                p.y += p.slideVy * dt
+                p.slideT += dt
+                val cur = surfaceRectFor(p.landSurface)
+                if (cur != null && cur.bottom > -24f * dm && cur.top < h + 24f * dm) {
+                    val baseX = cur.left + p.landOffX
+                    val baseY = cur.top - p.size * 0.18f - p.landStack * p.size * 0.22f
+                    p.x = baseX + p.slideVx * p.slideT
+                    p.y = baseY + p.slideVy * p.slideT
+                } else {
+                    p.x += p.slideVx * dt
+                    p.y += p.slideVy * dt
+                }
                 p.rot += p.vr * dt * 0.4f
                 if (p.stateTime <= 0f) spawn(p)
                 continue
@@ -477,6 +524,7 @@ class WeatherEffectsView(context: Context) : View(context) {
                 "rain" -> {
                     p.x += p.vx * dt
                     p.y += p.vy * dt
+                    if (landOnGlass(p, prevX, prevY, type)) continue
                     if (sideFlow()) {
                         if (p.x > w + 30f * dm) spawn(p)
                     } else if (p.y > h + 24f * dm) {
@@ -527,13 +575,23 @@ class WeatherEffectsView(context: Context) : View(context) {
         }
     }
 
+    private fun surfaceRectFor(view: View?): RectF? {
+        if (view == null) return null
+        for (i in 0 until surfaces.size) {
+            val e = surfaces[i]
+            if (e.view === view) return e.rect
+        }
+        return null
+    }
+
     private fun landOnGlass(p: Particle, prevX: Float, prevY: Float, type: String): Boolean {
         if (!config.pile) return false
         if (p.depth < 0.32f && type != "sakura") return false
         val w = width.toFloat()
         val h = height.toFloat()
-        for (i in 0 until surfaceRects.size) {
-            val r = surfaceRects[i]
+        for (i in 0 until surfaces.size) {
+            val entry = surfaces[i]
+            val r = entry.rect
             if (r.width() <= 4f || r.top < 0f || r.top > h) continue
             val inX = p.x >= r.left - p.size && p.x <= r.right + p.size
             if (!inX) continue
@@ -541,24 +599,24 @@ class WeatherEffectsView(context: Context) : View(context) {
             val overlapped = sideFlow() && p.x >= r.left && p.x <= r.right &&
                 p.y >= r.top && p.y <= r.bottom && prevX < r.left
             if (enteredTop || overlapped) {
-                p.state = 1
-                p.stateTime = 0.65f + p.seed * 1.45f
-                p.landX = p.x.coerceIn(r.left + p.size * 0.5f, (r.right - p.size * 0.5f).coerceAtLeast(r.left + p.size * 0.5f))
-                p.landY = r.top - p.size * 0.18f
-                p.landW = r.width()
-                p.x = p.landX
-                p.y = p.landY
                 // Limit the number of resting particles on one surface so piles stay light.
                 var restingHere = 0
                 for (j in 0 until activeCount) {
                     val q = particles[j]
-                    if (q.state == 1 && abs(q.landY - p.landY) < 1f) restingHere++
+                    if (q.state != 0 && q.landSurface === entry.view) restingHere++
                 }
                 if (restingHere > 9) {
                     p.state = 0
                     return false
                 }
-                p.y = p.landY - (restingHere % 3) * p.size * 0.22f
+                val landingX = p.x.coerceIn(r.left + p.size * 0.35f, (r.right - p.size * 0.35f).coerceAtLeast(r.left + p.size * 0.35f))
+                p.state = 1
+                p.stateTime = 0.65f + p.seed * 1.45f
+                p.landSurface = entry.view
+                p.landOffX = landingX - r.left
+                p.landStack = (restingHere % 3).toFloat()
+                p.x = landingX
+                p.y = r.top - p.size * 0.18f - p.landStack * p.size * 0.22f
                 return true
             }
         }
@@ -566,21 +624,13 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun refreshSurfaces() {
-        surfaceTmp.clear()
-        surfaceTmp.addAll(EffectSurfaces.snapshot())
-        surfaceRects.clear()
-        if (surfaceTmp.isEmpty()) return
+        EffectSurfaces.collect(surfaces)
+        if (surfaces.isEmpty()) return
         getLocationInWindow(loc)
         val ox = loc[0].toFloat()
         val oy = loc[1].toFloat()
-        for (i in 0 until surfaceTmp.size) {
-            val r = surfaceTmp[i]
-            val translated = RectF(r.left - ox, r.top - oy, r.right - ox, r.bottom - oy)
-            // Ignore our own overlay and any off-screen surface.
-            if (translated.bottom > 0f && translated.top < height.toFloat() &&
-                translated.right > 0f && translated.left < width.toFloat()) {
-                surfaceRects.add(translated)
-            }
+        for (i in 0 until surfaces.size) {
+            surfaces[i].rect.offset(-ox, -oy)
         }
     }
 
@@ -754,8 +804,21 @@ class WeatherEffectsView(context: Context) : View(context) {
         val side = sideFlow()
         for (i in 0 until activeCount) {
             val p = particles[i]
-            if (p.state != 0) continue
-            val scale = 0.7f + p.depth * 0.6f
+            if (p.state != 0) {
+                // Resting or sliding drop: a real bead sitting on the button face.
+                val fade = if (p.state == 1) 1f else (p.stateTime / 0.55f).coerceIn(0f, 1f)
+                val a = p.alpha * 0.92f * fade * opacity
+                if (a <= 0.01f) continue
+                val br = (p.size * 0.19f).coerceAtLeast(1.3f * dm)
+                stroke.strokeWidth = br * 0.9f
+                stroke.color = al(0xFFD8ECFF.toInt(), a * 0.55f)
+                if (p.state == 2) canvas.drawLine(p.x, p.y - br * 0.6f, p.x, p.y - br * 2.2f, stroke)
+                fill.color = al(0xFFD8ECFF.toInt(), a * 0.85f)
+                canvas.drawCircle(p.x, p.y, br, fill)
+                fill.color = al(0xFFFFFFFF.toInt(), a * 0.80f)
+                canvas.drawCircle(p.x - br * 0.30f, p.y - br * 0.32f, br * 0.38f, fill)
+                continue
+            }
             val tx = p.x + p.vx * 0.025f
             val ty = p.y + p.vy * 0.025f
             if (p.depth > 0.72f) {
@@ -784,54 +847,14 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun drawWetGlass(canvas: Canvas, w: Float, h: Float, opacity: Float) {
-        // Wet glass trick: mirrored highlights, drop beads, glints and soft vertical
-        // streaks on glass surfaces; all hardware-canvas gradients, no ray tracing.
-        if (surfaceRects.isNotEmpty()) {
-            for (i in 0 until surfaceRects.size) {
-                val r = surfaceRects[i]
-                if (r.height() < 18f * dm || r.width() < 26f * dm) continue
-                val left = r.left
-                val top = r.top
-                val right = r.right
-                val bottom = r.bottom
-                val rr = ((r.right - r.left) * 0.5f).coerceAtMost((r.bottom - r.top) * 0.5f)
-                // Soft top glint line and a mirrored vertical sheen on the surface.
-                haze.color = al(0xFFEAF6FF.toInt(), 0.16f * opacity)
-                rectTmp.set(left + 3f * dm, top + 2.5f * dm, right - 3f * dm, top + 5.5f * dm)
-                canvas.drawRoundRect(rectTmp, rr, rr, haze)
-                val glintX = left + (r.width() * (0.28f + 0.10f * sin(elapsed * 0.35f + i)))
-                val sh = LinearGradient(glintX, top, glintX + 18f * dm, bottom, intArrayOf(al(0xFFFFFFFF.toInt(), 0f), al(0xFFDFF2FF.toInt(), 0.10f * opacity), al(0xFFFFFFFF.toInt(), 0f)), null, Shader.TileMode.CLAMP)
-                haze.shader = sh
-                rectTmp.set(left + 2f * dm, top + 2f * dm, right - 2f * dm, bottom - 2f * dm)
-                canvas.drawRoundRect(rectTmp, rr, rr, haze)
-                haze.shader = null
-                // Beads with small specular highlights.
-                val beads = 2 + (i % 3)
-                for (b in 0 until beads) {
-                    val bx = left + r.width() * (0.14f + 0.72f * ((b * 37 + i * 17) % 100) / 100f)
-                    val by = top + r.height() * (0.34f + 0.26f * ((b * 53 + i * 11) % 100) / 100f)
-                    val br = (1.6f + (b % 2) * 1.2f) * dm
-                    fill.color = al(0xFFD8ECFF.toInt(), 0.34f * opacity)
-                    canvas.drawCircle(bx, by, br, fill)
-                    fill.color = al(0xFFFFFFFF.toInt(), 0.80f * opacity)
-                    canvas.drawCircle(bx - br * 0.30f, by - br * 0.32f, br * 0.32f, fill)
-                    stroke.color = al(0xFFFFFFFF.toInt(), 0.30f * opacity)
-                    stroke.strokeWidth = 0.8f * dm
-                    canvas.drawCircle(bx, by, br, stroke)
-                }
-                // Soft vertical wet streaks running slowly down the glass.
-                for (s in 0 until 2) {
-                    val sx = left + r.width() * (0.22f + s * 0.43f + 0.06f * sin(elapsed * 0.5f + i + s))
-                    val len = (8f + 6f * ((i + s) % 3)) * dm
-                    stroke.strokeWidth = 1.2f * dm
-                    stroke.color = al(0xFFE4F4FF.toInt(), 0.19f * opacity)
-                    canvas.drawLine(sx, top + 3f * dm, sx - 1.5f * dm, (top + 3f * dm + len).coerceAtMost(bottom - 2f * dm), stroke)
-                }
-            }
-        }
-        // A broad soft reflection band across the lower fifth of the screen.
+        // Soft wet-glass reflection across the lower screen and fog only.
+        // No per-button overlays: the dock, chips and switches stay one clean shape.
         val bandTop = h * 0.80f
-        val sh = LinearGradient(0f, bandTop, w, h, intArrayOf(al(0xFFDCEEFF.toInt(), 0f), al(0xFFEAF7FF.toInt(), 0.045f * opacity), al(0xFFDCEEFF.toInt(), 0f)), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        val sh = LinearGradient(
+            0f, bandTop, w, h,
+            intArrayOf(al(0xFFDCEEFF.toInt(), 0f), al(0xFFEAF7FF.toInt(), 0.045f * opacity), al(0xFFDCEEFF.toInt(), 0f)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
         haze.shader = sh
         canvas.drawRect(0f, bandTop, w, h, haze)
         haze.shader = null

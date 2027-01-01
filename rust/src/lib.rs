@@ -22,6 +22,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "engine")]
 mod engine;
 
+mod discord;
+
 #[cfg(feature = "engine")]
 mod data;
 
@@ -269,8 +271,22 @@ pub struct Settings {
     pub double_tap_seek_seconds: u32,
     /// Text size for Settings and list text: small, normal or large.
     pub text_size: String,
-    /// Ask the optional Discord Social SDK transport to share the playing song.
+    /// Ask the Discord Social SDK transport to share the playing song.
     pub discord_presence: bool,
+    /// Top line text template for the Discord card; supports {song}, {artist}, {album}.
+    pub discord_line_template: String,
+    /// Order of song and artist on the Discord card: "song_first" or "artist_first".
+    pub discord_order: String,
+    /// Words placed between song and artist on the Discord card (default "by").
+    pub discord_join_words: String,
+    /// Add the album as the second line on the Discord card.
+    pub discord_show_album: bool,
+    /// Show elapsed/remaining progress timestamps while a song plays.
+    pub discord_show_progress: bool,
+    /// Use the real song cover as the large Rich Presence image.
+    pub discord_cover_art: bool,
+    /// Text shown on the Discord card while paused or stopped (empty clears it).
+    pub discord_idle_text: String,
     /// Beat pulse on the current lyric line.
     pub pulse_lyrics: bool,
     /// Beat pulse on all text labels.
@@ -279,6 +295,10 @@ pub struct Settings {
     pub pulse_thumbnail: bool,
     /// Soft haptic tick in time with the beat (off by default).
     pub pulse_haptic: bool,
+    /// Double tap the mini pill to skip to the next song (off by default).
+    pub double_tap_mini_skip: bool,
+    /// Pause when headphones unplug and resume when they plug back in.
+    pub pause_on_unplug: bool,
     /// Hide the words under the tab bar icons.
     pub hide_tab_labels: bool,
     /// Weather and falling effects master shader switch (off by default).
@@ -353,6 +373,15 @@ impl Default for Settings {
             double_tap_seek_seconds: 10,
             text_size: "normal".into(),
             discord_presence: false,
+            discord_line_template: "Listening to {song}".into(),
+            discord_order: "song_first".into(),
+            discord_join_words: "by".into(),
+            discord_show_album: false,
+            discord_show_progress: true,
+            discord_cover_art: true,
+            discord_idle_text: "".into(),
+            double_tap_mini_skip: false,
+            pause_on_unplug: true,
             pulse_lyrics: true,
             pulse_all_text: false,
             pulse_thumbnail: true,
@@ -450,11 +479,28 @@ impl Settings {
         } else {
             DISCORD_DEFAULT_PUBLIC_KEY.into()
         };
+        self.discord_line_template = clean_setting_text(&self.discord_line_template, 120);
+        if self.discord_line_template.is_empty() {
+            self.discord_line_template = "Listening to {song}".into();
+        }
+        if self.discord_order != "artist_first" {
+            self.discord_order = "song_first".into();
+        }
+        self.discord_join_words = clean_setting_text(&self.discord_join_words, 16);
+        if self.discord_join_words.is_empty() {
+            self.discord_join_words = "by".into();
+        }
+        self.discord_idle_text = clean_setting_text(&self.discord_idle_text, 120);
         // Settings is always shown; at least one of the other three tabs must stay.
         if !self.tab_home && !self.tab_search && !self.tab_library {
             self.tab_library = true;
         }
     }
+}
+
+/// Removes control characters and limits a user-written settings string.
+fn clean_setting_text(value: &str, max_chars: usize) -> String {
+    value.chars().filter(|c| !c.is_control()).take(max_chars).collect::<String>().trim().to_string()
 }
 
 /// Several weather effects can run together: accepts "off" or a comma list of
@@ -1913,6 +1959,28 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDownloadSize<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    uri: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let uri = jstring_arg(env, &uri);
+        engine_json(|| {
+            #[cfg(feature = "engine")]
+            {
+                engine::download_size(&uri)
+            }
+            #[cfg(not(feature = "engine"))]
+            {
+                let _ = uri;
+                err("Playback engine is not built in this build")
+            }
+        })
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerMoveUpcoming<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -1923,6 +1991,41 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
         #[cfg(feature = "engine")]
         {
             engine::move_upcoming(i64::from(from), i64::from(to))
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerRemoveUpcoming<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    index: jint,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::remove_upcoming(i64::from(index))
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerUndoUpcoming<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::undo_upcoming()
         }
         #[cfg(not(feature = "engine"))]
         {
@@ -1946,6 +2049,79 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
             err("Playback engine is not built in this build")
         }
     }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordAvailable<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jboolean {
+    if discord::available() { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordStart<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    app_id: jlong,
+) -> jstring {
+    ffi(&mut env, |_| discord::start(app_id.max(0) as u64))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordUpdate<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    name: JString<'l>,
+    details: JString<'l>,
+    state: JString<'l>,
+    large_image: JString<'l>,
+    large_text: JString<'l>,
+    start_sec: jlong,
+    end_sec: jlong,
+    gen: jint,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let name = jstring_arg(env, &name);
+        let details = jstring_arg(env, &details);
+        let state = jstring_arg(env, &state);
+        let large_image = jstring_arg(env, &large_image);
+        let large_text = jstring_arg(env, &large_text);
+        discord::update(
+            &name,
+            &details,
+            &state,
+            &large_image,
+            &large_text,
+            start_sec.max(0) as u64,
+            end_sec.max(0) as u64,
+            gen.max(0) as u64,
+        )
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordClear<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| discord::clear())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordPump<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| discord::pump())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordShutdown<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| discord::shutdown())
 }
 
 #[no_mangle]
@@ -2261,7 +2437,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2293,6 +2469,15 @@ mod tests {
         assert_eq!(s["double_tap_seek_seconds"], 30);
         assert_eq!(s["text_size"], "large");
         assert_eq!(s["discord_presence"], true);
+        assert_eq!(s["discord_line_template"], "Now playing {song} on Spotify");
+        assert_eq!(s["discord_order"], "artist_first");
+        assert_eq!(s["discord_join_words"], "-");
+        assert_eq!(s["discord_show_album"], true);
+        assert_eq!(s["discord_show_progress"], false);
+        assert_eq!(s["discord_cover_art"], false);
+        assert_eq!(s["discord_idle_text"], "Paused {artist}");
+        assert_eq!(s["double_tap_mini_skip"], true);
+        assert_eq!(s["pause_on_unplug"], false);
         let defaults = Settings::default();
         assert_eq!(defaults.pulse_mode, "song");
         assert!(!defaults.pulse_haptic);
@@ -2301,13 +2486,20 @@ mod tests {
         assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);
         assert!(!defaults.volume_normalise);
         assert!(defaults.backdrop_dim == 0.5 && !defaults.tab_bubble_transparent && !defaults.resume_last && !defaults.double_tap_seek && defaults.double_tap_seek_seconds == 10 && defaults.text_size == "normal" && !defaults.discord_presence);
+        assert!(defaults.discord_line_template == "Listening to {song}" && defaults.discord_order == "song_first" && defaults.discord_join_words == "by" && !defaults.discord_show_album && defaults.discord_show_progress && defaults.discord_cover_art && defaults.discord_idle_text.is_empty() && !defaults.double_tap_mini_skip && defaults.pause_on_unplug);
         assert_eq!(defaults.discord_app_id, DISCORD_DEFAULT_APP_ID);
         assert_eq!(defaults.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
         // Malformed Discord values fall back to the public defaults.
         let mut bad = Settings::default();
         bad.discord_app_id = "abc".into();
         bad.discord_public_key = "xyz".into();
+        bad.discord_line_template = "  \n\t ".into();
+        bad.discord_order = "random".into();
+        bad.discord_join_words = "   ".into();
         bad.sanitize();
+        assert_eq!(bad.discord_line_template, "Listening to {song}");
+        assert_eq!(bad.discord_order, "song_first");
+        assert_eq!(bad.discord_join_words, "by");
         assert_eq!(bad.discord_app_id, DISCORD_DEFAULT_APP_ID);
         assert_eq!(bad.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
     }

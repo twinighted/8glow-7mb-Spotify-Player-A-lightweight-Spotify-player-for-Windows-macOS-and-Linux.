@@ -30,9 +30,10 @@ import javax.net.ssl.HttpsURLConnection
  * Access and refresh tokens live only in this app's private SharedPreferences on
  * this phone, are sent only to discord.com API endpoints, and are never logged.
  *
- * Rich Presence sending is NOT done here: Android Rich Presence requires the
- * Discord Social SDK native transport talking to the installed Discord app.
- * This Kotlin-only app does not include it, so no status is invented or sent.
+ * Rich Presence sending is NOT done here: DiscordRichPresence talks to the
+ * official Social SDK, which uses Android's Rich Presence without sign-in path
+ * (the installed Discord app must be signed in). This object only handles the
+ * optional OAuth2 device sign-in; no status is invented or sent from here.
  */
 object DiscordConnection {
     private const val API = "https://discord.com/api/v10"
@@ -94,18 +95,6 @@ object DiscordConnection {
             appContext = ctx
             prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         }
-    }
-
-    /**
-     * In-process access token for a real Social SDK transport adapter only.
-     * The value stays in this app's private prefs; never log, copy or send it anywhere.
-     */
-    internal fun transportAccessToken(): String {
-        if (!::prefs.isInitialized) return ""
-        val token = prefs.getString("access_token", "").orEmpty()
-        val expiresAt = prefs.getLong("expires_at_ms", 0L)
-        if (token.isEmpty() || (expiresAt > 0L && System.currentTimeMillis() >= expiresAt)) return ""
-        return token
     }
 
     fun snapshot(): Snapshot {

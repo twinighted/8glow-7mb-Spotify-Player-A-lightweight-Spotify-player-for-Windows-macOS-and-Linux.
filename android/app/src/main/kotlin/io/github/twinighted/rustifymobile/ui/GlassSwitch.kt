@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.DecelerateInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 
-class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
+class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
     var checked: Boolean = false
         private set
     var accent: Int = Ui.WHITE
@@ -69,6 +69,17 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
         canvas.drawCircle(cx, cy, knobR + 4f * dm, knob)
         knob.color = Color.WHITE
         canvas.drawCircle(cx, cy, knobR, knob)
+    }
+
+    /** Visible switch track bounds for weather drops. */
+    override fun surfaceBounds(out: RectF): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val trackH = 30f * dm
+        val trackW = 52f * dm
+        val left = (width - trackW) / 2f
+        val top = (height - trackH) / 2f
+        out.set(left, top, left + trackW, top + trackH)
+        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

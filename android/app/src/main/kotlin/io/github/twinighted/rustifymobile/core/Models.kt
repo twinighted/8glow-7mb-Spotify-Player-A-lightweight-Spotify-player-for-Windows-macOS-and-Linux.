@@ -25,7 +25,11 @@ data class Track(
     /** Upcoming queue source group (user, context or autoplay); empty outside the queue. */
     val queueGroup: String = "",
     /** True when the player pins this upcoming row (repeat-context current song). */
-    val queueFixed: Boolean = false
+    val queueFixed: Boolean = false,
+    /** Real audio size in bytes for a saved download (0 when unknown or not saved). */
+    val downloadBytes: Long = 0L,
+    /** Wall time when this track was saved for offline listening (0 when not saved). */
+    val savedAtMs: Long = 0L
 )
 
 data class Artist(
@@ -143,6 +147,20 @@ data class Settings(
     val textSize: String = "normal",
     /** Share the playing song through the optional Discord Social SDK transport. */
     val discordPresence: Boolean = false,
+    /** Top line text template for the Discord card; supports {song}, {artist}, {album}. */
+    val discordLineTemplate: String = "Listening to {song}",
+    /** "song_first" or "artist_first" on the line under the heading. */
+    val discordOrder: String = "song_first",
+    /** Words between song and artist, default "by". */
+    val discordJoinWords: String = "by",
+    val discordShowAlbum: Boolean = false,
+    val discordShowProgress: Boolean = true,
+    val discordCoverArt: Boolean = true,
+    val discordIdleText: String = "",
+    /** Double tap the mini pill to skip to the next song (off by default). */
+    val doubleTapMiniSkip: Boolean = false,
+    /** Pause when headphones unplug and resume when they plug back in. */
+    val pauseOnUnplug: Boolean = true,
     val pulseLyrics: Boolean = true,
     val pulseAllText: Boolean = false,
     val pulseThumbnail: Boolean = true,

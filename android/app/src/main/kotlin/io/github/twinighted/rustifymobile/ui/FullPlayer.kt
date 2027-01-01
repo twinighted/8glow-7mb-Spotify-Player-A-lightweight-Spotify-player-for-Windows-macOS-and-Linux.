@@ -38,12 +38,12 @@ import io.github.twinighted.rustifymobile.core.Track
  * BitChord-style full song player in Rustify's glass style:
  * - a clean centred cover with rounded corners and a margin on every side;
  * - one tidy title/artist row with the favourite star on the right;
- * - one even row of round controls (shuffle, repeat, lyrics, queue, connect, more);
+ * - one even row of round controls (shuffle, repeat, lyrics, queue, sleep timer, more);
  * - a thick rounded progress bar with elapsed/remaining times under it;
  * - a balanced transport row (previous, large play/pause, next) and a full volume slider.
  * Everything fits on screen without scrolling the cover away.
  *
- * Sheets (lyrics, queue, DJ, connect, more) open over the player. Swipe the cover
+ * Sheets (lyrics, queue, DJ, sleep timer, more) open over the player. Swipe the cover
  * left/right to change song, drag down to close. Every drag follows the finger 1:1
  * and settles with one short ease. Holding Next seeks forward while held.
  */
@@ -95,7 +95,7 @@ class FullPlayer(
     private val repeatBtn = GlassButton(context)
     private val lyricsBtn = GlassButton(context)
     private val queueBtn = GlassButton(context)
-    private val connectBtn = GlassButton(context)
+    private val sleepBtn = GlassButton(context)
     private val moreBtn = GlassButton(context)
     private val prevBtn = GlassButton(context)
     private val playBtn = GlassButton(context)
@@ -129,7 +129,7 @@ class FullPlayer(
     )
     private val queuePanel = QueuePanel(context, controller)
     private val djPanel = DjPanel(context, controller)
-    private val connectPanel = ConnectPanel(context, controller)
+    private val sleepPanel = SleepTimerPanel(context, controller) { updateSleepButton() }
     private val morePanel = MorePanel(
         context,
         onDownload = { toggleDownload() },
@@ -270,7 +270,7 @@ class FullPlayer(
         titleRow.addView(likeBtn)
         content.addView(titleRow, titleRow.layoutParams)
 
-        // One even row of round controls: shuffle, repeat, lyrics, queue, connect, more.
+        // One even row of round controls: shuffle, repeat, lyrics, queue, sleep moon, more.
         actionRow.orientation = LinearLayout.HORIZONTAL
         actionRow.gravity = Gravity.CENTER
         shuffleBtn.configure("shuffle", null, 44f, false, accent, 19f)
@@ -285,13 +285,14 @@ class FullPlayer(
         queueBtn.configure("queue", null, 44f, false, accent, 20f)
         queueBtn.contentDescription = "Queue"
         queueBtn.action = { openSheet("queue") }
-        connectBtn.configure("connect", null, 44f, false, accent, 20f)
-        connectBtn.contentDescription = "Connect to a device"
-        connectBtn.action = { openSheet("connect") }
+        sleepBtn.configure("moon", null, 44f, false, accent, 20f)
+        sleepBtn.contentDescription = "Sleep timer"
+        sleepBtn.action = { toggleSleepTimer() }
+        sleepBtn.onLongAction = { openSheet("sleep") }
         moreBtn.configure("more", null, 44f, false, accent, 19f)
         moreBtn.contentDescription = "More options"
         moreBtn.action = { openSheet("more") }
-        for (b in arrayOf(shuffleBtn, repeatBtn, lyricsBtn, queueBtn, connectBtn, moreBtn)) {
+        for (b in arrayOf(shuffleBtn, repeatBtn, lyricsBtn, queueBtn, sleepBtn, moreBtn)) {
             val cell = FrameLayout(context)
             cell.addView(b, FrameLayout.LayoutParams((44f * dm).toInt(), (44f * dm).toInt(), Gravity.CENTER))
             actionRow.addView(cell, LinearLayout.LayoutParams(0, (46f * dm).toInt(), 1f))
@@ -444,7 +445,7 @@ class FullPlayer(
         sheetHost.addView(lyricsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         sheetHost.addView(queuePanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         sheetHost.addView(djPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        sheetHost.addView(connectPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        sheetHost.addView(sleepPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         sheetHost.addView(morePanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         sheetRoot.addView(sheetHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         sheetCard.addView(sheetRoot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -537,6 +538,10 @@ class FullPlayer(
         updateLayoutMetrics()
     }
 
+    companion object {
+        private const val DEFAULT_SLEEP_MINUTES = 30
+    }
+
     // ---- Data binding ----
 
     fun bindTrack() {
@@ -573,7 +578,7 @@ class FullPlayer(
             when (activePanel) {
                 "lyrics" -> bindLyrics()
                 "queue" -> queuePanel.bind(accent)
-                "connect" -> connectPanel.bind()
+                "sleep" -> sleepPanel.bind(accent)
                 "more" -> morePanel.bind(accent, downloaded)
             }
         }
@@ -599,7 +604,7 @@ class FullPlayer(
         repeatBtn.setAccentColor(accent)
         lyricsBtn.setAccentColor(accent)
         queueBtn.setAccentColor(accent)
-        connectBtn.setAccentColor(accent)
+        sleepBtn.setAccentColor(accent)
         moreBtn.setAccentColor(accent)
         prevBtn.setAccentColor(accent)
         playBtn.setAccentColor(accent)
@@ -639,7 +644,32 @@ class FullPlayer(
         backdrop.setPlaying(s.isPlaying)
         if (isOpen) backdrop.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
         if (!s.isPlaying) endNextHold()
-        if (sheetOpen && activePanel == "connect") connectPanel.bind()
+        updateSleepButton()
+        if (sheetOpen && activePanel == "sleep") sleepPanel.bind(accent)
+    }
+
+    private fun updateSleepButton() {
+        val remain = controller.sleepTimerRemainingMinutes()
+        val on = remain > 0
+        sleepBtn.active = on
+        sleepBtn.contentDescription = if (on) {
+            "Sleep timer: $remain minutes left. Hold to change the length."
+        } else {
+            "Sleep timer off. Tap to start 30 minutes, hold to choose the length."
+        }
+        sleepBtn.invalidate()
+    }
+
+    private fun toggleSleepTimer() {
+        val remain = controller.sleepTimerRemainingMinutes()
+        if (remain > 0) {
+            controller.setSleepTimer(0)
+            onToast("Sleep timer off")
+        } else {
+            controller.setSleepTimer(DEFAULT_SLEEP_MINUTES)
+            onToast("Sleep timer set for $DEFAULT_SLEEP_MINUTES minutes")
+        }
+        updateSleepButton()
     }
 
     private fun updateVolume() {
@@ -747,7 +777,7 @@ class FullPlayer(
         lyricsPanel.visibility = if (activePanel == "lyrics") View.VISIBLE else View.GONE
         queuePanel.visibility = if (activePanel == "queue") View.VISIBLE else View.GONE
         djPanel.visibility = if (activePanel == "dj") View.VISIBLE else View.GONE
-        connectPanel.visibility = if (activePanel == "connect") View.VISIBLE else View.GONE
+        sleepPanel.visibility = if (activePanel == "sleep") View.VISIBLE else View.GONE
         morePanel.visibility = if (activePanel == "more") View.VISIBLE else View.GONE
     }
 
@@ -755,14 +785,14 @@ class FullPlayer(
         when (panel) {
             "lyrics" -> bindLyrics()
             "queue" -> queuePanel.bind(accent)
-            "connect" -> connectPanel.bind()
+            "sleep" -> sleepPanel.bind(accent)
             "more" -> morePanel.bind(accent, downloaded)
         }
     }
 
     fun openSheet(panel: String) {
         if (!isOpen) return
-        if (panel != "lyrics" && panel != "queue" && panel != "dj" && panel != "connect" && panel != "more") return
+        if (panel != "lyrics" && panel != "queue" && panel != "dj" && panel != "sleep" && panel != "more") return
         val already = sheetOpen
         sheetOpen = true
         activePanel = panel
@@ -1583,8 +1613,10 @@ private class PlayerSeekBar(context: Context) : View(context) {
         }
         val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
         val thumbR = (if (dragging) 10.5f else 8f) * dm
+        val maxR = minOf(cy, x, width - x) - 1f * dm
+        val glowR = (thumbR + (5f + 4f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(thumbR)
         thumb.color = Ui.withAlpha(accent, (0.40f + 0.40f * pulse).coerceIn(0.2f, 0.85f))
-        canvas.drawCircle(x, cy, thumbR + (5f + 4f * pulse) * dm, thumb)
+        canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
     }

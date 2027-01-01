@@ -324,6 +324,13 @@ impl AudioCache {
         Ok(removed)
     }
 
+    /// Size of one pinned offline audio file in bytes (0 when it is not pinned).
+    pub fn pinned_len(&self, uri: &str) -> u64 {
+        fs::metadata(self.pinned_data_path(uri))
+            .map(|m| if m.is_file() { m.len() } else { 0 })
+            .unwrap_or(0)
+    }
+
     /// Bytes used by downloaded (pinned) audio and its format notes.
     pub fn pinned_bytes(&self) -> u64 {
         let Ok(read) = fs::read_dir(self.pinned_dir()) else {

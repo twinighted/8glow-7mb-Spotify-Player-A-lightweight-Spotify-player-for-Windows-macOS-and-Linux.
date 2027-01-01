@@ -10,10 +10,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
@@ -37,6 +38,13 @@ class MiniPlayerBar(context: Context) : View(context) {
     var onOpen: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
+    /** Optional double tap on the pill body when the setting is on. */
+    var onDoubleTapNext: (() -> Unit)? = null
+    private val tapHandler = Handler(Looper.getMainLooper())
+    private var pendingOpen: Runnable? = null
+    private var lastBodyTapMs = 0L
+    private var lastBodyTapX = 0f
+    private var lastBodyTapY = 0f
 
     /** Captures the page strip behind the pill: (width, height, topInRootPx) -> bitmap. */
     var snapshotProvider: ((Int, Int, Int) -> Bitmap?)? = null
@@ -60,7 +68,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         }
 
     private val dm = resources.displayMetrics.density
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -100,7 +108,7 @@ class MiniPlayerBar(context: Context) : View(context) {
     private var requestedUrl: String = ""
     private var snapshot: Bitmap? = null
     private var snapshotTried: Boolean = false
-    private var blurNode: RenderNode? = null
+    private var softBitmap: Bitmap? = null
     private var pressed: Boolean = false
     private var downZone: Int = 0
 
@@ -140,8 +148,9 @@ class MiniPlayerBar(context: Context) : View(context) {
     fun invalidateSnapshot() {
         snapshot?.let { if (!it.isRecycled) it.recycle() }
         snapshot = null
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        softBitmap = null
         snapshotTried = false
-        blurNode = null
         invalidate()
     }
 
@@ -157,7 +166,10 @@ class MiniPlayerBar(context: Context) : View(context) {
     private fun computeRects() {
         val w = width.toFloat()
         val h = height.toFloat()
-        pill.set(2f * dm, 4f * dm, w - 2f * dm, h - 4f * dm)
+        // 5 dp side margin leaves room for the 2 dp glow and the whole-pill beat
+        // scale (1%) so the rim/glow is never clipped at the screen edges, even
+        // on wide tablet-width views.
+        pill.set(5f * dm, 4f * dm, w - 5f * dm, h - 4f * dm)
         val side = 44f * dm
         val left = pill.left + 10f * dm
         val top = pill.centerY() - side / 2f
@@ -203,6 +215,13 @@ class MiniPlayerBar(context: Context) : View(context) {
         val p = if (thumbHidden) morphProgress else 1f
         if (p <= 0.001f) return
         val alphaScale = p
+        // Whole-pill pulse: fill, rim, glow, thumb and text scale together around
+        // the pill centre as one clean shape (never stretched or clipped).
+        val pillBeat = if (s.animations && s.bpmPulse && (s.pulseAllText || s.pulseThumbnail)) BpmPulse.value else 0f
+        val pillScale = 1f + 0.010f * pillBeat
+        val pillSave = if (pillScale > 1.0005f) {
+            canvas.save().also { canvas.scale(pillScale, pillScale, width / 2f, pill.centerY()) }
+        } else 0
 
         // Pill forms around the thumb when p < 1: starts as a small rounded square
         // at the thumb and grows into the full pill rect (left/right/bottom edges
@@ -233,27 +252,24 @@ class MiniPlayerBar(context: Context) : View(context) {
             snapshotTried = true
             getLocationInWindow(loc)
             snapshot = runCatching { snapshotProvider?.invoke(width, height, loc[1]) }.getOrNull()
-            blurNode = null
+            softBitmap?.let { if (!it.isRecycled) it.recycle() }
+            softBitmap = null
         }
         val bmp = snapshot
-        if (bmp != null && !bmp.isRecycled && canvas.isHardwareAccelerated) {
-            val node = blurNode ?: RenderNode("mini-blur").also { blurNode = it }
-            if (node.width != width || node.height != height) {
-                node.setPosition(0, 0, width, height)
-                val rec = node.beginRecording(width, height)
-                rec.scale(width / bmp.width.toFloat(), height / bmp.height.toFloat())
-                rec.drawBitmap(bmp, 0f, 0f, null)
-                node.endRecording()
+        if (bmp != null && !bmp.isRecycled) {
+            // Cheap cached frosted backdrop: one tiny bilinear downsample drawn back
+            // through the rounded clip. No RenderNode or RenderEffect, so beating
+            // redraws never glitch the pill shape.
+            val soft = softBitmap ?: runCatching {
+                Bitmap.createScaledBitmap(bmp, maxOf(2, width / 22), maxOf(2, height / 22), true)
+            }.getOrNull()?.also { softBitmap = it }
+            if (soft != null && !soft.isRecycled) {
+                matrix.reset()
+                matrix.setScale(width / soft.width.toFloat(), height / soft.height.toFloat())
+                shaderFill(soft, matrix)
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+                fill.shader = null
             }
-            val radius = 16f * dm
-            node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
-            canvas.drawRenderNode(node)
-        } else if (bmp != null && !bmp.isRecycled) {
-            matrix.reset()
-            matrix.setScale(width / bmp.width.toFloat(), height / bmp.height.toFloat())
-            shaderFill(bmp, matrix)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
-            fill.shader = null
         }
 
         // 3) Neutral frosted glass fill (never green; song colour only as the glow/thumb/progress).
@@ -329,17 +345,8 @@ class MiniPlayerBar(context: Context) : View(context) {
             val textBeat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
             titlePaint.color = Ui.mix(Color.WHITE, accent, 0.22f * textBeat)
             artistPaint.color = Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f * textBeat), 0.68f + 0.22f * textBeat)
-            val saveText = if (textBeat > 0.01f) {
-                canvas.save().also {
-                    // Scale around the centre of the text column with the same small 2.8%
-                    // pulse as other labels, so glyphs stay clear of the thumb and controls.
-                    val k = 1f + 0.028f * textBeat
-                    canvas.scale(k, k, textLeft + maxW / 2f, pill.centerY())
-                }
-            } else 0
             canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
             if (artist.isNotEmpty()) canvas.drawText(artistText.toString(), textLeft, artistY, artistPaint)
-            if (saveText != 0) canvas.restoreToCount(saveText)
 
             // Play/pause and next icons.
             iconPaint.color = Color.WHITE
@@ -367,6 +374,7 @@ class MiniPlayerBar(context: Context) : View(context) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f * alphaScale)
             canvas.drawRoundRect(drawPill, r, r, fill)
         }
+        if (pillSave != 0) canvas.restoreToCount(pillSave)
     }
 
     private fun shaderFill(bmp: Bitmap, m: Matrix) {
@@ -409,7 +417,7 @@ class MiniPlayerBar(context: Context) : View(context) {
                     when (zone) {
                         1 -> { performClick(); onPlayPause?.invoke() }
                         2 -> { performClick(); onNext?.invoke() }
-                        else -> { performClick(); onOpen?.invoke() }
+                        else -> handleBodyTap(event.x, event.y)
                     }
                 }
                 downZone = 0
@@ -418,11 +426,48 @@ class MiniPlayerBar(context: Context) : View(context) {
             MotionEvent.ACTION_CANCEL -> {
                 pressed = false
                 downZone = 0
+                pendingOpen?.let { tapHandler.removeCallbacks(it) }
+                pendingOpen = null
                 invalidate()
                 return true
             }
         }
         return true
+    }
+
+    /**
+     * Single tap opens the full player. When "Double tap mini pill to skip" is on,
+     * a second tap within 300 ms skips to the next song instead, so the first tap
+     * waits 320 ms; a single tap still opens the player and never restarts the song.
+     */
+    private fun handleBodyTap(x: Float, y: Float) {
+        if (!AppState.settings.doubleTapMiniSkip) {
+            performClick()
+            onOpen?.invoke()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val near = Math.abs(x - lastBodyTapX) < 48f * dm && Math.abs(y - lastBodyTapY) < 48f * dm
+        if (now - lastBodyTapMs in 0..300L && near) {
+            lastBodyTapMs = 0L
+            pendingOpen?.let { tapHandler.removeCallbacks(it) }
+            pendingOpen = null
+            performClick()
+            onDoubleTapNext?.invoke()
+            return
+        }
+        lastBodyTapMs = now
+        lastBodyTapX = x
+        lastBodyTapY = y
+        pendingOpen?.let { tapHandler.removeCallbacks(it) }
+        val run = Runnable {
+            pendingOpen = null
+            performClick()
+            onOpen?.invoke()
+        }
+        pendingOpen = run
+        // Longer than the 300 ms double-tap window so the second tap always lands first.
+        tapHandler.postDelayed(run, 320L)
     }
 
     override fun performClick(): Boolean {
@@ -437,11 +482,14 @@ class MiniPlayerBar(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        pendingOpen?.let { tapHandler.removeCallbacks(it) }
+        pendingOpen = null
         BpmPulse.unregister(this)
         EffectSurfaces.unregister(this)
         snapshot?.let { if (!it.isRecycled) it.recycle() }
         snapshot = null
-        blurNode = null
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        softBitmap = null
         super.onDetachedFromWindow()
     }
 }

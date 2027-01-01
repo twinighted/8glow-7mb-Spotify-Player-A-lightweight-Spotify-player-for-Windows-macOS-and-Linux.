@@ -1008,6 +1008,19 @@ pub fn download_track(uri: &str) -> String {
     }
 }
 
+/// Real byte size of one pinned offline audio file.
+pub fn download_size(uri: &str) -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    let uri = match valid_uri_arg(uri) {
+        Ok(u) => u,
+        Err(e) => return crate::err(&e),
+    };
+    let bytes = engine.cache.pinned_len(uri);
+    json!({ "ok": true, "bytes": bytes }).to_string()
+}
+
 /// Removes a pinned download from the offline audio store.
 pub fn remove_download(uri: &str) -> String {
     let Some(engine) = ENGINE.get() else {
@@ -1051,6 +1064,32 @@ pub fn move_upcoming(from: i64, to: i64) -> String {
             return Err("This song can't move there in the current queue.".to_string());
         }
         p.move_upcoming(from as usize, to as usize);
+        Ok(())
+    })
+}
+
+/// Removes one row from the published upcoming list and keeps an undo copy.
+pub fn remove_upcoming(index: i64) -> String {
+    if index < 0 || index > 2000 {
+        return crate::err("Queue position is out of range.");
+    }
+    with_player(|p| {
+        let snap = p.snapshot();
+        let Some(item) = snap.upcoming.get(index as usize) else {
+            return Err("Queue position is out of range.".to_string());
+        };
+        if item.move_locked {
+            return Err("This song can't be removed from the current queue.".to_string());
+        }
+        p.remove_upcoming(index as usize);
+        Ok(())
+    })
+}
+
+/// Restores the queue to the state before the last remove or clear.
+pub fn undo_upcoming() -> String {
+    with_player(|p| {
+        p.undo_upcoming();
         Ok(())
     })
 }

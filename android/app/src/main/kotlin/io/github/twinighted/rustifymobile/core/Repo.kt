@@ -396,7 +396,9 @@ object Repo {
     fun loadLibrary(kind: String, cb: (Result<LibraryData>) -> Unit) = bgResult({
         if (offlineOn() && kind != "downloads") return@bgResult LibraryData(kind, tracks = store.downloadedTracks())
         when (kind) {
-            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks())
+            "downloads" -> LibraryData(kind, tracks = store.downloadedTracks().map { t ->
+                if (t.downloadBytes > 0L) t else t.copy(downloadBytes = Core.downloadSize(t.uri).optLong("bytes", 0L))
+            })
             "liked" -> {
                 val res = get("/me/tracks?limit=50")
                 if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
@@ -596,6 +598,12 @@ object Repo {
 
     fun playerClearUpcoming(cb: ((Result<Unit>) -> Unit)? = null) =
         playerCommand({ Core.playerClearUpcoming() }, cb)
+
+    fun playerRemoveUpcoming(index: Int, cb: ((Result<Unit>) -> Unit)? = null) =
+        playerCommand({ Core.playerRemoveUpcoming(index) }, cb)
+
+    fun playerUndoUpcoming(cb: ((Result<Unit>) -> Unit)? = null) =
+        playerCommand({ Core.playerUndoUpcoming() }, cb)
 
     /**
      * Restores the last playing song, its queue and position paused on app open.
@@ -841,7 +849,8 @@ object Repo {
                     if (pinned) Core.removeDownload(track.uri)
                     return@runCatching false
                 }
-                if (!store.saveDownload(track, lyrics, if (artFile.exists()) artFile else null)) {
+                val audioBytes = audio.optLong("bytes", 0L).takeIf { it > 0L } ?: Core.downloadSize(track.uri).optLong("bytes", 0L)
+                if (!store.saveDownload(track, lyrics, if (artFile.exists()) artFile else null, audioBytes)) {
                     if (pinned) Core.removeDownload(track.uri)
                     throw IllegalStateException("Couldn't save this download. Check free space.")
                 }

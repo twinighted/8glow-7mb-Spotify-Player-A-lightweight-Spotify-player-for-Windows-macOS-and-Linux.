@@ -1,70 +1,51 @@
 # Discord Rich Presence in Rustify Mobile
 
-Rustify Mobile already signs in to Discord with the real OAuth2 device flow and
-keeps the token only on the phone. Sending the playing song to Discord (`Listening to…`)
-is **not active** in this build because Discord does not publish the Social SDK
-binaries for anonymous download.
+Rustify Mobile bundles Discord's Social SDK for Android arm64 (`discord_partner_sdk.jar` + `libdiscord_partner_sdk.so`) and sends a real **Listening** activity to the Discord app on the same phone. No token or account sign-in is required for Rich Presence when the Discord app is installed and signed in: the native SDK connects over local RPC using only the Application ID.
 
-## What Discord requires (checked on 2026-01-01)
+## What is bundled
 
-1. Sign in at <https://discord.com/developers/applications> and open your app.
-2. In the left sidebar open **Discord Social SDK → Getting Started** and submit
-   the short form. This enables the Social SDK for that app.
-3. Open **Discord Social SDK → Downloads** and download `discord_partner_sdk.aar`
-   (it contains `jni/arm64-v8a/libdiscord_partner_sdk.so` and headers).
-4. Open **OAuth2** and turn on **Public Client** (the device flow used by
-   Rustify needs it).
-5. Copy the **Application ID** into Rustify → Settings → Discord connection.
-   The **Public Key** box is for the SDK; it is not used for sign-in.
+- `android/app/libs/discord_partner_sdk.jar` from `discord-social-sdk-android-arm64.zip` (sha256 `78313c23caf12156d3d162a3cf273e6273c1954f2406b64e47001e685bcd7c78`). It is added as a local dependency with `implementation(files("libs/discord_partner_sdk.jar"))`.
+- `android/app/src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so` (8.7 MB, built 2026-12-17, LOAD segment aligned to 16 KB / `0x4000`).
+- The aar's `libwebrtc.jar`, other ABI libraries, prefab metadata and C++ headers are not bundled.
 
-There is no public Maven coordinate and no anonymous download URL. The
-[Discord Social SDK Terms](https://support-dev.discord.com/hc/en-us/articles/30225844245271-Discord-Social-SDK-Terms)
-forbid redistributing the SDK, so Rustify cannot bundle it.
+## How it works
 
-The Rustify default app id `1588358877445882008` currently returns
-`{"message": "Invalid client id", "code": 50023}` from
-`POST https://discord.com/api/v10/oauth2/device/authorize`, so sign-in needs
-your own enabled app id until that app is enabled.
+- `rust/src/discord.rs` loads `libdiscord_partner_sdk.so` with `dlopen`/`dlsym` and talks to the exported C API directly. The official wrapper jar is only used for the one engine-context call it owns: `com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity` needs `com.discord.org.webrtc.ContextUtils.initialize(Context)`. A tiny no-op Kotlin stub at `com/discord/org/webrtc/ContextUtils.kt` provides that call, so the wrapper works without `libwebrtc.jar`.
+- The real Rich Presence API is the C API in the `.so`, not the low-level wrapper `DiscordRpcClient` class in the jar (the jar only exposes connect/sendFrame/disconnect RPC transport methods). The bridge calls `Discord_Client_Init`, `Discord_Client_SetApplicationId`, `Discord_Client_SetStatusChangedCallback`, `Discord_Activity_Init`, `Discord_Activity_SetType` (2 = Listening), `Discord_Activity_SetDetails` / `SetState` / `SetAssets` / `SetTimestamps`, `Discord_Client_UpdateRichPresence`, `Discord_Client_ClearRichPresence`, `Discord_RunCallbacks` and `Discord_Client_Disconnect`. The no-auth path does not call Connect.
+- No OAuth token is needed for this local Rich Presence path. The existing Discord OAuth2 device-flow sign-in stays optional in Settings and stores tokens only on this phone; tokens are never logged.
+- Status changes only after the SDK result callback confirms the update. Nothing is faked.
 
-No public REST or OAuth bearer endpoint exists for third-party Rich Presence.
-Discord documents `activities.write` as "not currently available for apps" and
-`rpc.activities.write` as "only available to approved partners". The gateway
-"Update Presence" event updates an application/bot presence, not a user profile.
+## Activity payload
 
-## What is already prepared in this build
+- Heading: the `Line text` template (default `"Listening to {song}"`). Discord adds the "Listening to" activity type label; the bridge strips a leading `"Listening to "` from the template result so it is not doubled.
+- Song/artist line: `{song}`, `{artist}`, `{album}` expand with real song data. Order is Song first or Artist first, joined by the custom Join words (default `"by"`). The song and artist sent are always real.
+- Show album: adds the album name as the State line when available.
+- Show progress: sets start/end timestamps while a song plays (the SDK supports timestamps).
+- Card large image: the real current cover art URL when it is HTTPS and at most 300 characters; otherwise the app icon asset.
+- Idle text: shown when paused or stopped if set; when empty, the card is cleared instead.
+- All card settings are saved in Rust settings (`discord_line_template`, `discord_order`, `discord_join`, `discord_show_album`, `discord_show_progress`, `discord_card_cover`, `discord_idle_text`) and previewed live in Settings → Discord connection.
 
-- `DiscordConnection` performs the real device flow with the Social SDK presence
-  scopes (`openid sdk.social_layer_presence`), stores the token only in this
-  app's private storage, never logs it, and stops polling when hidden.
-- `DiscordRichPresence` detects the SDK files at runtime, registers the engine
-  activity through `com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity`,
-  and calls a transport only on song change or play/pause change. It never runs
-  a timer, and it clears presence on pause/hide/sign-out.
-- `Settings → Discord connection` has both paste boxes and says plainly that
-  Rich Presence is blocked until the SDK is added.
+## Lifecycle and battery
 
-## To switch it on once you have the AAR
+- Updates are sent only when the song, play/pause state or card text changes.
+- The library is loaded through `System.loadLibrary` from the APK (native libs stay compressed-free inside the APK, `extractNativeLibs=false`) and then resolved by the Rust bridge.
+- While playing and in front, the bridge pumps `Discord_RunCallbacks` on an 80 ms foreground ticker; when only waiting for one update result it pumps just until the callback arrives. When paused with Idle text it sends the idle card once and stops pumping; when paused without idle text, hidden or with the screen off it clears/disconnects and no pump, retry timer or wake lock runs. `onDestroy` disconnects.
+- The Rich Presence toggle becomes enabled once the bundled transport is present.
 
-1. Put `discord_partner_sdk.aar` in `android/app/libs/` and add
-   `implementation files("libs/discord_partner_sdk.aar")` to
-   `android/app/build.gradle.kts`.
-2. Build a small JNI bridge (`libdiscord_bridge.so`) against the SDK headers that
-   exposes `init(applicationId)`, `updateActivity(title, subtitle, playing,
-   positionMs, durationMs)`, `clear()`, `runCallbacks()` and `shutdown()`, using
-   the official C API (`Discord_Client_Init`, `Discord_Client_SetApplicationId`,
-   `Discord_Client_UpdateToken`, `Discord_Client_Connect`,
-   `Discord_Activity_Init`, `Discord_Activity_SetType`,
-   `Discord_Activity_SetDetails`, `Discord_Activity_SetState`,
-   `Discord_Client_UpdateRichPresence`, `Discord_ClearRichPresence`,
-   `Discord_RunCallbacks`). `Discord_Activity_SetType` uses
-   `Discord_ActivityTypes_Listening`; `Details` is the song title and `State` is
-   the artist. Pump `RunCallbacks` only while connected and the app is in front.
-3. Implement `DiscordRichPresence.Transport` in that adapter (load
-   `discord_bridge` with `System.loadLibrary`, read the device-flow access token
-   through the internal `DiscordConnection.transportAccessToken()` accessor, pass it to `UpdateToken`, then `Connect`), and call
-   `DiscordRichPresence.installTransport(adapter)` once from `RustifyApp`.
-4. Turn on **Settings → Discord connection → Share playing song**.
+## What was removed from the SDK manifest
 
-The transport receives only the song title, artist, play/pause flag and
-timestamps. No token is ever written to logs or sent anywhere except
-`discord.com`.
+The merged manifest uses `tools:node="remove"` for `RECORD_AUDIO`, `FOREGROUND_SERVICE_MICROPHONE`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH`, `BLUETOOTH_CONNECT`, `AuthenticationActivity` and the SDK's microphone `ForegroundService`. The app never asks for microphone permission, and only Rustify's own media playback service remains.
+
+## Developer Portal
+
+1. Open <https://discord.com/developers/applications> and pick your app.
+2. Under **Discord Social SDK → Getting Started**, submit the short form so the Social SDK is enabled for that app.
+3. Under **OAuth2**, turn on **Public Client** (needed for the optional browser device-flow sign-in).
+4. Copy the **Application ID** into Settings → Discord connection. The **Public Key** box is kept for the SDK credentials; it is not used for Rich Presence.
+
+Defaults stay in the app: Application ID `1588358877445882008`, Public Key `de6ed3a02f6edf8a36aa546147b58433a899923adcdf366b1462544835f05799`. On 2027-01-01 the default app id still returned `{"message": "Invalid client id", "code": 50023}` from `POST https://discord.com/api/v10/oauth2/device/authorize` (HTTP 401), so the optional sign-in still needs an app id with Public Client on. The no-auth Rich Presence path above uses the app id directly and still requires the Discord app on the phone to be installed and signed in.
+
+## Security
+
+- Tokens only live in the app's private storage on this phone and are never logged.
+- The app talks only to Discord's local SDK transport for Rich Presence and to `discord.com` for the optional device-flow sign-in.

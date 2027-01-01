@@ -6,10 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.text.TextPaint
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
@@ -30,7 +28,7 @@ import io.github.twinighted.rustifymobile.core.AppState
  * - like/star pop and pink active state;
  * - idle slow sheen sweep, gentle glow breathing and soft rim shimmer.
  */
-class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
+class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
     var iconName: String? = null
         set(value) {
             val old = field
@@ -61,6 +59,8 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
     var textSp: Float = 15f
     var glowDp: Float = 5f
     var action: (() -> Unit)? = null
+    /** Optional hold action (for hold-to-pick on the sleep timer button). */
+    var onLongAction: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -72,7 +72,16 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         textAlign = Paint.Align.CENTER
     }
     private val rect = RectF()
-    private val clipPath = Path()
+    private var longPressFired = false
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private val longPressRunnable = Runnable {
+        if (!isEnabled) return@Runnable
+        longPressFired = true
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        onLongAction?.invoke()
+    }
+    private val longPressSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
     private var pressT = 0f
     private var burstT = 0f
     private var burstStrength = 1f
@@ -89,6 +98,9 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
     private var cachedGlass = -1f
     private var cachedOutline = -1f
     private var cachedClear = false
+    private var cachedStable = false
+    /** Text-only chips always draw a stable rounded pill with no moving sheen. */
+    private var stablePill = false
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -112,6 +124,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         this.filled = filled
         this.accent = accent
         this.glyphDp = glyph
+        stablePill = icon == null && !label.isNullOrEmpty()
         requestLayout()
         invalidate()
     }
@@ -300,7 +313,21 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         val right = width - paddingRight - glow
         val bottom = height - paddingBottom - glow
         if (right <= left || bottom <= top) return
-        val popScale = 1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat()
+        val radius = (bottom - top) / 2f
+        val settings = AppState.settings
+        val outline = settings.outlineOpacity
+        val glass = settings.glassOpacity
+        val clear = settings.transparentGlass
+        val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val acc = effectiveAccent()
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        // Round icon buttons pulse as one whole glass piece around their centre:
+        // fill, rim, glow and icon share this single uniform scale, so nothing shears
+        // or leaves a shard when the beat settles. Text pills keep their label pulse.
+        val roundButton = !iconName.isNullOrEmpty() && text.isNullOrEmpty()
+        val shapePulse = if (roundButton) pulse else 0f
+        val popScale = (1f + 0.12f * Math.sin(popT.coerceIn(0f, 1f) * Math.PI).toFloat()) * (1f + 0.030f * shapePulse)
         val transformed = Math.abs(kickX) > 0.01f || Math.abs(popScale - 1f) > 0.001f
         if (transformed) {
             canvas.save()
@@ -308,15 +335,8 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             canvas.scale(popScale, popScale)
             canvas.translate(-width / 2f, -height / 2f)
         }
-        val radius = (bottom - top) / 2f
-        val settings = AppState.settings
-        val outline = settings.outlineOpacity
-        val glass = settings.glassOpacity
-        val clear = settings.transparentGlass
-        val pulse = if (settings.bpmPulse) BpmPulse.value else 0f
-        val acc = effectiveAccent()
-        val cx = (left + right) / 2f
-        val cy = (top + bottom) / 2f
+        val maxOuter = (minOf(cx, cy) - 0.5f * dm) / popScale
+        val maxGrow = (maxOuter - radius).coerceAtLeast(0f)
         val idleOn = GlassMotion.enabled()
         val breath = if (idleOn && GlassMotion.press()) 0.5f + 0.5f * kotlin.math.sin(GlassMotion.timeSec * 1.55f) else 0f
         val overlayScale = 0.45f + glass * 0.85f
@@ -328,7 +348,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             val strength = (if (filled) 0.55f else 0.25f) + pressT * 0.45f + (if (active) 0.25f else 0f) +
                 pulse * 0.55f + burstGlow + breathGlow
             for (i in 2 downTo 1) {
-                val grow = glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f + burstT * 0.35f)
+                val grow = (glow * (0.35f + i * 0.32f) * (1f + pulse * 0.25f + burstT * 0.35f)).coerceAtMost(maxGrow)
                 rect.set(left - grow, top - grow, right + grow, bottom + grow)
                 glowPaint.color = Ui.withAlpha(acc, (0.15f * strength * (3 - i) / 2f).coerceIn(0f, 0.5f))
                 glowPaint.style = Paint.Style.FILL
@@ -336,14 +356,22 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             }
         }
 
-        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != acc || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
-            cachedW = width; cachedH = height; cachedAccent = acc; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline; cachedClear = clear
+        if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != acc || cachedFilled != filled || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStable != stablePill) {
+            cachedW = width; cachedH = height; cachedAccent = acc; cachedFilled = filled; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStable = stablePill
             val baseTop: Int
             val baseMid: Int
             val baseBottom: Int
             val topAlpha: Float
             val bottomAlpha: Float
-            if (clear && !filled && !(active && isLikeIcon())) {
+            if (stablePill && !filled) {
+                // Chips keep one clear rounded glass pill behind the label in every mode:
+                // never see-through, never a moving tilted band or sliver.
+                baseTop = Ui.mix(acc, Color.WHITE, 0.20f)
+                baseMid = Ui.mix(acc, Color.BLACK, 0.22f)
+                baseBottom = Ui.darken(acc, 0.38f)
+                topAlpha = 0.66f
+                bottomAlpha = 0.54f
+            } else if (clear && !filled && !(active && isLikeIcon())) {
                 // Clear glass: no song-colour tint or frost, only a faint white sheen and bright rim.
                 baseTop = Color.WHITE
                 baseMid = Ui.mix(Color.WHITE, acc, 0.05f)
@@ -388,25 +416,23 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
         fillPaint.shader = null
 
-        // ---- Idle slow sheen / light sweep across the glass (clipped to the pill). ----
-        if (idleOn && GlassMotion.ripple() && width > 0) {
-            rect.set(left, top, right, bottom)
-            clipPath.reset()
-            clipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            val save = canvas.save()
-            canvas.clipPath(clipPath)
+        // ---- Idle slow sheen / light sweep across the glass. ----
+        // A soft moving gradient inside the exact pill rect: no clip path and no
+        // rotation, so rapid pulse redraws can never turn it into tilted shards.
+        if (!stablePill && idleOn && GlassMotion.ripple() && width > 0) {
             val period = 5.5f
-            val phase = ((GlassMotion.timeSec % period) / period)
-            val sweep = left + (right - left + 2f * glow) * phase - glow
-            val band = 12f * dm
-            fillPaint.color = Ui.withAlpha(Color.WHITE, (0.085f + glass * 0.10f).coerceIn(0f, 0.22f))
-            canvas.save()
-            canvas.rotate(-18f, cx, cy)
-            canvas.drawRect(sweep - band, top - 10f * dm, sweep, bottom + 10f * dm, fillPaint)
-            fillPaint.color = Ui.withAlpha(Color.WHITE, (0.035f + glass * 0.05f).coerceIn(0f, 0.12f))
-            canvas.drawRect(sweep - band * 2f, top - 10f * dm, sweep - band, bottom + 10f * dm, fillPaint)
-            canvas.restore()
-            canvas.restoreToCount(save)
+            val phase = ((GlassMotion.timeSec % period) / period).coerceIn(0.02f, 0.98f)
+            val sheenAlpha = (0.085f + glass * 0.10f).coerceIn(0f, 0.22f)
+            val a = (phase - 0.16f).coerceIn(0f, 0.90f)
+            val c = (phase + 0.16f).coerceIn(a + 0.04f, 1f)
+            fillPaint.shader = LinearGradient(
+                left, top, right, top,
+                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, sheenAlpha), Color.TRANSPARENT),
+                floatArrayOf(a, (a + c) / 2f, c), Shader.TileMode.CLAMP
+            )
+            rect.set(left, top, right, bottom)
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
+            fillPaint.shader = null
         }
 
         // One clean rim. The BPM pulse only strengthens this same rim in the song colour.
@@ -434,7 +460,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         // ---- One-shot ripple ring: thin light ring expanding and fading. ----
         if (rippleT > 0.001f && rippleT < 0.999f) {
             val t = rippleT.coerceIn(0f, 1f)
-            val grow = (glow * 1.1f + radius * 0.18f) * t
+            val grow = ((glow * 1.1f + radius * 0.18f) * t).coerceAtMost(maxGrow)
             rect.set(left - grow, top - grow, right + grow, bottom + grow)
             rimPaint.color = Ui.withAlpha(Color.WHITE, (0.62f * (1f - t)).coerceIn(0f, 0.65f) * (0.55f + glass * 0.6f))
             rimPaint.strokeWidth = (1.5f * (1f - t * 0.55f) + 0.4f) * dm
@@ -485,6 +511,14 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         if (transformed) canvas.restore()
     }
 
+    /** Visible pill bounds for weather drops: the glass face, not the glow padding. */
+    override fun surfaceBounds(out: RectF): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val glow = glowDp * density
+        out.set(paddingLeft + glow, paddingTop + glow, width - paddingRight - glow, height - paddingBottom - glow)
+        return out.width() > 2f && out.height() > 2f
+    }
+
     private fun drawIcon(canvas: Canvas, cx: Float, cy: Float, size: Float, paint: Paint) {
         val current = iconName ?: return
         if (morphT >= 0.999f || morphFrom == null) {
@@ -519,13 +553,37 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
         if (!isEnabled) return false
         when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> startSquish()
-            android.view.MotionEvent.ACTION_UP -> {
-                val inside = event.x >= 0 && event.x <= width && event.y >= 0 && event.y <= height
-                releaseSquish(overshoot = inside)
-                if (inside) performClick()
+            android.view.MotionEvent.ACTION_DOWN -> {
+                longPressFired = false
+                downRawX = event.rawX
+                downRawY = event.rawY
+                startSquish()
+                if (onLongAction != null) {
+                    removeCallbacks(longPressRunnable)
+                    postDelayed(longPressRunnable, 450L)
+                }
             }
-            android.view.MotionEvent.ACTION_CANCEL -> releaseSquish(overshoot = false)
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (onLongAction != null && Math.abs(event.rawX - downRawX) + Math.abs(event.rawY - downRawY) > longPressSlop) {
+                    removeCallbacks(longPressRunnable)
+                }
+            }
+            android.view.MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPressRunnable)
+                val inside = event.x >= 0 && event.x <= width && event.y >= 0 && event.y <= height
+                if (longPressFired) {
+                    longPressFired = false
+                    releaseSquish(overshoot = false)
+                } else {
+                    releaseSquish(overshoot = inside)
+                    if (inside) performClick()
+                }
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
+                longPressFired = false
+                releaseSquish(overshoot = false)
+            }
         }
         return true
     }
@@ -577,6 +635,8 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
     }
 
     private fun cancelAnimators() {
+        removeCallbacks(longPressRunnable)
+        longPressFired = false
         pressAnimator?.cancel(); pressAnimator = null
         releaseAnimator?.cancel(); releaseAnimator = null
         burstAnimator?.cancel(); burstAnimator = null

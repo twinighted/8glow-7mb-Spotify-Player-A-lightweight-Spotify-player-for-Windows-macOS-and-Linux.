@@ -61,8 +61,12 @@ class GlassSlider(context: Context) : View(context) {
         fill.shader = null
         val r = (if (dragging) 10f else 8f) * dm
         val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        // Never let the pulsing glow grow past the view edge (it would clip into a
+        // half-circle shard at the ends of the slider).
+        val maxR = minOf(cy, x, width - x) - 1f * dm
+        val glowR = (r + (4.5f + 3.5f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(r)
         thumb.color = Ui.withAlpha(accent, 0.35f + 0.35f * pulse)
-        canvas.drawCircle(x, cy, r + (4.5f + 3.5f * pulse) * dm, thumb)
+        canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
     }

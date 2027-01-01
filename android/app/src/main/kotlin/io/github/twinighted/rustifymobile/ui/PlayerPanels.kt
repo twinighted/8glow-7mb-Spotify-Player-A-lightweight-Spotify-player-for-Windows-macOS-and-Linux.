@@ -2,9 +2,13 @@ package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,14 +35,21 @@ internal object PanelUi {
         return scroll to col
     }
 
-    fun trackRow(context: Context, track: Track, accent: Int, onClick: () -> Unit): View {
+    fun trackRow(
+        context: Context,
+        track: Track,
+        accent: Int,
+        isCurrent: Boolean = false,
+        subtitleExtra: String = "",
+        onClick: () -> Unit
+    ): View {
         val dm = context.resources.displayMetrics.density
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            contentDescription = "${track.title} by ${track.artist}"
+            contentDescription = "${track.title} by ${track.artist}" + if (isCurrent) ", now playing" else ""
             setOnClickListener { onClick() }
             val v = (8f * dm).toInt()
             setPadding(v, v, v, v)
@@ -54,9 +65,29 @@ internal object PanelUi {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val title = Ui.label(context, track.title, 15f, Color.WHITE)
-        val sub = Ui.label(context, track.artist, 12f, Color.WHITE, 0.68f)
-        col.addView(title)
+        // Small accent dot and tinted title mark the song that is playing now; no moving bars.
+        val titleText = if (isCurrent) Ui.mix(Color.WHITE, accent, 0.42f) else Color.WHITE
+        val title = Ui.label(context, track.title, 15f, titleText)
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (isCurrent) {
+            val dot = View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accent)
+                }
+                contentDescription = "Now playing"
+            }
+            val d = (7f * dm).toInt().coerceAtLeast(2)
+            val lpDot = LinearLayout.LayoutParams(d, d)
+            lpDot.rightMargin = (6f * dm).toInt()
+            titleRow.addView(dot, lpDot)
+        }
+        titleRow.addView(title)
+        col.addView(titleRow)
+        val sub = Ui.label(context, if (subtitleExtra.isNotEmpty()) "${track.artist} · $subtitleExtra" else track.artist, 12f, Color.WHITE, 0.68f)
         col.addView(sub)
         val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         lp.setMargins((10f * dm).toInt(), 0, (6f * dm).toInt(), 0)
@@ -368,8 +399,10 @@ class LyricsPanel(
         if (idx in origViews.indices) {
             val v = origViews[idx]
             val pulse = BpmPulse.value
-            val k = 1f + 0.038f * pulse
-            v.pivotX = 0f
+            // Small uniform scale around the line's own centre: the reserved 20 dp
+            // side padding and clip below keep it inside the lyrics sheet only.
+            val k = 1f + 0.028f * pulse
+            v.pivotX = v.width.coerceAtLeast(1) / 2f
             v.pivotY = v.height.coerceAtLeast(1) / 2f
             v.scaleX = k
             v.scaleY = k
@@ -379,9 +412,25 @@ class LyricsPanel(
         super.dispatchDraw(canvas)
     }
 
+    override fun drawChild(canvas: android.graphics.Canvas, child: View, drawingTime: Long): Boolean {
+        // The lyrics list is always clipped to its own sheet viewport, so a pulsing
+        // line can never grow past the card edge or over the title/footer rows.
+        if (child === linesScroll) {
+            val save = canvas.save()
+            canvas.clipRect(
+                child.left.toFloat(), child.top.toFloat(),
+                child.right.toFloat(), child.bottom.toFloat()
+            )
+            val ok = super.drawChild(canvas, child, drawingTime)
+            canvas.restoreToCount(save)
+            return ok
+        }
+        return super.drawChild(canvas, child, drawingTime)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this) { AppState.settings.pulseLyrics }
+        BpmPulse.register(this) { AppState.settings.animations && AppState.settings.bpmPulse && AppState.settings.pulseLyrics }
     }
 
     override fun onDetachedFromWindow() {
@@ -480,42 +529,80 @@ class LyricsPanel(
     }
 }
 
-/** Connect sheet content: this build plays on this phone only. */
-class ConnectPanel(context: Context, private val controller: PlayerController) : ScrollView(context) {
+/** Sleep timer length picker, opened by holding the moon button in the full player. */
+class SleepTimerPanel(
+    context: Context,
+    private val controller: PlayerController,
+    private val onChanged: () -> Unit
+) : ScrollView(context) {
     private val dm = resources.displayMetrics.density
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         val p = (18f * dm).toInt()
         setPadding(p, p, p, p)
     }
-    private val statusView = Ui.label(context, "", 20f, Color.WHITE)
-    private val subView = Ui.label(context, "", 13.5f, Color.WHITE, 0.72f).apply {
-        maxLines = 5
-        ellipsize = null
-        setLineSpacing(2f * dm, 1f)
+    private val statusView = Ui.label(context, "", 18f, Color.WHITE)
+    private val chipsRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
+    private val options = listOf(0 to "Off", 5 to "5 min", 10 to "10 min", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "60 min")
+    private val chips = LinkedHashMap<Int, GlassButton>()
+    private var accent = Ui.GREEN
 
     init {
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
-        column.addView(Ui.label(context, "Connect to a device", 11.5f, Color.WHITE, 0.62f).apply { letterSpacing = 0.12f })
+        column.addView(Ui.label(context, "SLEEP TIMER", 11.5f, Color.WHITE, 0.62f).apply { letterSpacing = 0.12f })
         column.addView(statusView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (8f * dm).toInt() })
-        column.addView(subView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (6f * dm).toInt() })
+        column.addView(Ui.label(
+            context,
+            "Fades the volume out over about 6 seconds and then stops playback. Tap the moon button to turn the timer on or off; hold it to choose a different length. This is the same timer as Settings > Sleep timer.",
+            13f, Color.WHITE, 0.68f
+        ).apply {
+            maxLines = 5
+            ellipsize = null
+            setLineSpacing(2f * dm, 1f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (6f * dm).toInt() }
+        })
+        for ((mins, label) in options) {
+            val chip = GlassButton(context).apply {
+                configure(null, label, 36f, false, Ui.GREEN)
+                textSp = 12.5f
+                contentDescription = if (mins == 0) "Turn sleep timer off" else "Set sleep timer to $mins minutes"
+                action = {
+                    controller.setSleepTimer(mins)
+                    bind(accent)
+                    onChanged()
+                }
+            }
+            chips[mins] = chip
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = (6f * dm).toInt()
+            chipsRow.addView(chip, lp)
+        }
+        val chipScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(chipsRow)
+        }
+        column.addView(chipScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (10f * dm).toInt() })
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    fun bind() {
-        val s = controller.state
-        statusView.text = when {
-            s.isPlaying -> "Playing on this phone"
-            s.track != null -> "Paused on this phone"
-            else -> "Nothing playing"
-        }
-        subView.text = if (s.track != null) {
-            "Audio plays on this phone itself. The system media panel, lock screen and quick settings tile control this playback. Spotify Connect output switching is not part of this build, so nothing is sent to another speaker."
-        } else {
-            "Audio plays on this phone itself. Spotify Connect output switching is not part of this build, so nothing is sent to another speaker."
+    fun bind(accentColor: Int) {
+        accent = accentColor
+        val remain = controller.sleepTimerRemainingMinutes()
+        val selected = controller.sleepTimerMinutes()
+        statusView.text = if (remain > 0) "Sleep timer set for $remain more minutes." else "Sleep timer off."
+        val selectedMins = if (remain > 0) selected else 0
+        for ((mins, chip) in chips) {
+            val filledChip = mins == selectedMins
+            chip.accent = accentColor
+            chip.filled = filledChip
+            chip.active = filledChip
+            chip.invalidate()
         }
     }
 }
@@ -637,6 +724,16 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
             lpClear.rightMargin = (4f * dm).toInt()
             headerRow.addView(clearBtn, lpClear)
             column.addView(headerRow)
+            column.addView(Ui.label(
+                context,
+                "Press and hold a song, then drag it to reorder. Swipe a song left or right to remove it. Undo stays for a few seconds after a change.",
+                12f, Color.WHITE, 0.6f
+            ).apply {
+                setPadding(pad, (2f * dm).toInt(), pad, (4f * dm).toInt())
+                maxLines = 4
+                ellipsize = null
+                setLineSpacing(1f * dm, 1f)
+            })
             val list = ArrayList(upcoming)
             for ((i, t) in list.withIndex()) {
                 val row = LinearLayout(context).apply {
@@ -644,6 +741,7 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val trackView = PanelUi.trackRow(context, t, accent) { controller.playTracks(list, i) }
+                attachQueueRowGestures(trackView, i, list)
                 row.addView(trackView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 val canUp = i > 0 && queueRowsCanSwap(t, list[i - 1])
                 val up = GlassButton(context).apply {
@@ -671,6 +769,121 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
                 column.addView(row)
             }
         }
+    }
+
+    /**
+     * Queue row touch: hold and drag vertically to reorder, swipe left or right to
+     * remove, and a plain tap still plays that song. The arrow buttons stay too.
+     */
+    private fun attachQueueRowGestures(view: View, index: Int, list: List<Track>) {
+        val dm = resources.displayMetrics.density
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var mode = 0 // 0 = tap, 1 = horizontal swipe, 2 = vertical drag
+        var target = index
+        var rowStep = 1f
+        var pressRunnable: Runnable? = null
+        view.setOnClickListener(null)
+        view.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    mode = 0
+                    target = index
+                    v.animate().cancel()
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    v.alpha = 1f
+                    rowStep = (v.height.coerceAtLeast(1) + (12f * dm).toInt()).toFloat()
+                    val startDrag = Runnable {
+                        if (mode == 0) {
+                            mode = 2
+                            v.alpha = 0.86f
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                    }
+                    pressRunnable = startDrag
+                    v.postDelayed(startDrag, 260L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (mode == 0) {
+                        if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
+                            mode = 1
+                            pressRunnable?.let { v.removeCallbacks(it) }
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        } else if (Math.abs(dy) > slop && Math.abs(dy) >= Math.abs(dx)) {
+                            // Vertical move before the hold: let the page scroll normally.
+                            pressRunnable?.let { v.removeCallbacks(it) }
+                        }
+                    }
+                    if (mode == 1) {
+                        v.translationX = dx
+                        v.alpha = (1f - Math.abs(dx) / (v.width.coerceAtLeast(1) * 0.75f)).coerceIn(0.25f, 1f)
+                    } else if (mode == 2) {
+                        v.translationY = dy
+                        val steps = Math.round(dy / rowStep)
+                        target = (index + steps).coerceIn(0, list.size - 1)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pressRunnable?.let { v.removeCallbacks(it) }
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        v.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(120).start()
+                        mode = 0
+                        return@setOnTouchListener true
+                    }
+                    when (mode) {
+                        1 -> {
+                            val dx = ev.rawX - downX
+                            val row = list.getOrNull(index)
+                            val canRemove = row != null && !row.queueFixed
+                            if (canRemove && Math.abs(dx) > v.width * 0.30f) {
+                                val dir = if (dx > 0) 1 else -1
+                                v.animate().translationX(dir * v.width.toFloat()).alpha(0f).setDuration(140).withEndAction {
+                                    controller.removeQueueItem(index) { ok ->
+                                        // A refused remove never leaves the row invisible.
+                                        if (!ok) v.animate().translationX(0f).alpha(1f).setDuration(140).start()
+                                    }
+                                }.start()
+                            } else {
+                                v.animate().translationX(0f).alpha(1f).setDuration(140).start()
+                            }
+                        }
+                        2 -> {
+                            v.animate().translationY(0f).alpha(1f).setDuration(140).start()
+                            if (target != index && canDragTo(list, index, target)) controller.moveQueueItem(index, target)
+                        }
+                        else -> {
+                            if (Math.abs(ev.rawX - downX) < slop && Math.abs(ev.rawY - downY) < slop) controller.playTracks(list, index)
+                        }
+                    }
+                    mode = 0
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** Drag may cross only rows of the same source group that are not pinned. */
+    private fun canDragTo(list: List<Track>, from: Int, to: Int): Boolean {
+        val a = list.getOrNull(from) ?: return false
+        val b = list.getOrNull(to) ?: return false
+        if (a.queueFixed || b.queueFixed || a.queueGroup != b.queueGroup) return false
+        val lo = Math.min(from, to)
+        val hi = Math.max(from, to)
+        for (k in lo..hi) {
+            val row = list[k]
+            if (row.queueFixed || row.queueGroup != a.queueGroup) return false
+        }
+        return true
     }
 
     /** Total time left in the queue as a short label such as "12 min" or "1 h 05 min". */

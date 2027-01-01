@@ -45,26 +45,32 @@ data class WrappedSnapshot(
 /**
  * Local listening statistics ("Wrapped") kept on this phone only.
  *
- * No account, no server and no background timer. The controller calls [onPlayStarted],
- * [tick] and [onPlayStopped] only when playback really changes, so paused, hidden or
- * stopped playback costs no CPU. The file is compact: recent daily rows are kept for
+ * No account, no server and no background timer. The controller calls [onPlayStarted]
+ * and [onPlayStopped] on real playback changes and [tick] from the visible playing
+ * ticker; only [tick] adds whole played seconds, so paused, hidden or stopped playback
+ * adds nothing and costs no CPU. The file is compact: recent daily rows are kept for
  * about 13 months, older days roll into monthly totals, and months older than three
  * years roll into one small archive total. Disk writes are atomic and serialized on
  * one daemon thread.
  */
 object WrappedStats {
     private const val FILE_NAME = "wrapped-stats.json"
-    private const val VERSION = 1
+    // v2 counts whole played seconds only while the visible ticker is running and puts
+    // each second into the real local day. v1 files had inflated minutes and one-day
+    // buckets, so they are reset once on load instead of being carried forward.
+    private const val VERSION = 2
     private const val KEEP_DAYS = 400L
     private const val KEEP_MONTHS = 36L
     private const val VOLUME_SAMPLE_EVERY_MS = 15_000L
     private const val MAX_FILE_BYTES = 8L * 1024L * 1024L
-    private const val MAX_SAFE_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_DAY_MS = 24L * 60L * 60L * 1000L
+    private const val TICK_SAVE_EVERY_SECONDS = 30
     // Caps keep a heavy listener's file around 1–2 MB per year instead of growing
     // without limit. Top songs of a day/month still survive; only tiny tail entries go.
     private const val MAX_SONGS_PER_DAY = 18
     private const val MAX_SONGS_PER_MONTH = 60
     private const val MAX_ARCHIVE_SONGS = 300
+    private const val OTHER_ID = "__other__"
 
     private class SongAgg(
         var title: String = "",
@@ -117,7 +123,9 @@ object WrappedStats {
 
     private var current: Track? = null
     private var active = false
-    private var lastMarkElapsed = 0L
+    private var lastTickElapsed = 0L
+    private var pendingMs = 0L
+    private var secondsSinceSave = 0
     private var lastVolumeElapsed = 0L
     private var currentDayKey = ""
     private var dirty = false
@@ -131,6 +139,7 @@ object WrappedStats {
             if (metaPrefs == null) {
                 metaPrefs = appContext!!.getSharedPreferences("wrapped_meta", Context.MODE_PRIVATE)
                 if (lastPlayKey.isEmpty()) lastPlayKey = metaPrefs?.getString("last_play_key", "").orEmpty()
+                metaPrefs?.edit()?.remove("playing")?.apply()
             }
             if (!loaded) {
                 loaded = true
@@ -140,15 +149,19 @@ object WrappedStats {
     }
 
     /**
-     * Accrues any playing time since the last tick and writes the file now.
-     * Called when the app goes to the background so time is not lost if Android
-     * kills the process; it does not start a timer or keep anything awake.
+     * Writes already counted playing seconds now and discards the partial tick.
+     * Called when the app goes to the background; it never adds a hidden gap and
+     * does not start a timer or keep anything awake.
      */
     fun flush() {
         synchronized(lock) {
             if (!ensureReadyLocked()) return
-            val now = SystemClock.elapsedRealtime()
-            if (active) accrueLocked(now)
+            // Only saves what the real playback ticks already counted; it never adds a
+            // wall-clock gap for hidden, paused or sleeping time.
+            if (active) {
+                lastTickElapsed = SystemClock.elapsedRealtime()
+                pendingMs = 0L
+            }
             if (dirty) {
                 persistAsyncLocked()
             }
@@ -156,30 +169,27 @@ object WrappedStats {
     }
 
     /**
-     * Call when a song really starts playing. Adds one play unless this is a resume,
-     * stores the song details, records the phone's system media volume and starts
-     * counting real playing time.
+     * Call when a song really starts playing. Adds one play unless this is a resume or
+     * a process restart while the same song is still playing, stores the song details
+     * and records the phone's system media volume.
      */
     fun onPlayStarted(track: Track, newPlay: Boolean = true) {
         synchronized(lock) {
             if (!ensureReadyLocked()) return
             val now = SystemClock.elapsedRealtime()
-            accrueLocked(now)
             val today = LocalDate.now()
             rollOldLocked(today)
             val key = today.toString()
             val id = songId(track)
-            // Resume of the same song (or the app reopening while that same song was
-            // still playing) is one play. A later start after the app closed while
-            // paused, a natural end or a reset counts as a new play.
-            val wasPlayingOnDisk = metaPrefs?.getBoolean("playing", false) == true
-            val sameResume = (!newPlay && lastPlayKey == id) ||
-                (newPlay && lastPlayKey == id && wasPlayingOnDisk)
+            // Resume of the same song in the same process is one play. A fresh start,
+            // a natural end or a reset counts as a new play (process death stops audio).
+            val sameResume = !newPlay && lastPlayKey == id
             current = track
             currentDayKey = key
             active = true
-            lastMarkElapsed = now
-            metaPrefs?.edit()?.putString("last_play_key", id)?.putBoolean("playing", true)?.apply()
+            pendingMs = 0L
+            lastTickElapsed = now
+            metaPrefs?.edit()?.putString("last_play_key", id)?.apply()
             if (!sameResume) {
                 lastPlayKey = id
                 val day = days.getOrPut(key) { DayAgg() }
@@ -205,25 +215,42 @@ object WrappedStats {
         }
     }
 
-    /** Keeps a map bounded while never dropping the song currently being played. */
+    /**
+     * Keeps a map bounded while never dropping the song currently being played.
+     * Trimmed tail minutes/plays fold into one "Other songs" row so the sum of song
+     * minutes still equals the stored period totals and day bars.
+     */
     private fun trimSongs(songs: HashMap<String, SongAgg>, keepId: String, max: Int) {
         if (songs.size <= max) return
+        val hasOther = OTHER_ID in songs
+        val excess = if (hasOther) songs.size - max else songs.size - (max - 1)
         val victims = songs.entries
-            .filter { it.key != keepId }
+            .filter { it.key != keepId && it.key != OTHER_ID }
             .sortedBy { it.value.ms }
-            .take(songs.size - max)
-        for (v in victims) songs.remove(v.key)
+            .take(excess.coerceAtLeast(1))
+        if (victims.isEmpty()) return
+        val other = songs.getOrPut(OTHER_ID) { SongAgg(title = "Other songs", artist = "Various artists") }
+        other.title = "Other songs"
+        other.artist = "Various artists"
+        other.art = ""
+        for (v in victims) {
+            songs.remove(v.key)
+            other.ms += v.value.ms
+            other.plays += v.value.plays
+            other.volSum += v.value.volSum
+            other.volCount += v.value.volCount
+        }
     }
 
     /** Call when playback pauses, stops, switches song or the app goes hidden. */
     fun onPlayStopped() {
         synchronized(lock) {
             if (!ensureReadyLocked()) return
-            accrueLocked(SystemClock.elapsedRealtime())
             active = false
             current = null
             currentDayKey = ""
-            metaPrefs?.edit()?.putBoolean("playing", false)?.apply()
+            pendingMs = 0L
+            lastTickElapsed = 0L
             if (dirty) {
                 persistAsyncLocked()
             }
@@ -235,7 +262,23 @@ object WrappedStats {
         synchronized(lock) {
             if (!ensureReadyLocked() || !active) return
             val now = SystemClock.elapsedRealtime()
-            accrueLocked(now)
+            val delta = now - lastTickElapsed
+            lastTickElapsed = now
+            // A gap longer than one and a half ticks means the ticker was stopped
+            // (hidden, screen off, pause or Doze): never count that gap as listening.
+            if (delta in 0L..1_500L) {
+                pendingMs += delta
+                while (pendingMs >= 1_000L) {
+                    pendingMs -= 1_000L
+                    addSecondLocked()
+                }
+            } else {
+                pendingMs = 0L
+            }
+            if (secondsSinceSave >= TICK_SAVE_EVERY_SECONDS) {
+                secondsSinceSave = 0
+                if (dirty) persistAsyncLocked()
+            }
             if (now - lastVolumeElapsed >= VOLUME_SAMPLE_EVERY_MS) {
                 lastVolumeElapsed = now
                 val track = current
@@ -250,17 +293,15 @@ object WrappedStats {
                     }
                 }
             }
-            // No disk write on position ticks: the file is saved in batches on a real
-            // song change (onPlayStarted), on pause/stop (onPlayStopped) and on hide (flush).
+            // Disk saves are batched: on a real song change, pause/stop, hide and
+            // once every 30 counted seconds while a song is playing.
         }
     }
 
-    /** Snapshot for period: "week" (7 days), "month" (30 days), "year" (365 days) or "all". */
+    /** Snapshot for period: "week" (7 days), "month" (30 days), "year" (12 calendar months) or "all". */
     fun snapshot(period: String): WrappedSnapshot {
         synchronized(lock) {
             if (!ensureReadyLocked()) return emptySnapshot()
-            val now = SystemClock.elapsedRealtime()
-            if (active) accrueLocked(now)
             val today = LocalDate.now()
             rollOldLocked(today)
             val zone = ZoneId.systemDefault()
@@ -268,12 +309,11 @@ object WrappedStats {
                 "week", "month", "year", "all" -> period
                 else -> "all"
             }
-            val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-            val dayMs = 24L * 60L * 60L * 1000L
             val cutoff: Long? = when (mode) {
-                "week" -> todayStart - 6L * dayMs
-                "month" -> todayStart - 29L * dayMs
-                "year" -> todayStart - 364L * dayMs
+                "week" -> today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
+                "month" -> today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+                // Exactly the 12 calendar months drawn by the year graph.
+                "year" -> YearMonth.from(today).minusMonths(11).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
                 else -> null
             }
 
@@ -384,7 +424,7 @@ object WrappedStats {
     fun resetPlayKey() {
         synchronized(lock) {
             lastPlayKey = ""
-            metaPrefs?.edit()?.remove("last_play_key")?.putBoolean("playing", false)?.apply()
+            metaPrefs?.edit()?.remove("last_play_key")?.remove("playing")?.apply()
         }
     }
 
@@ -392,7 +432,7 @@ object WrappedStats {
     fun clear() {
         synchronized(lock) {
             lastPlayKey = ""
-            metaPrefs?.edit()?.remove("last_play_key")?.putBoolean("playing", false)?.apply()
+            metaPrefs?.edit()?.remove("last_play_key")?.remove("playing")?.apply()
             days.clear()
             months.clear()
             history.clear()
@@ -404,6 +444,9 @@ object WrappedStats {
             current = null
             active = false
             currentDayKey = ""
+            pendingMs = 0L
+            lastTickElapsed = 0L
+            secondsSinceSave = 0
             dirty = false
             runCatching { file?.delete() }
         }
@@ -432,20 +475,27 @@ object WrappedStats {
 
     private fun songId(track: Track): String = track.id.ifEmpty { track.uri }.ifEmpty { track.title }
 
-    private fun accrueLocked(now: Long) {
-        if (!active) return
+    /** Adds one really played second to the current song and today's local date. */
+    private fun addSecondLocked() {
         val track = current ?: return
-        val delta = (now - lastMarkElapsed).coerceIn(0L, MAX_SAFE_MS)
-        lastMarkElapsed = now
-        if (delta <= 0L) return
-        val day = days.getOrPut(currentDayKey) { DayAgg() }
+        val today = LocalDate.now()
+        val key = today.toString()
+        if (key != currentDayKey) {
+            rollOldLocked(today)
+            currentDayKey = key
+        }
+        val day = days.getOrPut(key) { DayAgg() }
+        var dayMs = 0L
+        for (s in day.songs.values) dayMs += s.ms
+        if (dayMs >= MAX_DAY_MS) return
         val id = songId(track)
         val song = day.songs.getOrPut(id) { SongAgg() }
         if (song.title.isBlank()) song.title = track.title
         if (song.artist.isBlank()) song.artist = track.artist
         if (song.art.isBlank()) song.art = track.artUrl
-        song.ms += delta
+        song.ms = (song.ms + 1_000L).coerceAtMost(MAX_DAY_MS)
         dirty = true
+        secondsSinceSave += 1
     }
 
     private fun systemVolumePercent(): Int {
@@ -586,7 +636,17 @@ object WrappedStats {
         if (!f.exists() || f.length() <= 0L || f.length() > MAX_FILE_BYTES) return
         runCatching {
             val root = JSONObject(f.readText())
-            if (root.optInt("v", 0) != VERSION) return@runCatching
+            val storedVersion = root.optInt("v", 0)
+            if (storedVersion != VERSION) {
+                // Version 1 could inflate minutes and lump days together. Reset it once
+                // and write an empty v2 file so the wrong counters are never shown again.
+                if (storedVersion in 1 until VERSION) {
+                    lastPlayKey = ""
+                    metaPrefs?.edit()?.remove("last_play_key")?.remove("playing")?.apply()
+                    runCatching { writeAtomic(f, serializeLocked()) }
+                }
+                return@runCatching
+            }
             root.optJSONObject("archive")?.let { a ->
                 archive.ms = a.optLong("ms", 0L).coerceAtLeast(0L)
                 archive.plays = a.optInt("ps", 0).coerceAtLeast(0)
@@ -643,7 +703,7 @@ object WrappedStats {
                 title = so.optString("t"),
                 artist = so.optString("a"),
                 art = so.optString("i"),
-                ms = so.optLong("ms", 0L).coerceAtLeast(0L),
+                ms = so.optLong("ms", 0L).coerceIn(0L, MAX_DAY_MS),
                 plays = so.optInt("p", 0).coerceAtLeast(0),
                 volSum = so.optLong("vs", 0L).coerceAtLeast(0L),
                 volCount = so.optInt("vc", 0).coerceAtLeast(0)

@@ -140,7 +140,43 @@ object Native {
     external fun nativeRemoveDownload(uri: String): String
 
     @JvmStatic
+    external fun nativeDownloadSize(uri: String): String
+
+    @JvmStatic
+    external fun nativePlayerRemoveUpcoming(index: Int): String
+
+    @JvmStatic
+    external fun nativePlayerUndoUpcoming(): String
+
+    @JvmStatic
     external fun nativeClearCache(): String
+
+    @JvmStatic
+    external fun nativeDiscordAvailable(): Boolean
+
+    @JvmStatic
+    external fun nativeDiscordStart(appId: Long): String
+
+    @JvmStatic
+    external fun nativeDiscordUpdate(
+        name: String,
+        details: String,
+        state: String,
+        largeImage: String,
+        largeText: String,
+        startSec: Long,
+        endSec: Long,
+        gen: Int
+    ): String
+
+    @JvmStatic
+    external fun nativeDiscordClear(): String
+
+    @JvmStatic
+    external fun nativeDiscordPump(): String
+
+    @JvmStatic
+    external fun nativeDiscordShutdown(): String
 }
 
 data class ApiResult(
@@ -263,11 +299,38 @@ object Core {
 
     fun playerClearUpcoming(): JSONObject = call { Native.nativePlayerClearUpcoming() }
 
+    fun playerRemoveUpcoming(index: Int): JSONObject = call { Native.nativePlayerRemoveUpcoming(index) }
+
+    fun playerUndoUpcoming(): JSONObject = call { Native.nativePlayerUndoUpcoming() }
+
     fun playerState(): JSONObject = call { Native.nativePlayerState() }
 
     fun downloadTrack(uri: String): JSONObject = call { Native.nativeDownloadTrack(uri) }
 
     fun removeDownload(uri: String): JSONObject = call { Native.nativeRemoveDownload(uri) }
 
+    fun downloadSize(uri: String): JSONObject = call { Native.nativeDownloadSize(uri) }
+
     fun clearCache(): JSONObject = call { Native.nativeClearCache() }
+
+    fun discordAvailable(): Boolean = runCatching { Native.ensureLoaded() && Native.nativeDiscordAvailable() }.getOrDefault(false)
+
+    fun discordStart(appId: Long): JSONObject = call { Native.nativeDiscordStart(appId) }
+
+    fun discordUpdate(
+        name: String,
+        details: String,
+        state: String,
+        largeImage: String,
+        largeText: String,
+        startSec: Long,
+        endSec: Long,
+        gen: Int
+    ): JSONObject = call { Native.nativeDiscordUpdate(name, details, state, largeImage, largeText, startSec, endSec, gen) }
+
+    fun discordClear(): JSONObject = call { Native.nativeDiscordClear() }
+
+    fun discordPump(): JSONObject = call { Native.nativeDiscordPump() }
+
+    fun discordShutdown(): JSONObject = call { Native.nativeDiscordShutdown() }
 }

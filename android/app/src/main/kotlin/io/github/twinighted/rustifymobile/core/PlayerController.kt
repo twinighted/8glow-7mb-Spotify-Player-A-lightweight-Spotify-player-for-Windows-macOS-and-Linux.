@@ -154,6 +154,10 @@ class PlayerController(private val app: RustifyApp) {
         for (l in listeners) l.onError(message)
     }
 
+    /** MainActivity sets this so queue actions can show a short Undo toast. */
+    @Volatile
+    var undoToast: ((String, () -> Unit) -> Unit)? = null
+
     /** Shares a short one-off message with the UI (shown in the player, not over lyrics). */
     fun postNotice(message: String) {
         if (message.isEmpty()) return
@@ -353,7 +357,7 @@ class PlayerController(private val app: RustifyApp) {
     private fun updateWrapped(prev: Track?, next: PlaybackState, trackChanged: Boolean, playingChanged: Boolean) {
         val nowPlaying = next.isPlaying && next.track != null
         // Switching straight from one playing song to another keeps the stats run
-        // active: onPlayStarted accrues the old song and switches to the new one.
+        // active: onPlayStarted switches the current song and drops the partial tick.
         // Only stop first when the new state is not playing.
         if (trackChanged && !nowPlaying) WrappedStats.onPlayStopped()
         if (nowPlaying && (trackChanged || playingChanged)) {
@@ -666,13 +670,43 @@ class PlayerController(private val app: RustifyApp) {
         if (AppState.settings.resumeLast && state.track != null) saveResumeState()
     }
 
-    /** Removes every "up next" song without stopping the current one. */
+    /** Removes every "up next" song without stopping the current one. Shows Undo for a few seconds. */
     fun clearUpcoming() {
         Repo.playerClearUpcoming { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 600L)
+                undoToast?.invoke("Cleared up next") { undoQueueChange() }
             }.onFailure { postNotice(it.message ?: "Couldn't clear the queue.") }
+        }
+    }
+
+    /** Removes one upcoming song by its row index. Shows Undo for a few seconds. */
+    fun removeQueueItem(index: Int, onDone: ((Boolean) -> Unit)? = null) {
+        if (index < 0) {
+            onDone?.invoke(false)
+            return
+        }
+        Repo.playerRemoveUpcoming(index) { res ->
+            res.onSuccess {
+                handler.postDelayed(delayedRefresh, 120L)
+                handler.postDelayed(delayedRefresh, 500L)
+                undoToast?.invoke("Removed from queue") { undoQueueChange() }
+                onDone?.invoke(true)
+            }.onFailure {
+                postNotice(it.message ?: "This song can't be removed from the current queue.")
+                onDone?.invoke(false)
+            }
+        }
+    }
+
+    /** Restores the queue to the state before the last remove or clear. */
+    fun undoQueueChange() {
+        Repo.playerUndoUpcoming { res ->
+            res.onSuccess {
+                handler.postDelayed(delayedRefresh, 120L)
+                handler.postDelayed(delayedRefresh, 500L)
+            }.onFailure { postNotice(it.message ?: "Couldn't undo the queue change.") }
         }
     }
 
@@ -918,6 +952,9 @@ class PlayerController(private val app: RustifyApp) {
         }
         notifyPlaybackChanged()
     }
+
+    /** Selected length in minutes, or 0 when the timer is off. */
+    fun sleepTimerMinutes(): Int = app.store.sleepMinutes
 
     fun sleepTimerRemainingMinutes(): Int {
         val end = app.store.sleepEndWallMs

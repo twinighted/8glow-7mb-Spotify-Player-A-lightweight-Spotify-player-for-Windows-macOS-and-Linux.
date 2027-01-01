@@ -27,6 +27,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var topInset = 0
     private var bottomInset = 0
+    private fun currentTrackUri(): String? = nowPlayingUri(activity)
     private var accent: Int = Ui.GREEN
     private var seq = 0
     private var lastKind = ""
@@ -113,6 +114,11 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         val view = bulkInfo ?: return
         val missingCount = d.tracks.count { it.id !in Repo.app.store.downloadIds }
         view.text = bulkInfoText(d, pageKey, missingCount, estBytes, state, otherRunning = false)
+    }
+
+    /** Re-renders an open detail page so its now-playing row follows the current song. */
+    fun refreshNowPlaying() {
+        if (visibility == View.VISIBLE) lastData?.let { render(it) }
     }
 
     /** Re-renders an open detail page when the Settings text size changes. */
@@ -287,7 +293,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
                 if (d.kind == "playlist") {
                     content.addView(playlistEditRow(d, list, i, t))
                 } else {
-                    val row = PanelUi.trackRow(context, t, accent) { activity.playTracks(list, i, d.uri) }
+                    val row = PanelUi.trackRow(context, t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, i, d.uri) }
                     content.addView(row)
                 }
             }
@@ -338,7 +344,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val playRow = PanelUi.trackRow(context, t, accent) { activity.playTracks(list, index, d.uri) }
+        val playRow = PanelUi.trackRow(context, t, accent, isCurrent = t.uri == currentTrackUri()) { activity.playTracks(list, index, d.uri) }
         row.addView(playRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         fun smallButton(icon: String, desc: String, enabled: Boolean = true, rotateUp: Boolean = false, onTap: () -> Unit): GlassButton =
             GlassButton(context).apply {
