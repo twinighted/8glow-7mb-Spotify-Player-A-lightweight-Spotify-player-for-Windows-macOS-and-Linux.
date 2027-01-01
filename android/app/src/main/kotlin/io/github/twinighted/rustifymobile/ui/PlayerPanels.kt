@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Lyrics
 import io.github.twinighted.rustifymobile.core.PlayerController
 import io.github.twinighted.rustifymobile.core.Track
@@ -289,7 +290,7 @@ class LyricsPanel(
                     setOnClickListener { controller.seekTo(line.timeMs) }
                 }
             }
-            val orig = TextView(context).apply {
+            val orig = Ui.pulseableText(context).apply {
                 text = line.text
                 typeface = Ui.font(context)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 21f)
@@ -300,7 +301,7 @@ class LyricsPanel(
                 ellipsize = null
                 setLineSpacing(2f * dm, 1f)
             }
-            val trans = TextView(context).apply {
+            val trans = Ui.pulseableText(context).apply {
                 text = line.translation
                 typeface = Ui.font(context)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -349,6 +350,43 @@ class LyricsPanel(
             col.addView(btn, lp)
         }
         linesColumn.addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private var pulsedIndex = -1
+
+    /** Current lyric line pulses on the real playback beat when the setting is on. */
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        val s = AppState.settings
+        val on = s.animations && s.bpmPulse && s.pulseLyrics
+        val idx = if (on) activeIndex else -1
+        if (pulsedIndex != idx && pulsedIndex in origViews.indices) {
+            val old = origViews[pulsedIndex]
+            old.scaleX = 1f
+            old.scaleY = 1f
+            old.alpha = 1f
+        }
+        if (idx in origViews.indices) {
+            val v = origViews[idx]
+            val pulse = BpmPulse.value
+            val k = 1f + 0.038f * pulse
+            v.pivotX = 0f
+            v.pivotY = v.height.coerceAtLeast(1) / 2f
+            v.scaleX = k
+            v.scaleY = k
+            v.alpha = 0.86f + 0.14f * pulse
+        }
+        pulsedIndex = idx
+        super.dispatchDraw(canvas)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
     }
 
     /** Moves highlight and scrolls the current line into place. Called from the progress tick only. */

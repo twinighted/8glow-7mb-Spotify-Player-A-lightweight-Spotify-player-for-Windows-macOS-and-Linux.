@@ -45,7 +45,15 @@ data class PlayerSnapshot(
     val queue: List<Track>,
     val error: String? = null,
     val errorSerial: Long = 0L,
-    val endSerial: Long = 0L
+    val endSerial: Long = 0L,
+    /** Increments on every natural track completion (including repeat-one). */
+    val finishedSerial: Long = 0L,
+    /** Natural track completion reached the real end of the queue. */
+    val queueEndSerial: Long = 0L,
+    /** Whether auto-advance is on in the engine. */
+    val autoAdvance: Boolean = true,
+    /** Real wait seconds from Spotify for a rate limit, or 0 when not a rate limit. */
+    val retryAfterSecs: Long = 0L
 )
 
 /** Data layer: every call goes to the Rust core (Spotify desktop catalog/engine). */
@@ -81,8 +89,10 @@ object Repo {
         val raw = res.error?.trim().orEmpty()
         return when (res.status) {
             429 -> raw.ifEmpty {
-                if (res.retryAfter > 0) "Spotify is busy. Wait ${res.retryAfter} seconds and try again."
-                else "Spotify is busy. Try again in a minute."
+                val wait = if (res.retryAfter > 0) res.retryAfter else 30
+                if (wait >= 60 && wait % 60 == 0) "Spotify is busy. Wait ${wait / 60} min and try again."
+                else if (wait > 60) "Spotify is busy. Wait ${wait / 60} min ${wait % 60} s and try again."
+                else "Spotify is busy. Wait $wait seconds and try again."
             }
             0 -> raw.ifEmpty { "Couldn't reach Spotify. Check your connection." }
             401 -> raw.ifEmpty { "Spotify session expired. Sign in again." }
@@ -154,6 +164,15 @@ object Repo {
     }
 
     private fun get(path: String): ApiResult = api("GET", path)
+
+    /** Offline mode keeps only songs saved on this phone. */
+    private fun offlineTracks(list: List<Track>): List<Track> {
+        if (!AppState.settings.offlineMode) return list
+        val saved = store.downloadIds
+        return list.filter { it.id in saved }
+    }
+
+    private fun offlineOn(): Boolean = AppState.settings.offlineMode
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     // ---- Home with a small on-disk cache for instant startup ----
@@ -173,6 +192,9 @@ object Repo {
             throw IllegalStateException(apiError(failed[0], "Couldn't reach Spotify."))
         }
         val warning = failed.firstOrNull()?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
+        if (offlineOn()) {
+            return HomeData(recent = offlineTracks(recent), topTracks = offlineTracks(top), playlists = emptyList(), warning = warning)
+        }
         return HomeData(recent = recent, topTracks = top, playlists = playlists, warning = warning)
     }
 
@@ -342,16 +364,17 @@ object Repo {
         root.optJSONObject("playlists")?.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) Json.parsePlaylist(arr.optJSONObject(i))?.let { playlists.add(it) }
         }
-        SearchResults(tracks, artists, albums, playlists)
+        if (offlineOn()) SearchResults(tracks = offlineTracks(tracks)) else SearchResults(tracks, artists, albums, playlists)
     }, cb)
 
     fun loadLibrary(kind: String, cb: (Result<LibraryData>) -> Unit) = bgResult({
+        if (offlineOn() && kind != "downloads") return@bgResult LibraryData(kind, tracks = store.downloadedTracks())
         when (kind) {
             "downloads" -> LibraryData(kind, tracks = store.downloadedTracks())
             "liked" -> {
                 val res = get("/me/tracks?limit=50")
                 if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't load your library."))
-                LibraryData(kind, tracks = Json.parseTrackList(res.asObject()?.optJSONArray("items")))
+                LibraryData(kind, tracks = offlineTracks(Json.parseTrackList(res.asObject()?.optJSONArray("items"))))
             }
             "albums" -> {
                 val res = get("/me/albums?limit=50")
@@ -390,7 +413,7 @@ object Repo {
                 val root = res.asObject()
                 if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this playlist."))
                 val pl = Json.parsePlaylist(root) ?: throw IllegalStateException("Couldn't load this playlist.")
-                val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
+                val tracks = offlineTracks(Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items")))
                 DetailData(kind, id, pl.uri, pl.name, "Playlist · ${pl.owner.ifEmpty { "Spotify" }} · ${tracks.size} songs", pl.artUrl, pl.description, pl.colorHex, tracks = tracks)
             }
             "album" -> {
@@ -398,7 +421,7 @@ object Repo {
                 val root = res.asObject()
                 if (!res.ok || root == null) throw IllegalStateException(apiError(res, "Couldn't load this album."))
                 val al = Json.parseAlbum(root) ?: throw IllegalStateException("Couldn't load this album.")
-                val tracks = Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items"))
+                val tracks = offlineTracks(Json.parseTrackList(root.optJSONObject("tracks")?.optJSONArray("items")))
                     .map { it.copy(album = al.name, albumId = al.id, artUrl = it.artUrl.ifEmpty { al.artUrl }, colorHex = it.colorHex ?: al.colorHex) }
                 val year = al.releaseDate.take(4)
                 DetailData(kind, id, al.uri, al.name, "Album · ${al.artist}${if (year.isNotEmpty()) " · $year" else ""}", al.artUrl, "", al.colorHex, tracks = tracks)
@@ -421,7 +444,8 @@ object Repo {
                 val failed = listOf(topRes, albumsRes).firstOrNull { !it.ok }
                 val warning = failed?.let { "Some music didn't load. " + apiError(it, "Couldn't reach Spotify.") }
                 val followers = if (ar.followers > 0) " · ${"%,d".format(ar.followers)} listeners" else ""
-                DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, tracks = tracks, albums = albums, warning = warning)
+                if (offlineOn()) DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, tracks = offlineTracks(tracks), albums = emptyList(), warning = warning)
+                else DetailData(kind, id, ar.uri, ar.name, "Artist$followers", ar.artUrl, ar.genres.joinToString(" · "), ar.colorHex, tracks = tracks, albums = albums, warning = warning)
             }
             else -> throw IllegalStateException("Unknown item")
         }
@@ -506,7 +530,18 @@ object Repo {
             }
         }
         val error = if (res.isNull("error")) null else res.optString("error").takeIf { it.isNotEmpty() }
-        PlayerSnapshot(state, upcoming, error, res.optLong("errorSerial", 0L), res.optLong("emptyNextSerial", 0L))
+        val retryAfter = res.optLong("retryAfterSecs", 0L).coerceAtLeast(0L).let { if (it > 0) it else 0L }
+        PlayerSnapshot(
+            state = state,
+            queue = upcoming,
+            error = error,
+            errorSerial = res.optLong("errorSerial", 0L),
+            endSerial = res.optLong("emptyNextSerial", 0L),
+            finishedSerial = res.optLong("finishedSerial", 0L),
+            queueEndSerial = res.optLong("queueEndSerial", 0L),
+            autoAdvance = res.optBoolean("autoAdvance", true),
+            retryAfterSecs = retryAfter
+        )
     }, cb)
 
     fun playContext(tracks: List<Track>, start: Int, label: String, contextUri: String?, cb: (Result<Unit>) -> Unit) = playerResult({
@@ -529,6 +564,7 @@ object Repo {
     fun playerSetVolume(volume: Float, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetVolume(volume.coerceIn(0f, 1f)) }, cb)
     fun playerSetShuffle(on: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetShuffle(on) }, cb)
     fun playerSetRepeat(mode: String, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetRepeat(mode) }, cb)
+    fun playerSetNormalize(on: Boolean, cb: ((Result<Unit>) -> Unit)? = null) = playerCommand({ Core.playerSetNormalize(on) }, cb)
     fun playerMoveUpcoming(from: Int, to: Int, cb: ((Result<Unit>) -> Unit)? = null) =
         playerCommand({ Core.playerMoveUpcoming(from, to) }, cb)
 

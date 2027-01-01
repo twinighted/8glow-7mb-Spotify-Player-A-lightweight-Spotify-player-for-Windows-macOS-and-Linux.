@@ -1,6 +1,7 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
 import android.view.Gravity
 import android.view.View
@@ -8,8 +9,12 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.TextPaint
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.MainActivity
+import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Track
 
 abstract class Screen(context: Context, protected val activity: MainActivity) : FrameLayout(context) {
@@ -146,6 +151,34 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
     protected fun errorCard(text: String, retryLabel: String = "Retry", onRetry: () -> Unit): View =
         messageCardView(context, accent, text, retryLabel, onRetry)
 
+    /**
+     * Home header: the Spotify logo and word "Spotify" (never Rustify) plus the
+     * round account button with the small cached profile picture. Both pulse in
+     * the song-art colour while a song plays and stay white when nothing plays.
+     */
+    protected fun spotifyHeader(subtitle: String, onAccount: () -> Unit): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        col.addView(SpotifyBrandView(context, accent), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (38f * dm).toInt().coerceAtLeast((38f * dm).toInt())))
+        col.addView(Ui.label(context, subtitle, 12.5f, Color.WHITE, 0.68f))
+        row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val avatar = AvatarView(context).apply {
+            setAccentColor(accent)
+            setAvatar(AppState.avatarUrl, AppState.profileName)
+            contentDescription = "Account and profile"
+            setOnClickListener { onAccount() }
+        }
+        val lpAvatar = LinearLayout.LayoutParams((46f * dm).toInt(), (46f * dm).toInt())
+        row.addView(avatar, lpAvatar)
+        return row
+    }
+
     protected fun header(title: String, subtitle: String, actionIcon: String?, actionDesc: String?, onAction: (() -> Unit)?): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -205,6 +238,63 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
 // ---------------------------------------------------------------------------
 // Home
 // ---------------------------------------------------------------------------
+
+/** Spotify logo mark and word in the song accent (white when idle), with a soft beat pulse. */
+private class SpotifyBrandView(context: Context, accentColor: Int) : android.view.View(context) {
+    private val dm = resources.displayMetrics.density
+    private var accent: Int = accentColor
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Ui.font(context), Typeface.BOLD)
+        textSize = Ui.sp(context, 27f)
+    }
+
+    init {
+        contentDescription = "Spotify"
+        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    fun setAccentColor(color: Int) {
+        if (accent != color) {
+            accent = color
+            invalidate()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        textPaint.textSize = Ui.sp(context, 27f)
+        val w = (32f * dm + textPaint.measureText("Spotify") + 12f * dm).toInt()
+        setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize((38f * dm).toInt(), heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val s = AppState.settings
+        val pulse = if (s.bpmPulse && s.pulseAllText) BpmPulse.value else if (s.bpmPulse) BpmPulse.value * 0.6f else 0f
+        val c = accent
+        val cy = height / 2f
+        if (pulse > 0.01f) {
+            glowPaint.color = Ui.withAlpha(c, (0.20f * pulse).coerceIn(0f, 0.25f))
+            canvas.drawCircle(15f * dm, cy, (16f + 3f * pulse) * dm, glowPaint)
+        }
+        iconPaint.color = c
+        Icons.draw(canvas, "spotify", 15f * dm, cy, 24f * dm, iconPaint)
+        textPaint.textSize = Ui.sp(context, 27f)
+        textPaint.color = c
+        val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText("Spotify", 33f * dm, baseline, textPaint)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
+    }
+}
 
 internal fun messageCardView(
     context: Context,

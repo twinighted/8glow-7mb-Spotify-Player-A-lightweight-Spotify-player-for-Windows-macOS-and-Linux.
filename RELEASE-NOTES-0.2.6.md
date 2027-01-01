@@ -3,21 +3,57 @@
 Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles login, playback, downloads, lyrics, settings, the Spotify catalog and playback events, and a small Kotlin shell draws the UI with Android platform views only (no Java, no WebView, no AndroidX, no third-party libraries).
 
 - APK: `android-out/rustify-mobile-0.2.6-arm64-v8a.apk`
-- Size: 22,460,778 bytes
-- SHA-256: `8bb76e90d0b61245c916ee64fc818728a9655cff44a3c291fd9dc76482392611`
+- Size: 22,772,222 bytes
+- SHA-256: `9d8984607bbc113286fb16f249b4929c80f8b736d001bc650116d4d71306334f`
 - Package: `io.github.twinighted.rustifymobile`, version `0.2.6` (20600)
 - Android 13+ (minSdk 33), target SDK 36, arm64-v8a
 - Signing certificate SHA-256: `5879b963ddd328482c7ee9d14d55cf2d72ba007df8fc6ccbd871f60960a5d5c5` (CN=Rustify Mobile, O=twinighted, C=IN)
 
-## Changes in this round
+## Final round (22:53 sections 1–20)
+
+### Playback and Android 16
+- Playback busy/rate-limit fixes: real Spotify waits parsed from headers and bodies, cooldown deadline never extended by local rejections, a fresh stream plan and last audio reused on Retry, early session renewal, backoff, and Retry really retries after the real wait (readable dismissible dialog with live countdown).
+- Fast skips queue up to 8 taps and replay them one by one; the Rust engine cancels superseded downloads instead of stacking requests.
+- `PlaybackService.onStartCommand` calls `startForeground()` with a valid media notification on every start before any slow work, so Android 16 never throws `ForegroundServiceDidNotStartInTimeException`; safe repeat starts and stops.
+- Queue end keeps playing more songs from the same artist (Spotify top tracks), including natural last-song completion, gated by Auto-advance.
+- Volume normalise is off by default and uses Spotify track loudness when enabled; offline mode lists only downloaded tracks; the Rust engine warms during the splash; album art loads at real screen resolution; high refresh runs only while scrolling and settles to 60 Hz idle.
+
+### Header, glass and full player
+- Header shows the Spotify logo and the word Spotify (no "Rustify"), with a round account button showing a cached small profile picture (persisted URL + disk cache) or a person fallback; it pulses in the song-art colour and is white when idle.
+- Glass and tab bar are neutral, never painted green while playing; one clean rim, soft fill and glow only (ghost inner ring removed); the tab bubble starts under the selected tab and never sits half off.
+- Full player rebuilt in BitChord-inspired Rustify glass: centred rounded cover with margins on every side, tidy title/artist + star, even action row, thick progress bar + times, balanced prev/play/next + visible volume slider; fits portrait screens without scrolling the cover away; 1:1 swipe/drag, hold Next seeks forward.
+
+### Mini player and full-to-mini motion (section 20)
+- Frosted glass pill floating above the tab bar with a small side margin, full width, rounded cover thumb, bold title + artist, play/pause, next, thin progress line, soft blurred backdrop of the page behind, one rim and song-colour glow from the art. Appears whenever a song is loaded on every tab and sits above the bar without covering rows.
+- Full cover shrinks and slides into the mini thumb while the wash fades back to the page and the pill forms around it (250–350 ms, no crossfade pop); opening grows the thumb back into the big cover while the wash and controls come in. Follows the finger on downward drag, resets cleanly on reversal, and settles with one short ease. Art inset/corner interpolate to the exact 44 dp / 12 dp mini thumb.
+- Tapping the pill opens the full player without restarting the song; tapping the already-playing song row only opens the player.
+
+### Animations and tabs
+- Beat clock locked to the real playback position, up to 280 BPM; master switch plus speed; gentle idle glow; lyrics pulse, all-text pulse (labels, titles, artists, lyrics, buttons, tab labels, pills, snackbars, Wrapped graph, guide), thumbnail outline pulse, and optional haptic pulse (off by default, soft tick, skips every other beat above ~200 BPM, stops paused/hidden/screen off).
+- Bottom tabs: Home, Search and Library can each be toggled, Settings always stays, at least one stays, labels can be hidden; hidden open tab falls back to Library or Settings only.
+
+### Weather and effects
+- Master shader switch with the exact warning "this will increase GPU load and decrease battery life". Several effects can run together (comma-separated multi-select chips in Settings): sakura curling petals with optional swaying tree, rain with wet-glass reflections, stars with shooting stars, wind, snow, fireflies. Extras: sun/moon day-night, rare soft lightning, bottom fog, top/side direction, speed/opacity/intensity (live particle count), petals in song colour, brief rest on glass. Cheap Canvas particles, never blocks taps, pauses when a sheet, guide, Wrapped, login or keyboard is up and stops completely when paused, hidden or screen off.
+
+### Starter guide, Wrapped and Settings
+- Starter guide opens once after first sign-in, can be reopened in Settings, only explains and never enables shaders or haptics; no idle timers.
+- Local-only Wrapped stats: top songs/artists with art, real playing minutes, plays (pause/resume does not double count; repeat-one counts each repeat; natural end/replay counts), average system media volume, week/month/year/all graph, compact capped/archived file (~1–2 MB/year), clear with confirm, no background timers.
+- Every Settings row and slider has a short explanation: appearance (outline opacity, song/custom accent colour + RGB picker, glass, transparent glass, AMOLED idle), animation toggles/speed/reset, bottom bar toggles, weather, volume normalise, offline mode, auto-advance, translated lyrics, Discord, guide, Wrapped, sleep timer, cache, downloads, account, logs.
+- Discord is honest: own 17–20 digit app id and a switch stored only on this phone; no fake status, no user token, no official Spotify card, no polling or background CPU. Real Discord sign-in and presence sending are not implemented in this build and the Settings row says so.
+
+### Build and checks
+- Rust host tests: 24 passed; Android target check previously passed; Kotlin release compile passes; APK signature, package, version, SDK, ABI, native lib, 16 KB alignment and guard rails verified by `scripts/verify-apk.sh`.
+- No phone, emulator, Spotify account or Discord app was available. Section 20 motion, mini pill blur/glow, weather canvas, full player fit, guide, Wrapped and Android 16 service still need a real phone check.
+
+## Earlier 0.2.6 round
 
 ### Removed
 - Demo preview (catalog, demo mode flags, demo buttons and demo store fields).
 - Smart shuffle (settings, UI and native bridge).
-- Mini player (all screens clip above the tab bar only).
+- Mini player (brought back in the Final round above).
 - Proxy settings and proxy transport.
-- Custom CSS and custom pulse colour.
-- Old glass settings: pulse mode, custom colour and outline opacity rows; transparency is one control.
+- Custom CSS and the old pulse-colour switch (the Final round adds a song/custom accent colour picker).
+- Old glass settings: pulse mode, custom colour and outline opacity rows (the Final round restores outline opacity and a custom accent colour picker).
 - Canvas panel, Canvas setting, Canvas backend lookup and Canvas bridge.
 - Audio quality choices: audio is fixed at 160 kbps Ogg Vorbis.
 - Dead resources and unused code (unused icon, unused music mark, unused colour helpers).
@@ -74,7 +110,7 @@ Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles log
 ### APK
 - Release profile uses fat Link Time Optimization, code generation units 1, stripping and unwind panics.
 - One native library only (`lib/arm64-v8a/librustify_core.so`), 16 KB page aligned.
-- APK size is 22,460,778 bytes (about 1.0 MB smaller than the previous 0.2.6 build).
+- Final round APK size is 22,772,222 bytes (earlier 0.2.6 round was 22,460,778 bytes).
 - Verify script now allows the platform MediaSession for the system media panel, and still forbids Java sources, WebView, GLSurfaceView and hardware key handling.
 - Widget play/pause and next buttons use a non-exported broadcast receiver, so other apps cannot control playback through the widget provider.
 - The AGSL splash shader uses ascending `smoothstep` edges so caustics, stars and edge fade compile and draw on the GPU.
@@ -93,11 +129,11 @@ Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles log
 - An old service instance being destroyed never removes the notification of a replacement service, and Home cache deletion runs under the same lock as cache writes.
 
 ### Discord
-- Researched and documented honestly: Discord does not let third-party Android apps set the Spotify card or Rich Presence without an approved Discord app, extra sign-in or a companion app. Rustify sends no Discord status and does not fake it. Settings shows this note.
+- Researched and documented honestly: Discord does not let third-party Android apps set the Spotify card or Rich Presence without an approved Discord app, extra sign-in or a companion app. Rustify sends no Discord status and does not fake it. The Final round Settings card stores an optional own application id and a switch on this phone only and says plainly that nothing is sent.
 
 ## Checks
 
-- `cargo test --no-default-features`: 22 passed, 0 failed.
+- `cargo test --no-default-features`: 24 passed, 0 failed.
 - `cargo check --tests --target aarch64-linux-android`: passed.
 - `gradle :app:compileReleaseKotlin`: passed.
 - `./scripts/build-apk.sh`: passed; signature, package, version, SDK, ABI, native library, 16 KB alignment and guard rails verified.

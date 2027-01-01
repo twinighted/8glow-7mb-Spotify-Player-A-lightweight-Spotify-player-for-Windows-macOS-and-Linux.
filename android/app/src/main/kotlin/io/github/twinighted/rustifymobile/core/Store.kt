@@ -23,6 +23,15 @@ class Store(context: Context) {
         get() = prefs.getInt("last_tab", 0)
         set(value) = prefs.edit().putInt("last_tab", value.coerceIn(0, 3)).apply()
 
+    /** Small cached profile name and avatar URL so the header picture survives an offline restart. */
+    var profileName: String
+        get() = prefs.getString("profile_name", "") ?: ""
+        set(value) = prefs.edit().putString("profile_name", value.take(80)).apply()
+
+    var profileAvatarUrl: String
+        get() = prefs.getString("profile_avatar_url", "") ?: ""
+        set(value) = prefs.edit().putString("profile_avatar_url", value.take(400)).apply()
+
     var sleepEndWallMs: Long
         get() = prefs.getLong("sleep_end", 0L)
         set(value) = prefs.edit().putLong("sleep_end", value).apply()

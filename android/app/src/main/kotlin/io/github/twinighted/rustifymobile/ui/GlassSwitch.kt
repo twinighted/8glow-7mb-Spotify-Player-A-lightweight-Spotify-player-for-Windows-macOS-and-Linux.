@@ -15,7 +15,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
     var checked: Boolean = false
         private set
-    var accent: Int = Ui.GREEN
+    var accent: Int = Ui.WHITE
     var onChange: ((Boolean) -> Unit)? = null
 
     private val dm = resources.displayMetrics.density
@@ -53,23 +53,22 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
         fill.color = Ui.mix(offColor, onColor, knobT)
         canvas.drawRoundRect(rect, r, r, fill)
         val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
-        rim.strokeWidth = 1.4f * dm
-        rim.color = Ui.withAlpha(Color.WHITE, (0.28f + 0.4f * knobT) * AppState.settings.outlineOpacity)
+        val outline = AppState.settings.outlineOpacity
+        rim.strokeWidth = (1.4f + 0.9f * pulse) * dm
+        rim.color = if (pulse > 0.01f) Ui.mix(
+            Ui.withAlpha(Color.WHITE, ((0.28f + 0.4f * knobT) * outline).coerceIn(0f, 0.9f)),
+            Ui.withAlpha(accent, (0.58f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f)),
+            0.62f
+        ) else Ui.withAlpha(Color.WHITE, ((0.28f + 0.4f * knobT) * outline).coerceIn(0f, 0.9f))
         canvas.drawRoundRect(rect, r, r, rim)
-        if (pulse > 0.01f) {
-            rim.color = Ui.withAlpha(accent, (0.58f * pulse * (0.35f + 0.65f * AppState.settings.outlineOpacity)).coerceIn(0f, 0.75f))
-            rim.strokeWidth = (1.4f + 1.0f * pulse) * dm
-            canvas.drawRoundRect(rect, r, r, rim)
-        }
         val knobR = 11f * dm
         val cx = left + knobR + 4f * dm + (trackW - knobR * 2f - 8f * dm) * knobT
         val cy = height / 2f
-        knob.color = Ui.withAlpha(accent, 0.45f * knobT)
+        // One soft knob fill and its glow; no extra highlight dot or inner ring.
+        knob.color = Ui.withAlpha(accent, 0.35f * knobT)
         canvas.drawCircle(cx, cy, knobR + 4f * dm, knob)
         knob.color = Color.WHITE
         canvas.drawCircle(cx, cy, knobR, knob)
-        knob.color = Ui.withAlpha(Color.WHITE, 0.6f)
-        canvas.drawCircle(cx - knobR * 0.28f, cy - knobR * 0.3f, knobR * 0.42f, knob)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -128,11 +127,13 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
         super.onAttachedToWindow()
         BpmPulse.register(this)
         GlassMotion.register(this)
+        EffectSurfaces.register(this)
     }
 
     override fun onDetachedFromWindow() {
         BpmPulse.unregister(this)
         GlassMotion.unregister(this)
+        EffectSurfaces.unregister(this)
         animator?.cancel()
         animator = null
         super.onDetachedFromWindow()

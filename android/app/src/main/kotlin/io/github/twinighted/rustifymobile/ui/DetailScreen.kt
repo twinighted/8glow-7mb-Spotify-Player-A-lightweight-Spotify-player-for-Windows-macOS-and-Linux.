@@ -118,7 +118,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         lpArt.topMargin = (6f * dm).toInt()
         content.addView(artBox, lpArt)
 
-        val title = TextView(context).apply {
+        val title = Ui.pulseableText(context).apply {
             text = d.title
             typeface = Ui.font(context)
             textSize = 24f

@@ -25,13 +25,22 @@ import io.github.twinighted.rustifymobile.core.AppState
  * strip behind the bar is blurred. The blur exists only while a finger is down.
  */
 class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
-    private val labels = arrayOf("Home", "Search", "Library", "Settings")
-    private val icons = arrayOf("home", "search", "library", "settings")
+    private val allLabels = arrayOf("Home", "Search", "Library", "Settings")
+    private val allIcons = arrayOf("home", "search", "library", "settings")
+    /** Screen indices shown, in order: 0 Home, 1 Search, 2 Library, 3 Settings (always on). */
+    private var screens: List<Int> = listOf(0, 1, 2, 3)
+    private val labels: List<String> get() = screens.map { allLabels[it] }
+    private val icons: List<String> get() = screens.map { allIcons[it] }
+    private var hideLabels = false
     private val dm = resources.displayMetrics.density
 
+    /** Selected position in the visible tab list. */
     var selected: Int = 0
         private set
-    var accent: Int = Ui.GREEN
+    /** Selected screen index (0..3). */
+    var selectedScreen: Int = 0
+        private set
+    var accent: Int = Ui.WHITE
     var onSelect: ((Int) -> Unit)? = null
     /** Returns a snapshot of the content strip behind this bar (same pixel size). */
     var snapshotProvider: ((Int, Int) -> Bitmap?)? = null
@@ -52,8 +61,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
     private val bubbleRect = RectF()
     private val blurRect = RectF()
 
-    private var bubbleCenterX = 0f
-    private var bubbleTargetX = 0f
+    private var bubbleCenterX = Float.NaN
+    private var bubbleTargetX = Float.NaN
     private var bubbleStretch = 1f
     private var touching = false
     private var touchStartX = 0f
@@ -99,19 +108,72 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
         invalidate()
     }
 
-    fun setSelected(index: Int, animate: Boolean) {
-        val clamped = index.coerceIn(0, labels.size - 1)
-        if (clamped == selected && bubbleTargetX != 0f) return
-        selected = clamped
+    /**
+     * Applies the bottom-bar controls and label setting. Settings (screen 3) always stays;
+     * at least one of Home/Search/Library is kept. `onSelect` receives the screen index.
+     */
+    fun setTabConfig(home: Boolean, search: Boolean, library: Boolean, hideLabelsNow: Boolean, selectedScreenIndex: Int, animate: Boolean) {
+        val next = ArrayList<Int>(4)
+        if (home) next.add(0)
+        if (search) next.add(1)
+        if (library) next.add(2)
+        next.add(3)
+        val changed = next != screens
+        screens = next
+        hideLabels = hideLabelsNow
+        selectedScreen = selectedScreenIndex.coerceIn(0, 3)
+        selected = positionForScreen(selectedScreen)
+        if (changed || width > 0) {
+            bubbleAnimator?.cancel()
+            bubbleStretch = 1f
+            requestLayout()
+            if (width > 0) {
+                val target = cellCenter(selected)
+                if (animate && changed) animateBubbleTo(target) else {
+                    bubbleTargetX = target
+                    bubbleCenterX = target
+                }
+            } else {
+                bubbleTargetX = Float.NaN
+                bubbleCenterX = Float.NaN
+            }
+            invalidate()
+        }
+    }
+
+    /** Position in the visible list for a screen index; hidden screens fall back to Library, then Settings only. */
+    private fun positionForScreen(screenIndex: Int): Int {
+        val direct = screens.indexOf(screenIndex)
+        if (direct >= 0) return direct
+        val fallbacks = if (screenIndex == 2) listOf(3) else listOf(2, 3)
+        for (f in fallbacks) {
+            val p = screens.indexOf(f)
+            if (p >= 0) return p
+        }
+        return screens.lastIndex.coerceAtLeast(0)
+    }
+
+    /** Selects the visible tab for a screen index (0..3). */
+    fun setSelectedScreen(screenIndex: Int, animate: Boolean) {
+        selectedScreen = screenIndex.coerceIn(0, 3)
+        val pos = positionForScreen(selectedScreen)
+        if (pos == selected && !bubbleTargetX.isNaN()) return
+        selected = pos
         if (width > 0) {
-            val target = cellCenter(clamped)
+            val target = cellCenter(pos)
             if (animate) animateBubbleTo(target) else {
                 bubbleTargetX = target
                 bubbleCenterX = target
                 invalidate()
             }
+        } else {
+            bubbleTargetX = Float.NaN
+            bubbleCenterX = Float.NaN
         }
     }
+
+    /** Kept for existing callers: index is the screen index. */
+    fun setSelected(index: Int, animate: Boolean) = setSelectedScreen(index, animate)
 
     private val nodeProvider = object : android.view.accessibility.AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualViewId: Int): android.view.accessibility.AccessibilityNodeInfo {
@@ -157,12 +219,13 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
 
     override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider = nodeProvider
 
-    private fun selectTabFromAccessibility(index: Int) {
-        if (index == selected) return
+    private fun selectTabFromAccessibility(position: Int) {
+        if (position !in screens.indices) return
+        selected = position
+        selectedScreen = screens[position]
+        onSelect?.invoke(selectedScreen)
         updateBarRect()
-        selected = index
-        onSelect?.invoke(index)
-        animateBubbleTo(cellCenter(index))
+        animateBubbleTo(cellCenter(position))
         sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SELECTED)
     }
 
@@ -173,12 +236,32 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        updateBarRect()
+        selected = positionForScreen(selectedScreen)
         bubbleTargetX = cellCenter(selected)
         bubbleCenterX = bubbleTargetX
         snapshot?.recycle()
         snapshot = null
         blurNode = null
         bodyShader = null
+    }
+
+    /** Keeps the bubble inside the bar and under a real tab before layout finishes. */
+    private fun ensureBubble() {
+        if (width <= 0) return
+        updateBarRect()
+        selected = positionForScreen(selectedScreen)
+        if (bubbleTargetX.isNaN() || bubbleCenterX.isNaN()) {
+            val target = cellCenter(selected)
+            bubbleTargetX = target
+            bubbleCenterX = target
+        } else {
+            val cw = cellWidth()
+            val minX = barRect.left + 4f * dm + cw / 2f
+            val maxX = barRect.right - 4f * dm - cw / 2f
+            bubbleTargetX = bubbleTargetX.coerceIn(minX, maxX)
+            bubbleCenterX = bubbleCenterX.coerceIn(minX, maxX)
+        }
     }
 
     private fun updateBarRect() {
@@ -199,6 +282,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
     private fun animateBubbleTo(target: Float) {
         bubbleAnimator?.cancel()
         bubbleTargetX = target
+        if (bubbleCenterX.isNaN()) bubbleCenterX = target
         if (!GlassMotion.transitions()) {
             // Screen transitions are off (or Animations is off): move the bubble at once.
             bubbleCenterX = target
@@ -220,6 +304,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
 
     override fun onDraw(canvas: Canvas) {
         if (width == 0) return
+        ensureBubble()
         updateBarRect()
         val r = barRect.height() / 2f
         val outline = AppState.settings.outlineOpacity
@@ -316,23 +401,27 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
         fill.shader = bodyShader
         canvas.drawRoundRect(barRect, r, r, fill)
         fill.shader = null
-        bubbleRect.set(barRect.left + 3f * dm, barRect.top + 1.5f * dm, barRect.right - 3f * dm, barRect.top + barRect.height() * 0.5f)
-        fill.shader = highlightShader
-        canvas.drawRoundRect(bubbleRect, r, r, fill)
-        fill.shader = null
-        rim.strokeWidth = 1.6f * dm
-        rim.shader = rimShader
-        canvas.drawRoundRect(barRect, r, r, rim)
-        rim.shader = null
         if (pulse > 0.01f) {
             glowPaint.color = Ui.withAlpha(accent, (0.22f * pulse).coerceIn(0f, 0.30f))
             val grow = (2f + 2.5f * pulse) * dm
             bubbleRect.set(barRect.left - grow, barRect.top - grow, barRect.right + grow, barRect.bottom + grow)
             canvas.drawRoundRect(bubbleRect, r + grow, r + grow, glowPaint)
-            rim.color = Ui.withAlpha(accent, (0.60f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.78f))
-            rim.strokeWidth = (1.6f + 1.0f * pulse) * dm
-            canvas.drawRoundRect(barRect, r, r, rim)
         }
+        // One clean bar rim; the BPM pulse only strengthens this same rim.
+        rim.strokeWidth = (1.6f + 0.8f * pulse) * dm
+        if (pulse > 0.01f) {
+            rim.shader = null
+            rim.color = Ui.mix(
+                Ui.withAlpha(Color.WHITE, (0.85f * outline).coerceIn(0f, 0.9f)),
+                Ui.withAlpha(accent, (0.65f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.78f)),
+                0.62f
+            )
+        } else {
+            rim.shader = rimShader
+        }
+        canvas.drawRoundRect(barRect, r, r, rim)
+        rim.shader = null
+        rim.color = Color.WHITE
 
         // 3) Sliding bubble (accent glass) under the active tab.
         val idleOn = GlassMotion.enabled()
@@ -391,24 +480,21 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
             clipPath.reset()
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
         }
-        bubbleRim.strokeWidth = 1.5f * dm
-        bubbleRim.shader = bubbleRimShader
+        // One clean bubble rim (no second ring or inner shimmer circle).
+        bubbleRim.strokeWidth = (1.5f + 0.6f * pulse) * dm
+        if (pulse > 0.01f) {
+            bubbleRim.shader = null
+            bubbleRim.color = Ui.mix(
+                Ui.withAlpha(Color.WHITE, (0.88f * outline).coerceIn(0f, 0.9f)),
+                Ui.withAlpha(accent, (0.55f * pulse).coerceIn(0f, 0.65f)),
+                0.5f
+            )
+        } else {
+            bubbleRim.shader = bubbleRimShader
+        }
         canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
         bubbleRim.shader = null
-        // Soft moving rim shimmer on the active tab bubble.
-        if (idleOn && GlassMotion.ripple()) {
-            val shimmer = (0.28f + 0.14f * breath) * (0.45f + glass * 0.7f)
-            val start = (((idleT * 34f) % 360f) / 360f - 0.10f + 1f) % 1f
-            val end = (start + 0.24f).coerceAtMost(1f)
-            bubbleRim.shader = SweepGradient(
-                bubbleRect.centerX(), bubbleRect.centerY(),
-                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer.coerceIn(0f, 0.5f)), Color.TRANSPARENT),
-                floatArrayOf(start.coerceIn(0f, 0.99f), ((start + end) / 2f).coerceIn(0.01f, 0.995f), end.coerceIn(0.02f, 1f))
-            )
-            bubbleRim.strokeWidth = 1.9f * dm
-            canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
-            bubbleRim.shader = null
-        }
+        bubbleRim.color = Color.WHITE
         // Expanding light ripple from the touched tab.
         if (rippleT > 0.001f && rippleT < 0.999f) {
             val rt = rippleT.coerceIn(0f, 1f)
@@ -427,17 +513,31 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
             canvas.drawRoundRect(streakX - 10f * dm, bubbleRect.top + 4f * dm, streakX + 10f * dm, bubbleRect.bottom - 4f * dm, 10f * dm, 10f * dm, glowPaint)
         }
 
-        // 4) Tabs.
-        for (i in labels.indices) {
+        // 4) Tabs. Icons and labels use the configured visible screen list.
+        for (i in screens.indices) {
             val cx = innerLeft + cw * (i + 0.5f)
             val cy = barRect.centerY()
             val isSelected = i == selected
             val iconColor = if (isSelected) Color.WHITE else Ui.withAlpha(Color.WHITE, 0.72f)
             iconPaint.color = iconColor
-            Icons.draw(canvas, icons[i], cx, cy - 9f * dm, 21f * dm, iconPaint)
-            textPaint.color = if (isSelected) Color.WHITE else Ui.withAlpha(Color.WHITE, 0.68f)
-            val baseline = cy + 19f * dm
-            canvas.drawText(labels[i], cx, baseline, textPaint)
+            val iconY = if (hideLabels) cy else cy - 9f * dm
+            Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
+            if (!hideLabels) {
+                val base = if (isSelected) Color.WHITE else Ui.withAlpha(Color.WHITE, 0.68f)
+                val s = AppState.settings
+                val pulse = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
+                textPaint.color = if (pulse > 0.01f) Ui.mix(base, Color.WHITE, 0.38f * pulse) else base
+                val baseline = cy + 19f * dm
+                if (pulse > 0.01f) {
+                    val save = canvas.save()
+                    val k = 1f + 0.05f * pulse
+                    canvas.scale(k, k, cx, baseline - 6f * dm)
+                    canvas.drawText(labels[i], cx, baseline, textPaint)
+                    canvas.restoreToCount(save)
+                } else {
+                    canvas.drawText(labels[i], cx, baseline, textPaint)
+                }
+            }
         }
     }
 
@@ -467,9 +567,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
                 endBlur()
                 val target = if (event.actionMasked == MotionEvent.ACTION_UP) tabIndexAt(event.x) else selected
                 val wasTap = Math.abs(event.x - touchStartX) < 12f * dm
-                if (target != selected && (wasTap || Math.abs(event.x - touchStartX) > 24f * dm)) {
+                if (target != selected && target in screens.indices && (wasTap || Math.abs(event.x - touchStartX) > 24f * dm)) {
                     selected = target
-                    onSelect?.invoke(target)
+                    selectedScreen = screens[target]
+                    onSelect?.invoke(selectedScreen)
                 }
                 animateBubbleTo(cellCenter(selected))
             }
@@ -529,6 +630,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
 
     private fun moveBubble(x: Float) {
         val cw = cellWidth()
+        if (cw <= 0f) return
         val minX = barRect.left + 4f * dm + cw / 2f
         val maxX = barRect.right - 4f * dm - cw / 2f
         bubbleCenterX = x.coerceIn(minX, maxX)
@@ -579,6 +681,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
         super.onAttachedToWindow()
         BpmPulse.register(this)
         GlassMotion.register(this)
+        EffectSurfaces.register(this)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -607,6 +710,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware {
     override fun onDetachedFromWindow() {
         BpmPulse.unregister(this)
         GlassMotion.unregister(this)
+        EffectSurfaces.unregister(this)
         cancelOneShotAnimators()
         super.onDetachedFromWindow()
     }

@@ -14,7 +14,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 
 class GlassSlider(context: Context) : View(context) {
     var value: Float = 0f
-    var accent: Int = Ui.GREEN
+    var accent: Int = Ui.WHITE
     var onChange: ((Float) -> Unit)? = null
     var onCommit: ((Float) -> Unit)? = null
 
@@ -70,10 +70,12 @@ class GlassSlider(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this)
+        EffectSurfaces.register(this)
     }
 
     override fun onDetachedFromWindow() {
         BpmPulse.unregister(this)
+        EffectSurfaces.unregister(this)
         super.onDetachedFromWindow()
     }
 

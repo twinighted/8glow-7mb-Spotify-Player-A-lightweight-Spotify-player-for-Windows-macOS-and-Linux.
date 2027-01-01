@@ -1,5 +1,6 @@
 package io.github.twinighted.rustifymobile.core
 
+import android.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -117,10 +118,49 @@ data class Settings(
     val animTransitions: Boolean = true,
     val animWash: Boolean = true,
     val animSpeed: Float = 1.0f,
-    val cacheLimitMb: Int = 512
+    val cacheLimitMb: Int = 512,
+    /** "song" follows the artwork palette; "custom" uses one fixed colour. */
+    val pulseMode: String = "song",
+    /** Custom accent colour in #RRGGBB form. */
+    val customColor: String = "#FF5FA2",
+    /** Brightness of button and card outlines (0..1). */
+    val outlineOpacity: Float = 0.55f,
+    val pulseLyrics: Boolean = true,
+    val pulseAllText: Boolean = false,
+    val pulseThumbnail: Boolean = true,
+    /** Soft haptic tick in time with the pulse (off by default). */
+    val pulseHaptic: Boolean = false,
+    val hideTabLabels: Boolean = false,
+    val weatherShader: Boolean = false,
+    val weatherType: String = "off",
+    val weatherSakuraTree: Boolean = true,
+    val weatherDirection: String = "top",
+    val weatherSpeed: Float = 1f,
+    val weatherOpacity: Float = 0.85f,
+    val weatherIntensity: Float = 0.6f,
+    val weatherWetGlass: Boolean = true,
+    val weatherPile: Boolean = true,
+    val weatherLightning: Boolean = true,
+    val weatherSunMoon: Boolean = true,
+    val weatherFog: Boolean = true,
+    val weatherSongPetals: Boolean = true,
+    val volumeNormalise: Boolean = false,
+    val offlineMode: Boolean = false,
+    val discordStatus: Boolean = false,
+    val discordAppId: String = "",
+    val tabHome: Boolean = true,
+    val tabSearch: Boolean = true,
+    val tabLibrary: Boolean = true,
+    val setupGuideDone: Boolean = false
 ) {
-    /** Derived rim strength: no separate setting, it follows the transparency value. */
-    val outlineOpacity: Float get() = (0.35f + glassOpacity * 0.55f).coerceIn(0f, 0.9f)
+    /** Accent used for labels, outlines and glass when no song colour applies. */
+    fun accentColor(fallback: Int): Int {
+        if (pulseMode == "custom") {
+            val parsed = runCatching { Color.parseColor(customColor) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return fallback
+    }
 }
 
 data class SavedTokens(val access: String, val refresh: String, val expiresAtMs: Long)

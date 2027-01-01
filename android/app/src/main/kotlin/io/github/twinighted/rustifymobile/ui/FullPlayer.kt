@@ -1,12 +1,18 @@
 package io.github.twinighted.rustifymobile.ui
 
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -14,10 +20,11 @@ import android.view.ViewConfiguration
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.RustifyApp
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
@@ -26,13 +33,17 @@ import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Track
 
 /**
- * Reference-style full song player in the app's glass style: huge edge-to-edge
- * art behind the status bar fading into a misty song-colour wash, title/artist
- * with star and three-dot menu, note row, thin progress bar with times, wide
- * white transport controls, volume slider with speaker icons, and a bottom row
- * of lyrics, connect and queue. Lyrics, queue, DJ, connect and more open in a
- * rounded sheet above the player. Swipe the art left/right to change song and
- * swipe down to close the player.
+ * BitChord-style full song player in Rustify's glass style:
+ * - a clean centred cover with rounded corners and a margin on every side;
+ * - one tidy title/artist row with the favourite star on the right;
+ * - one even row of round controls (shuffle, repeat, lyrics, queue, connect, more);
+ * - a thick rounded progress bar with elapsed/remaining times under it;
+ * - a balanced transport row (previous, large play/pause, next) and a full volume slider.
+ * Everything fits on screen without scrolling the cover away.
+ *
+ * Sheets (lyrics, queue, DJ, connect, more) open over the player. Swipe the cover
+ * left/right to change song, drag down to close. Every drag follows the finger 1:1
+ * and settles with one short ease. Holding Next seeks forward while held.
  */
 class FullPlayer(
     context: Context,
@@ -42,51 +53,61 @@ class FullPlayer(
 ) : FrameLayout(context) {
     private val dm = resources.displayMetrics.density
     private val controller get() = app.controller
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val host: MainActivity? get() = context as? MainActivity
+
+    // Full-to-mini shared element motion: the big art shrinks/slides into the
+    // mini pill thumb (and back) with one animator following the finger on drag.
+    private var morphAnimator: ValueAnimator? = null
+    private var dragMorph = 0f
+    private val miniRect = RectF()
 
     private val wash = PlayerWashView(context)
-    private val heroArt = PlayerHeroArtView(context)
-    private val mainScroll = ScrollView(context).apply {
-        isFillViewport = true
-        overScrollMode = View.OVER_SCROLL_NEVER
-        isVerticalScrollBarEnabled = false
-        clipToPadding = true
-    }
-    private val column = LinearLayout(context).apply {
+    private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.START
+        gravity = Gravity.CENTER_HORIZONTAL
     }
-
-    private val titleView = TextView(context).apply {
-        typeface = Ui.font(context)
-        textSize = 25f
-        setTextColor(Color.WHITE)
-        includeFontPadding = false
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
+    private val closeBtn = GlassButton(context)
+    private val coverHost = FrameLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
+    }
+    private val coverArt = ArtView(context).apply {
+        cornerDp = 26f
+        insetDp = 8f
+        accent = Color.WHITE
+        contentDescription = "Album art"
+    }
+    private val titleView = Ui.label(context, "", 20f, Color.WHITE).apply {
         setShadowLayer(8f * dm, 0f, 2f * dm, 0x55000000)
     }
-    private val artistView = Ui.label(context, "", 14.5f, Color.WHITE, 0.78f)
+    private val artistView = Ui.label(context, "", 13f, Color.WHITE, 0.78f).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
     private val likeBtn = GlassButton(context)
-    private val moreBtn = GlassButton(context)
-    private val seek = SeekBarView(context)
-    private val elapsedView = Ui.label(context, "0:00", 12.5f, Color.WHITE, 0.8f)
-    private val remainingView = Ui.label(context, "-0:00", 12.5f, Color.WHITE, 0.8f)
+    private val seek = PlayerSeekBar(context)
+    private val elapsedView = Ui.label(context, "0:00", 12f, Color.WHITE, 0.8f)
+    private val remainingView = Ui.label(context, "-0:00", 12f, Color.WHITE, 0.8f)
     private val shuffleBtn = GlassButton(context)
     private val repeatBtn = GlassButton(context)
-    private val djBtn = GlassButton(context)
+    private val lyricsBtn = GlassButton(context)
+    private val queueBtn = GlassButton(context)
+    private val connectBtn = GlassButton(context)
+    private val moreBtn = GlassButton(context)
     private val prevBtn = GlassButton(context)
     private val playBtn = GlassButton(context)
     private val nextBtn = GlassButton(context)
     private val volumeSlider = GlassSlider(context)
-    private val noticeView = Ui.pill(context, "", Ui.GREEN, 12f).apply {
+    private val noticeView = Ui.pill(context, "", Color.WHITE, 12f).apply {
         visibility = View.GONE
         gravity = Gravity.CENTER
     }
     private val noticeHide = Runnable { noticeView.visibility = View.GONE }
-    private val bottomBar = LinearLayout(context)
-    private val lyricsBtn = GlassButton(context)
-    private val connectBtn = GlassButton(context)
-    private val queueBtn = GlassButton(context)
+    private val actionRow = LinearLayout(context)
+    private val transportRow = LinearLayout(context)
+    private val volumeRow = LinearLayout(context)
+    private val timesRow = LinearLayout(context)
 
     private val sheetScrim = FrameLayout(context)
     private val sheetCard = GlassCard(context).apply {
@@ -114,44 +135,108 @@ class FullPlayer(
         onDj = { openSheet("dj") }
     )
 
-    private var accent: Int = Ui.GREEN
+    private var accent: Int = Color.WHITE
     private var liked = false
     private var downloaded = false
     private var trackKey = ""
     private var topInsetPx = 0
     private var bottomInsetPx = 0
-    private var heroHeight = 0
     private var activePanel = ""
     private var translationOn = AppState.settings.translateLyrics
     private var lastSettingTranslate = AppState.settings.translateLyrics
 
-    // Swipe state: down closes, left/right on the art changes song.
+    // Swipe state: 1:1 drag with no jump at touch down.
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
     private var tracking = false
     private var draggingDown = false
-    private var downInArt = false
     private var horizontalDrag = false
+    private var downInArt = false
+    private var baseTranslationY = 0f
+    private var baseCoverX = 0f
+    private var dragDx = 0f
+    private var dragDy = 0f
+
+    // Hold Next to seek forward.
+    private var nextLongHold = false
+    private var nextHoldActive = false
+    private var nextHoldTarget = 0L
+    private var nextTouchDownX = 0f
+    private var nextTouchDownY = 0f
+    private val nextHoldStart = Runnable { startNextHold() }
+    private val nextSeekTick = object : Runnable {
+        override fun run() {
+            if (!nextHoldActive || !isOpen || !controller.state.isPlaying) {
+                endNextHold()
+                return
+            }
+            val dur = controller.state.track?.durationMs ?: 0L
+            if (dur <= 0) {
+                endNextHold()
+                return
+            }
+            nextHoldTarget = (nextHoldTarget + 1500L).coerceAtMost(dur)
+            seek.setProgress(nextHoldTarget, dur)
+            val shown = seek.displayPosition()
+            elapsedView.text = Json.formatTime(shown)
+            remainingView.text = "-" + Json.formatTime((dur - shown).coerceAtLeast(0))
+            controller.seekTo(nextHoldTarget)
+            if (nextHoldTarget >= dur) {
+                endNextHold()
+                return
+            }
+            mainHandler.postDelayed(this, 250L)
+        }
+    }
 
     var isOpen: Boolean = false
         private set
     var sheetOpen: Boolean = false
         private set
 
+    /** Weather pauses while a player sheet is open (it never draws over sheets). */
+    var onSheetChanged: ((Boolean) -> Unit)? = null
+
     init {
         visibility = View.GONE
         setWillNotDraw(false)
         addView(wash, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(heroArt, LayoutParams(LayoutParams.MATCH_PARENT, (320f * dm).toInt()))
-        addView(mainScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        mainScroll.addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // Top row: a small clean down button to minimise the player.
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        closeBtn.configure("chevron_down", null, 38f, false, accent, 17f)
+        closeBtn.contentDescription = "Close player"
+        closeBtn.action = { minimize() }
+        topRow.addView(closeBtn)
+        topRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        content.addView(topRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (36f * dm).toInt().coerceAtLeast((38f * dm).toInt())))
 
-        // Title and artist on the left, favourite star and three-dot menu on the right.
+        // Centred cover: the host takes the free height, the cover stays a centred square.
+        content.addView(coverHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        coverHost.addView(coverArt, FrameLayout.LayoutParams((200f * dm).toInt(), (200f * dm).toInt(), Gravity.CENTER))
+        coverHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val side = minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
+            if (side > (48f * dm).toInt()) {
+                val lp = coverArt.layoutParams
+                if (lp != null && lp.width != side) {
+                    lp.width = side
+                    lp.height = side
+                    coverArt.layoutParams = lp
+                }
+            }
+        }
+
+        // Tidy title/artist row with the favourite star on the right.
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = (4f * dm).toInt()
+            layoutParams = lp
         }
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -159,50 +244,48 @@ class FullPlayer(
         }
         titleCol.addView(titleView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         val lpArtist = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpArtist.topMargin = (2f * dm).toInt()
+        lpArtist.topMargin = (1f * dm).toInt()
         titleCol.addView(artistView, lpArtist)
         val lpTitleCol = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         lpTitleCol.setMargins(0, 0, (6f * dm).toInt(), 0)
         titleRow.addView(titleCol, lpTitleCol)
-        likeBtn.configure("star", null, 46f, false, accent, 20f)
+        likeBtn.configure("star", null, 42f, false, accent, 18f)
         likeBtn.contentDescription = "Favourite"
         likeBtn.action = { toggleLike() }
         titleRow.addView(likeBtn)
-        moreBtn.configure("more", null, 46f, false, accent, 20f)
-        moreBtn.contentDescription = "More options"
-        moreBtn.action = { openSheet("more") }
-        val lpMore = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpMore.leftMargin = (4f * dm).toInt()
-        titleRow.addView(moreBtn, lpMore)
-        column.addView(titleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        content.addView(titleRow, titleRow.layoutParams)
 
-        // Small note icon row above the progress bar: shuffle, repeat, DJ.
-        val noteRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        shuffleBtn.configure("shuffle", null, 38f, false, accent, 17f)
+        // One even row of round controls: shuffle, repeat, lyrics, queue, connect, more.
+        actionRow.orientation = LinearLayout.HORIZONTAL
+        actionRow.gravity = Gravity.CENTER
+        shuffleBtn.configure("shuffle", null, 44f, false, accent, 19f)
         shuffleBtn.contentDescription = "Shuffle"
         shuffleBtn.action = { controller.toggleShuffle() }
-        noteRow.addView(shuffleBtn)
-        repeatBtn.configure("repeat", null, 38f, false, accent, 17f)
+        repeatBtn.configure("repeat", null, 44f, false, accent, 19f)
         repeatBtn.contentDescription = "Repeat"
         repeatBtn.action = { controller.cycleRepeat() }
-        val lpRepeat = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpRepeat.leftMargin = (4f * dm).toInt()
-        noteRow.addView(repeatBtn, lpRepeat)
-        noteRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        djBtn.configure("dj", null, 38f, false, accent, 17f)
-        djBtn.contentDescription = "DJ mix"
-        djBtn.action = { openSheet("dj") }
-        val lpDj = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpDj.leftMargin = (4f * dm).toInt()
-        noteRow.addView(djBtn, lpDj)
-        val lpNote = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpNote.topMargin = (4f * dm).toInt()
-        column.addView(noteRow, lpNote)
+        lyricsBtn.configure("lyrics", null, 44f, false, accent, 20f)
+        lyricsBtn.contentDescription = "Lyrics"
+        lyricsBtn.action = { openSheet("lyrics") }
+        queueBtn.configure("queue", null, 44f, false, accent, 20f)
+        queueBtn.contentDescription = "Queue"
+        queueBtn.action = { openSheet("queue") }
+        connectBtn.configure("connect", null, 44f, false, accent, 20f)
+        connectBtn.contentDescription = "Connect to a device"
+        connectBtn.action = { openSheet("connect") }
+        moreBtn.configure("more", null, 44f, false, accent, 19f)
+        moreBtn.contentDescription = "More options"
+        moreBtn.action = { openSheet("more") }
+        for (b in arrayOf(shuffleBtn, repeatBtn, lyricsBtn, queueBtn, connectBtn, moreBtn)) {
+            val cell = FrameLayout(context)
+            cell.addView(b, FrameLayout.LayoutParams((44f * dm).toInt(), (44f * dm).toInt(), Gravity.CENTER))
+            actionRow.addView(cell, LinearLayout.LayoutParams(0, (46f * dm).toInt(), 1f))
+        }
+        val lpActions = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46f * dm).toInt())
+        lpActions.topMargin = (4f * dm).toInt()
+        content.addView(actionRow, lpActions)
 
-        // Thin rounded progress bar with elapsed time on the left and remaining on the right.
+        // Clear thick rounded progress bar with times under it.
         seek.accent = accent
         seek.contentDescription = "Playback position"
         seek.onScrub = { preview ->
@@ -215,86 +298,68 @@ class FullPlayer(
             }
         }
         seek.onSeek = { ms -> controller.seekTo(ms) }
-        val lpSeek = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpSeek.topMargin = (4f * dm).toInt()
-        column.addView(seek, lpSeek)
-        val timesRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val lpSeek = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (42f * dm).toInt())
+        lpSeek.topMargin = (2f * dm).toInt()
+        content.addView(seek, lpSeek)
+        timesRow.orientation = LinearLayout.HORIZONTAL
         elapsedView.gravity = Gravity.START
         remainingView.gravity = Gravity.END
         val lpElapsed = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpElapsed.setMargins((4f * dm).toInt(), 0, 0, 0)
+        lpElapsed.setMargins((8f * dm).toInt(), 0, 0, 0)
         timesRow.addView(elapsedView, lpElapsed)
         val lpRemaining = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpRemaining.setMargins(0, 0, (4f * dm).toInt(), 0)
+        lpRemaining.setMargins(0, 0, (8f * dm).toInt(), 0)
         timesRow.addView(remainingView, lpRemaining)
-        column.addView(timesRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val lpTimes = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpTimes.topMargin = (-4f * dm).toInt().coerceAtLeast((-10f * dm).toInt())
+        content.addView(timesRow, lpTimes)
 
-        // Inline notices (end of queue, like/download feedback) push the layout, never cover it.
         val lpNotice = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpNotice.gravity = Gravity.CENTER_HORIZONTAL
-        lpNotice.topMargin = (8f * dm).toInt()
-        column.addView(noticeView, lpNotice)
+        lpNotice.topMargin = (2f * dm).toInt()
+        content.addView(noticeView, lpNotice)
 
-        // Big centred white transport controls, spaced wide on the wash.
-        val controls = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        prevBtn.configure("prev", null, 62f, false, accent, 27f)
+        // Balanced transport row: previous, large play/pause, next.
+        transportRow.orientation = LinearLayout.HORIZONTAL
+        transportRow.gravity = Gravity.CENTER
+        prevBtn.configure("prev", null, 54f, false, accent, 24f)
         prevBtn.contentDescription = "Previous song"
         prevBtn.action = { controller.previous() }
-        playBtn.configure("play", null, 92f, true, accent, 36f)
+        playBtn.configure("play", null, 82f, true, accent, 32f)
         playBtn.contentDescription = "Play or pause"
         playBtn.action = { controller.togglePlay() }
-        nextBtn.configure("next", null, 62f, false, accent, 27f)
+        nextBtn.configure("next", null, 54f, false, accent, 24f)
         nextBtn.contentDescription = "Next song"
-        nextBtn.action = { controller.next() }
+        nextBtn.action = { if (!nextLongHold) controller.next() }
+        setupNextButton()
         val lpPrev = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpPrev.rightMargin = (30f * dm).toInt()
-        controls.addView(prevBtn, lpPrev)
-        controls.addView(playBtn)
+        lpPrev.rightMargin = (26f * dm).toInt()
+        transportRow.addView(prevBtn, lpPrev)
+        transportRow.addView(playBtn)
         val lpNext = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpNext.leftMargin = (30f * dm).toInt()
-        controls.addView(nextBtn, lpNext)
-        val lpControls = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpControls.topMargin = (22f * dm).toInt()
-        column.addView(controls, lpControls)
+        lpNext.leftMargin = (26f * dm).toInt()
+        transportRow.addView(nextBtn, lpNext)
+        val lpTransport = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (82f * dm).toInt())
+        lpTransport.gravity = Gravity.CENTER_HORIZONTAL
+        lpTransport.topMargin = (6f * dm).toInt()
+        content.addView(transportRow, lpTransport)
 
-        // Volume slider with speaker icons at both ends.
-        val volumeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        // Volume slider with speaker icons at both ends, fully visible.
+        volumeRow.orientation = LinearLayout.HORIZONTAL
+        volumeRow.gravity = Gravity.CENTER_VERTICAL
         volumeRow.addView(SpeakerIcon(context, "speaker"))
         volumeSlider.accent = accent
         volumeSlider.contentDescription = "Volume"
         volumeSlider.onCommit = { v -> controller.setVolume(v) }
-        val lpVol = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpVol.setMargins((4f * dm).toInt(), 0, (4f * dm).toInt(), 0)
+        val lpVol = LinearLayout.LayoutParams(0, (42f * dm).toInt(), 1f)
+        lpVol.setMargins((2f * dm).toInt(), 0, (2f * dm).toInt(), 0)
         volumeRow.addView(volumeSlider, lpVol)
         volumeRow.addView(SpeakerIcon(context, "speaker_high"))
-        val lpVolume = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpVolume.topMargin = (20f * dm).toInt()
-        column.addView(volumeRow, lpVolume)
+        val lpVolume = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (42f * dm).toInt())
+        lpVolume.topMargin = (2f * dm).toInt()
+        content.addView(volumeRow, lpVolume)
 
-        // Bottom row of three icons: lyrics, connect to device, queue.
-        bottomBar.orientation = LinearLayout.HORIZONTAL
-        bottomBar.gravity = Gravity.CENTER
-        lyricsBtn.configure("lyrics", null, 56f, false, accent, 24f)
-        lyricsBtn.contentDescription = "Lyrics"
-        lyricsBtn.action = { openSheet("lyrics") }
-        bottomBar.addView(lyricsBtn)
-        connectBtn.configure("connect", null, 56f, false, accent, 24f)
-        connectBtn.contentDescription = "Connect to a device"
-        connectBtn.action = { openSheet("connect") }
-        val lpConnect = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpConnect.setMargins((34f * dm).toInt(), 0, (34f * dm).toInt(), 0)
-        bottomBar.addView(connectBtn, lpConnect)
-        queueBtn.configure("queue", null, 56f, false, accent, 24f)
-        queueBtn.contentDescription = "Queue"
-        queueBtn.action = { openSheet("queue") }
-        bottomBar.addView(queueBtn)
-        addView(bottomBar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL })
+        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // Rounded panel sheet with drag handle and scrim.
         sheetScrim.setBackgroundColor(0x99000000.toInt())
@@ -304,7 +369,7 @@ class FullPlayer(
         sheetScrim.visibility = View.GONE
 
         val sheetRoot = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        var handleDownRawY = 0f
+        var handleGrabOffset = 0f
         var handleDragging = false
         val handleArea = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -313,25 +378,25 @@ class FullPlayer(
             contentDescription = "Close panel"
             setOnClickListener { closeSheet() }
             setOnTouchListener { _, ev ->
+                val maxY = sheetCard.height.coerceAtLeast(1).toFloat()
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        handleDownRawY = ev.rawY
+                        handleGrabOffset = sheetCard.translationY - ev.rawY
                         handleDragging = false
                         false
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dy = ev.rawY - handleDownRawY
-                        if (!handleDragging && dy > touchSlop) {
+                        val target = (ev.rawY + handleGrabOffset).coerceIn(0f, maxY)
+                        if (!handleDragging && Math.abs(target - 0f) > touchSlop && target > sheetCard.translationY + touchSlop) {
                             handleDragging = true
                             sheetCard.animate().cancel()
                             sheetScrim.animate().cancel()
-                            sheetCard.translationY = 0f
                         }
                         if (handleDragging) {
-                            val clamped = dy.coerceAtLeast(0f)
-                            sheetCard.translationY = clamped
+                            // 1:1 with the finger; no snap to zero at the start.
+                            sheetCard.translationY = target
                             val h = sheetCard.height.coerceAtLeast(1)
-                            sheetScrim.alpha = (1f - clamped / (h * 0.65f)).coerceIn(0.3f, 1f)
+                            sheetScrim.alpha = (1f - target / (h * 0.65f)).coerceIn(0.3f, 1f)
                             true
                         } else false
                     }
@@ -342,8 +407,9 @@ class FullPlayer(
                             if (ev.actionMasked == MotionEvent.ACTION_UP && dy > 96f * dm) {
                                 closeSheet()
                             } else {
-                                sheetCard.animate().translationY(0f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
-                                sheetScrim.animate().alpha(1f).setDuration(170L).start()
+                                sheetCard.animate().translationY(0f).setDuration(if (GlassMotion.transitions()) GlassMotion.duration(170L) else 0L)
+                                    .setInterpolator(DecelerateInterpolator()).start()
+                                sheetScrim.animate().alpha(1f).setDuration(if (GlassMotion.transitions()) GlassMotion.duration(170L) else 0L).start()
                             }
                             true
                         } else false
@@ -375,9 +441,60 @@ class FullPlayer(
         applyInsets()
     }
 
+    /** Hold Next: after a short hold, seek forward while the finger stays down; a short tap skips. */
+    private fun setupNextButton() {
+        nextBtn.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    nextTouchDownX = ev.x
+                    nextTouchDownY = ev.y
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    if (controller.state.isPlaying) mainHandler.postDelayed(nextHoldStart, 360L)
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!nextHoldActive && Math.abs(ev.x - nextTouchDownX) + Math.abs(ev.y - nextTouchDownY) > touchSlop) {
+                        mainHandler.removeCallbacks(nextHoldStart)
+                    }
+                    false
+                }
+                MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    if (nextHoldActive) {
+                        endNextHold()
+                        // Keep the flag until the button's own click handler has run, then clear it.
+                        v.post { nextLongHold = false }
+                    } else {
+                        nextLongHold = false
+                    }
+                    false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(nextHoldStart)
+                    endNextHold()
+                    v.post { nextLongHold = false }
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startNextHold() {
+        if (!isOpen || !controller.state.isPlaying || controller.state.track == null) return
+        nextHoldActive = true
+        nextLongHold = true
+        nextHoldTarget = controller.positionMs()
+        mainHandler.removeCallbacks(nextSeekTick)
+        nextSeekTick.run()
+    }
+
+    private fun endNextHold() {
+        nextHoldActive = false
+        mainHandler.removeCallbacks(nextSeekTick)
+    }
+
     private fun applyInsets() {
-        heroArt.topInsetPx = topInsetPx
-        heroArt.invalidate()
         updateLayoutMetrics()
     }
 
@@ -389,26 +506,13 @@ class FullPlayer(
     }
 
     private fun updateLayoutMetrics() {
-        if (width <= 0 || height <= 0) return
-        val maxH = (height * 0.64f).toInt()
-        val minH = minOf((180f * dm).toInt(), height / 2)
-        val want = minOf(width, maxH).coerceAtLeast(minH)
-        if (want != heroHeight) {
-            heroHeight = want
-            (heroArt.layoutParams as? LayoutParams)?.let {
-                it.height = want
-                heroArt.layoutParams = it
-            }
-        }
-        mainScroll.clipToPadding = true
-        mainScroll.setPadding(0, (heroHeight - (16f * dm).toInt()).coerceAtLeast(0), 0, 0)
-        column.setPadding((22f * dm).toInt(), (6f * dm).toInt(), (22f * dm).toInt(), bottomInsetPx + (104f * dm).toInt())
-        (bottomBar.layoutParams as? LayoutParams)?.let {
-            it.setMargins((18f * dm).toInt(), 0, (18f * dm).toInt(), bottomInsetPx + (10f * dm).toInt())
-            bottomBar.layoutParams = it
+        if (width <= 0 || height <= 0) {
+            content.setPadding((18f * dm).toInt(), topInsetPx + (2f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (6f * dm).toInt())
+        } else {
+            content.setPadding((18f * dm).toInt(), topInsetPx + (2f * dm).toInt(), (18f * dm).toInt(), bottomInsetPx + (6f * dm).toInt())
         }
         (sheetCard.layoutParams as? LayoutParams)?.let {
-            it.setMargins((8f * dm).toInt(), topInsetPx + (38f * dm).toInt(), (8f * dm).toInt(), bottomInsetPx + (8f * dm).toInt())
+            it.setMargins((8f * dm).toInt(), topInsetPx + (18f * dm).toInt(), (8f * dm).toInt(), bottomInsetPx + (8f * dm).toInt())
             sheetCard.layoutParams = it
         }
     }
@@ -428,10 +532,10 @@ class FullPlayer(
             lastSettingTranslate = AppState.settings.translateLyrics
             translationOn = lastSettingTranslate
         }
-        // Art loads and the idle animation runs only while the player is actually open.
+        // Art and wash are bound only while the player is actually open.
         if (isOpen) {
             wash.setTrack(t, accent)
-            heroArt.setTrack(t, accent)
+            coverArt.setTrack(t, accent)
         }
         titleView.text = t?.title ?: "Nothing playing"
         artistView.text = t?.artist ?: "Choose a song to begin."
@@ -450,7 +554,6 @@ class FullPlayer(
                 }
             }
         }
-        // Hidden panels keep no rows or views up to date; the open sheet is bound lazily.
         if (sheetOpen) {
             when (activePanel) {
                 "lyrics" -> bindLyrics()
@@ -463,29 +566,39 @@ class FullPlayer(
         onProgress()
     }
 
-    /** Song palette accent; green only shows when nothing is playing. */
-    private fun resolveAccent(t: Track?): Int = if (t != null) ImageLoader.accentFor(t) else Ui.GREEN
+    /** Song palette accent; neutral white when nothing is playing. */
+    private fun resolveAccent(t: Track?): Int {
+        if (t == null) return Color.WHITE
+        val s = AppState.settings
+        if (s.pulseMode == "custom") {
+            runCatching { Color.parseColor(s.customColor) }.getOrNull()?.let { return it }
+        }
+        return ImageLoader.accentFor(t)
+    }
 
     private fun applyAccent() {
+        closeBtn.setAccentColor(accent)
         likeBtn.setAccentColor(accent)
-        moreBtn.setAccentColor(accent)
         seek.accent = accent
         shuffleBtn.setAccentColor(accent)
         repeatBtn.setAccentColor(accent)
-        djBtn.setAccentColor(accent)
+        lyricsBtn.setAccentColor(accent)
+        queueBtn.setAccentColor(accent)
+        connectBtn.setAccentColor(accent)
+        moreBtn.setAccentColor(accent)
         prevBtn.setAccentColor(accent)
         playBtn.setAccentColor(accent)
         nextBtn.setAccentColor(accent)
         volumeSlider.accent = accent
         volumeSlider.invalidate()
-        lyricsBtn.setAccentColor(accent)
-        connectBtn.setAccentColor(accent)
-        queueBtn.setAccentColor(accent)
+        coverArt.accent = accent
+        coverArt.invalidate()
         sheetCard.applyAccent(accent)
         djPanel.applyAccent(accent)
+        noticeView.setTextColor(Ui.withAlpha(accent, 0.95f))
     }
 
-    /** Shows a small inline notice under the times; it pushes the layout and never overlaps. */
+    /** Shows a small inline notice; it pushes the layout and never overlaps the controls. */
     fun showNotice(message: String) {
         if (message.isEmpty() || !isOpen) return
         noticeView.text = message
@@ -509,6 +622,7 @@ class FullPlayer(
         repeatBtn.invalidate()
         updateVolume()
         if (isOpen) wash.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
+        if (!s.isPlaying) endNextHold()
         if (sheetOpen && activePanel == "connect") connectPanel.bind()
     }
 
@@ -522,6 +636,7 @@ class FullPlayer(
         val t = s.track ?: run {
             elapsedView.text = "0:00"
             remainingView.text = "-0:00"
+            seek.setProgress(0L, 0L)
             return
         }
         val dur = t.durationMs
@@ -534,7 +649,6 @@ class FullPlayer(
     }
 
     fun onLyricsChanged() {
-        // Only build lyric rows while the lyrics sheet is actually open.
         if (isOpen && sheetOpen && activePanel == "lyrics") bindLyrics()
     }
 
@@ -552,7 +666,6 @@ class FullPlayer(
         translationOn = !translationOn
         val lyr = controller.lyrics
         if (translationOn && (lyr == null || !lyr.hasTranslation)) {
-            // Ask the Rust core for the English translation (cached per song, no Premium needed).
             controller.reloadLyrics(true, force = true)
         } else {
             bindLyrics()
@@ -638,20 +751,20 @@ class FullPlayer(
         sheetOpen = true
         activePanel = panel
         applyPanelVisibility()
-        bottomBar.visibility = View.INVISIBLE
+        onSheetChanged?.invoke(true)
         bindPanel(panel)
         sheetScrim.animate().cancel()
         sheetCard.animate().cancel()
         if (!already) {
+            val h = sheetCard.height.coerceAtLeast((560f * dm).toInt()).toFloat()
             sheetScrim.alpha = 0f
             sheetScrim.visibility = View.VISIBLE
-            sheetCard.translationY = 760f * dm
+            sheetCard.translationY = h
             sheetCard.visibility = View.VISIBLE
             val on = GlassMotion.transitions()
             sheetScrim.animate().alpha(1f).setDuration(if (on) GlassMotion.duration(200L) else 0L).start()
             sheetCard.animate().translationY(0f).setDuration(if (on) GlassMotion.duration(270L) else 0L).setInterpolator(DecelerateInterpolator()).start()
         } else {
-            // Switching panels during the opening animation must not freeze the sheet half-open.
             sheetScrim.visibility = View.VISIBLE
             sheetScrim.alpha = 1f
             sheetCard.visibility = View.VISIBLE
@@ -664,17 +777,18 @@ class FullPlayer(
         sheetOpen = false
         activePanel = ""
         applyPanelVisibility()
-        bottomBar.visibility = View.VISIBLE
+        onSheetChanged?.invoke(false)
         sheetCard.animate().cancel()
         sheetScrim.animate().cancel()
         val on = GlassMotion.transitions()
+        val h = sheetCard.height.coerceAtLeast((560f * dm).toInt()).toFloat()
         sheetScrim.animate().alpha(0f).setDuration(if (on) GlassMotion.duration(180L) else 0L).withEndAction {
             if (!sheetOpen) {
                 sheetScrim.visibility = View.GONE
                 sheetScrim.alpha = 1f
             }
         }.start()
-        sheetCard.animate().translationY(760f * dm).setDuration(if (on) GlassMotion.duration(210L) else 0L).setInterpolator(AccelerateInterpolator()).withEndAction {
+        sheetCard.animate().translationY(h).setDuration(if (on) GlassMotion.duration(210L) else 0L).setInterpolator(AccelerateInterpolator()).withEndAction {
             if (!sheetOpen) {
                 sheetCard.visibility = View.GONE
                 sheetCard.translationY = 0f
@@ -691,11 +805,11 @@ class FullPlayer(
     }
 
     private fun closeSheetImmediate() {
-        // Always cancel any in-flight open/close animation, even if sheetOpen is already false.
+        val wasOpen = sheetOpen
         sheetOpen = false
         activePanel = ""
         applyPanelVisibility()
-        bottomBar.visibility = View.VISIBLE
+        if (wasOpen) onSheetChanged?.invoke(false)
         sheetCard.animate().cancel()
         sheetScrim.animate().cancel()
         sheetScrim.visibility = View.GONE
@@ -705,108 +819,263 @@ class FullPlayer(
         lyricsPanel.clearRows()
     }
 
-    // ---- Open / minimize (art grows in / shrinks back, wash fades to song colour) ----
+    // ---- Open / minimize (BitChord art grow/shrink and wash fade) ----
 
-    private fun cancelMotion() {
+    private fun cancelAllMotion() {
+        morphAnimator?.cancel()
+        morphAnimator = null
         animate().cancel()
         wash.animate().cancel()
-        heroArt.animate().cancel()
-        mainScroll.animate().cancel()
-        bottomBar.animate().cancel()
+        coverArt.animate().cancel()
+        content.animate().cancel()
+        sheetCard.animate().cancel()
+        sheetScrim.animate().cancel()
     }
 
-    private fun resetArtTransform() {
-        heroArt.scaleX = 1f
-        heroArt.scaleY = 1f
-        heroArt.alpha = 1f
-        heroArt.translationX = 0f
-        heroArt.translationY = 0f
-        heroArt.rotation = 0f
+    /**
+     * Target transform for the cover art to land exactly on the mini pill thumb.
+     * Returns null when no mini bar is ready (first open, no track).
+     */
+    private fun miniMorphTarget(assumeRootY: Float, out: FloatArray): Boolean {
+        val h = host ?: return false
+        if (!h.miniThumbRectInWindow(miniRect)) return false
+        if (coverArt.width <= 0 || coverArt.height <= 0 || coverHost.width <= 0) return false
+        val loc = IntArray(2)
+        coverHost.getLocationInWindow(loc)
+        // getLocationInWindow includes this view's current translationY. Subtract it
+        // to get the untranslated layout centre, then aim for the root position the
+        // motion will settle at (assumeRootY = 0 when closing, current drag offset
+        // while the finger holds the player down).
+        val baseCx = loc[0] + coverArt.left + coverArt.width / 2f
+        val baseCy = loc[1] + coverArt.top + coverArt.height / 2f - translationY
+        val targetCx = miniRect.centerX()
+        val targetCy = miniRect.centerY()
+        // At the end the inset is 0 and the whole view lands on the mini thumb.
+        val targetScale = (miniRect.width() / coverArt.width).coerceIn(0.08f, 1f)
+        out[0] = targetScale
+        out[1] = targetCx - baseCx
+        out[2] = targetCy - baseCy - assumeRootY
+        // View-space corner that becomes the mini thumb's 12 dp corner after scaling.
+        out[3] = 12f / targetScale
+        return true
+    }
+
+    /**
+     * Fade or slide every full-player control except the cover art. Keeping the
+     * cover out of the fading group is what lets the art itself shrink and slide
+     * into the mini pill without ever turning transparent.
+     */
+    private fun setControlsState(alphaValue: Float, translationYPx: Float) {
+        val a = alphaValue.coerceIn(0f, 1f)
+        content.alpha = 1f
+        content.translationY = 0f
+        for (i in 0 until content.childCount) {
+            val child = content.getChildAt(i)
+            if (child === coverHost) continue
+            child.alpha = a
+            child.translationY = translationYPx
+        }
+    }
+
+    private fun controlsAlpha(): Float {
+        for (i in 0 until content.childCount) {
+            val child = content.getChildAt(i)
+            if (child !== coverHost) return child.alpha
+        }
+        return 1f
+    }
+
+    private fun controlsTranslationY(): Float {
+        for (i in 0 until content.childCount) {
+            val child = content.getChildAt(i)
+            if (child !== coverHost) return child.translationY
+        }
+        return 0f
+    }
+
+    private fun resetMorphVisuals() {
+        coverArt.scaleX = 1f
+        coverArt.scaleY = 1f
+        coverArt.translationX = 0f
+        coverArt.translationY = 0f
+        coverArt.alpha = 1f
+        coverArt.rotation = 0f
+        coverArt.insetDp = 8f
+        coverArt.cornerDp = 26f
+        wash.alpha = 1f
+        setControlsState(1f, 0f)
+    }
+
+    private fun resetTransforms() {
+        translationY = 0f
+        alpha = 1f
+        coverArt.scaleX = 1f
+        coverArt.scaleY = 1f
+        coverArt.alpha = 1f
+        coverArt.translationX = 0f
+        coverArt.translationY = 0f
+        coverArt.rotation = 0f
+        coverArt.insetDp = 8f
+        coverArt.cornerDp = 26f
+        wash.alpha = 1f
         wash.translationX = 0f
-        mainScroll.translationX = 0f
+        setControlsState(1f, 0f)
     }
 
     fun open() {
         if (isOpen) return
         isOpen = true
         visibility = View.VISIBLE
-        mainScroll.scrollTo(0, 0)
         closeSheetImmediate()
+        cancelAllMotion()
+        resetTransforms()
+        // Hold the first frame invisible until startOpenMotion applies the pill target,
+        // so a full-size player never flashes for one frame before the morph.
+        wash.alpha = 0f
+        coverArt.alpha = 0f
+        setControlsState(0f, 18f * dm)
+        endNextHold()
+        nextLongHold = false
         bindTrack()
         controller.loadQueue()
-        cancelMotion()
-        translationY = 0f
-        alpha = 1f
-        mainScroll.translationX = 0f
-        wash.translationX = 0f
-        if (width <= 0) {
-            // First open: the player was GONE and has no size yet. Prepare the hidden state and
-            // start the motion after layout so the art grows around its real centre.
-            if (GlassMotion.transitions()) {
-                heroArt.scaleX = 0.70f
-                heroArt.scaleY = 0.70f
-                heroArt.alpha = 0f
-                heroArt.translationY = 30f * dm
-                heroArt.rotation = 0f
-                wash.alpha = 0f
-                mainScroll.alpha = 0f
-                mainScroll.translationY = 34f * dm
-                bottomBar.alpha = 0f
-            } else {
-                wash.alpha = 1f
+        post {
+            if (!isOpen) return@post
+            val w = (if (width > 0) width else resources.displayMetrics.widthPixels).coerceAtLeast(1)
+            val h = (if (height > 0) height else resources.displayMetrics.heightPixels).coerceAtLeast(1)
+            coverArt.pivotX = coverArt.width / 2f
+            coverArt.pivotY = coverArt.height / 2f
+            if (coverArt.width <= 0) {
+                coverArt.pivotX = w / 2f
+                coverArt.pivotY = h * 0.36f
             }
-            post { if (isOpen) startOpenMotion() }
-            return
+            startOpenMotion()
         }
-        startOpenMotion()
     }
 
     private fun startOpenMotion() {
         if (!isOpen) return
         val on = GlassMotion.transitions()
-        val hero = heroArt
-        hero.pivotX = (if (hero.width > 0) hero.width else width.coerceAtLeast(1)) / 2f
-        hero.pivotY = if (hero.height > 0) hero.height * 0.42f
-            else (if (heroHeight > 0) heroHeight else (300f * dm).toInt()).toFloat() * 0.42f
-        wash.alpha = if (on) 0f else 1f
-        val artDur = GlassMotion.duration(460L)
-        val fadeDur = GlassMotion.duration(360L)
-        if (on) {
-            hero.scaleX = 0.70f
-            hero.scaleY = 0.70f
-            hero.alpha = 0f
-            hero.translationY = 30f * dm
-            hero.rotation = 0f
-            wash.animate().alpha(1f).setDuration(GlassMotion.duration(420L)).setInterpolator(DecelerateInterpolator()).start()
-            hero.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(0f)
-                .setDuration(artDur).setInterpolator(OvershootInterpolator(0.9f)).start()
-            mainScroll.alpha = 0f
-            mainScroll.translationY = 34f * dm
-            mainScroll.animate().alpha(1f).translationY(0f).setDuration(fadeDur).setStartDelay(GlassMotion.duration(70L)).setInterpolator(DecelerateInterpolator()).start()
-            bottomBar.alpha = 0f
-            bottomBar.animate().alpha(1f).setDuration(fadeDur).setStartDelay(GlassMotion.duration(140L)).start()
-        } else {
-            resetArtTransform()
-            wash.alpha = 1f
-            mainScroll.alpha = 1f
-            mainScroll.translationY = 0f
-            bottomBar.alpha = 1f
+        cancelAllMotion()
+        translationY = 0f
+        alpha = 1f
+        if (!on) {
+            resetTransforms()
+            resetMorphVisuals()
+            host?.onPlayerOpened()
+            host?.onArtMorphEnd()
+            return
         }
+        // If there is a song and a laid-out mini bar, the full art grows out of
+        // the mini pill thumb (shared element motion) instead of popping in.
+        val target = FloatArray(4)
+        if (controller.state.track != null && miniMorphTarget(0f, target)) {
+            resetTransforms()
+            // Opening starts with the full pill visible at the thumb (progress 1)
+            // and the cover already at the mini thumb size/corners, so the very
+            // first drawn frame matches the pill and no full player can flash.
+            host?.onArtMorphStart(1f)
+            coverArt.pivotX = coverArt.width / 2f
+            coverArt.pivotY = coverArt.height / 2f
+            coverArt.scaleX = target[0]
+            coverArt.scaleY = target[0]
+            coverArt.translationX = target[1]
+            coverArt.translationY = target[2]
+            coverArt.alpha = 1f
+            coverArt.rotation = 0f
+            coverArt.insetDp = 0f
+            coverArt.cornerDp = target[3]
+            wash.alpha = 0f
+            setControlsState(0f, 18f * dm)
+            val dur = morphDuration()
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = dur
+                interpolator = DecelerateInterpolator(1.4f)
+                addUpdateListener { va ->
+                    if (!isOpen) return@addUpdateListener
+                    val p = va.animatedValue as Float
+                    val cp = p.coerceIn(0f, 1f)
+                    val eased = 1f - (1f - cp) * (1f - cp)
+                    coverArt.pivotX = coverArt.width / 2f
+                    coverArt.pivotY = coverArt.height / 2f
+                    coverArt.scaleX = target[0] + (1f - target[0]) * eased
+                    coverArt.scaleY = coverArt.scaleX
+                    coverArt.translationX = target[1] * (1f - eased)
+                    coverArt.translationY = target[2] * (1f - eased)
+                    coverArt.alpha = 1f
+                    coverArt.insetDp = 8f * eased
+                    coverArt.cornerDp = 26f + (target[3] - 26f) * (1f - eased)
+                    wash.alpha = (cp * 1.15f).coerceIn(0f, 1f)
+                    val c = ((cp - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                    setControlsState(c, (1f - c) * 18f * dm)
+                    host?.onArtMorphProgress(1f - eased)
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (morphAnimator === animation) morphAnimator = null
+                        if (!isOpen) return
+                        resetMorphVisuals()
+                        translationY = 0f
+                        alpha = 1f
+                        host?.onPlayerOpened()
+                        host?.onArtMorphEnd()
+                    }
+                })
+                start()
+            }
+            morphAnimator = anim
+            return
+        }
+        coverArt.animate().cancel()
+        wash.animate().cancel()
+        content.animate().cancel()
+        coverArt.scaleX = 0.92f
+        coverArt.scaleY = 0.92f
+        coverArt.alpha = 1f
+        coverArt.translationY = 0f
+        coverArt.rotation = 0f
+        wash.alpha = 0f
+        setControlsState(0f, 18f * dm)
+        val grow = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = morphDuration()
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { va ->
+                val p = (va.animatedValue as Float).coerceIn(0f, 1f)
+                val over = 1f + 0.04f * Math.sin(p * Math.PI).toFloat()
+                coverArt.scaleX = 0.92f + 0.08f * p * over
+                coverArt.scaleY = coverArt.scaleX
+                coverArt.alpha = 1f
+                coverArt.translationY = 0f
+                wash.alpha = (p * 1.2f).coerceIn(0f, 1f)
+                val c = ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                setControlsState(c, (1f - c) * 18f * dm)
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (morphAnimator === animation) morphAnimator = null
+                    if (!isOpen) return
+                    resetTransforms()
+                    host?.onPlayerOpened()
+                    host?.onArtMorphEnd()
+                }
+            })
+            start()
+        }
+        morphAnimator = grow
+    }
+
+    private fun morphDuration(): Long {
+        // 300 ms base, kept in the 250..350 ms window the close/open motion asks for.
+        return GlassMotion.duration(300L).coerceIn(250L, 350L)
     }
 
     private fun finishMinimize() {
         if (isOpen) return
-        cancelMotion()
-        resetArtTransform()
-        translationY = 0f
-        alpha = 1f
-        mainScroll.alpha = 1f
-        mainScroll.translationY = 0f
-        bottomBar.alpha = 1f
-        wash.alpha = 1f
+        cancelAllMotion()
+        resetTransforms()
         visibility = View.GONE
         wash.release()
-        heroArt.release()
+        coverArt.setTrack(null, Color.WHITE)
+        host?.onArtMorphEnd()
     }
 
     fun minimize() {
@@ -815,28 +1084,104 @@ class FullPlayer(
         draggingDown = false
         horizontalDrag = false
         tracking = false
+        endNextHold()
+        nextLongHold = false
         hideNotice()
         closeSheetImmediate()
-        // Restore the header/tab chrome underneath while the art shrinks back and the sheet drops away.
+        // Start the shared art-to-mini morph before chrome appears so the pill can
+        // form around the arriving cover without a crossfade pop.
+        val target = FloatArray(4)
+        // Final target assumes the root translation settles back to 0, so the art
+        // lands exactly on the mini thumb even after a finger drag moved the sheet.
+        val canMorph = GlassMotion.transitions() && controller.state.track != null && miniMorphTarget(0f, target)
+        if (canMorph) host?.onArtMorphStart(dragMorph)
         onMinimize()
-        cancelMotion()
+        cancelAllMotion()
         if (!GlassMotion.transitions()) {
             finishMinimize()
             return
         }
-        val dur = GlassMotion.duration(240L)
-        heroArt.animate().scaleX(0.76f).scaleY(0.76f).alpha(0f).translationY(22f * dm)
-            .setDuration(GlassMotion.duration(270L)).setInterpolator(AccelerateInterpolator()).start()
-        mainScroll.animate().alpha(0f).translationY(16f * dm).setDuration(dur).setInterpolator(AccelerateInterpolator()).start()
-        bottomBar.animate().alpha(0f).setDuration(dur).start()
-        wash.animate().alpha(0f).setDuration(dur).start()
-        val distance = (if (height > 0) height * 0.10f else 90f * dm).coerceAtLeast(40f * dm)
-        animate().translationY(distance).alpha(0f).setDuration(dur).setInterpolator(AccelerateInterpolator())
-            .withEndAction { if (!isOpen) finishMinimize() }.start()
+        if (!canMorph) {
+            // No mini target ready: fade the wash and every control except the cover
+            // art, and shrink the art slightly. The cover stays fully opaque.
+            val dur = morphDuration()
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = dur
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { va ->
+                    val q = (va.animatedValue as Float).coerceIn(0f, 1f)
+                    coverArt.scaleX = 1f - 0.12f * q
+                    coverArt.scaleY = coverArt.scaleX
+                    coverArt.alpha = 1f
+                    coverArt.translationX = 0f
+                    coverArt.translationY = 0f
+                    wash.alpha = 1f - q
+                    setControlsState(1f - q, 14f * dm * q)
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (morphAnimator === animation) morphAnimator = null
+                        if (!isOpen) finishMinimize()
+                    }
+                })
+                start()
+            }
+            morphAnimator = anim
+            return
+        }
+        // Continue from wherever the finger drag left the art (no jump on release).
+        val startScale = coverArt.scaleX.coerceAtLeast(0.08f)
+        val startTx = coverArt.translationX
+        val startTy = coverArt.translationY
+        val startRootY = translationY
+        val startWash = wash.alpha
+        val startContent = controlsAlpha()
+        val startContentY = controlsTranslationY()
+        val startInset = coverArt.insetDp
+        val startCorner = coverArt.cornerDp
+        val startP = dragMorph.coerceIn(0f, 1f)
+        val dur = morphDuration()
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = dur
+            interpolator = DecelerateInterpolator(1.3f)
+            addUpdateListener { va ->
+                val q = (va.animatedValue as Float).coerceIn(0f, 1f)
+                val p = startP + (1f - startP) * q
+                coverArt.pivotX = coverArt.width / 2f
+                coverArt.pivotY = coverArt.height / 2f
+                coverArt.scaleX = startScale + (target[0] - startScale) * q
+                coverArt.scaleY = coverArt.scaleX
+                coverArt.translationX = startTx + (target[1] - startTx) * q
+                coverArt.translationY = startTy + (target[2] - startTy) * q
+                coverArt.alpha = 1f
+                coverArt.rotation = 0f
+                // Close lands exactly on the mini thumb: no inset, mini 12 dp corner.
+                coverArt.insetDp = startInset * (1f - q)
+                coverArt.cornerDp = startCorner + (target[3] - startCorner) * q
+                translationY = startRootY * (1f - q)
+                wash.alpha = startWash * (1f - q)
+                setControlsState(
+                    startContent * (1f - q).coerceAtMost(1f - q * 1.3f),
+                    startContentY + q * 12f * dm
+                )
+                host?.onArtMorphProgress(p)
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (morphAnimator === animation) morphAnimator = null
+                    dragMorph = 0f
+                    if (!isOpen) finishMinimize()
+                }
+            })
+            start()
+        }
+        morphAnimator = anim
     }
 
     fun release() {
-        cancelMotion()
+        endNextHold()
+        nextLongHold = false
+        cancelAllMotion()
         hideNotice()
         closeSheetImmediate()
         isOpen = false
@@ -845,16 +1190,26 @@ class FullPlayer(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != View.VISIBLE) {
-            // No one-shot UI timer or dim animation keeps running while the app is hidden.
-            stopMotionForPause()
-        }
+        if (visibility != View.VISIBLE) stopMotionForPause()
     }
 
     /** Stops all player motion when the app pauses or the screen goes off. */
     fun stopMotionForPause() {
-        cancelMotion()
-        // Sheet open/close animations and the handle spring run on the sheet views.
+        endNextHold()
+        nextLongHold = false
+        cancelAllMotion()
+        hideNotice()
+        if (isOpen) {
+            resetTransforms()
+            resetMorphVisuals()
+            host?.onPlayerOpened()
+        } else if (visibility == View.VISIBLE) {
+            // The app went to the background in the middle of the close motion:
+            // finish it at once so nothing stays half-morphed when it returns.
+            dragMorph = 0f
+            finishMinimize()
+        }
+        host?.onArtMorphEndOnPause()
         sheetCard.animate().cancel()
         sheetScrim.animate().cancel()
         if (sheetOpen) {
@@ -868,26 +1223,55 @@ class FullPlayer(
             sheetScrim.visibility = View.GONE
             sheetScrim.alpha = 1f
         }
-        hideNotice()
         wash.stopAnimations()
     }
 
-    // ---- Swipe gestures: down closes, left/right on the art changes song ----
+    // ---- Swipe gestures: 1:1 drag, clamp, single smooth settle ----
 
-    private fun cancelMotionForDrag() {
-        animate().cancel()
-        wash.animate().cancel()
-        heroArt.animate().cancel()
-        mainScroll.animate().cancel()
-        bottomBar.animate().cancel()
+    private fun touchInCoverArt(ev: MotionEvent): Boolean {
+        val coverLoc = IntArray(2)
+        val rootLoc = IntArray(2)
+        coverArt.getLocationInWindow(coverLoc)
+        getLocationInWindow(rootLoc)
+        val x = ev.rawX
+        val y = ev.rawY
+        return x >= coverLoc[0] && x <= coverLoc[0] + coverArt.width &&
+            y >= coverLoc[1] && y <= coverLoc[1] + coverArt.height
+    }
+
+    private fun beginVerticalDrag() {
+        draggingDown = true
+        tracking = false
+        baseTranslationY = translationY
+        dragMorph = 0f
+        cancelAllMotion()
+        // Keep the visual state stable (no jump): only cancel animations, do not move anything.
         alpha = 1f
-        translationY = 0f
+        coverArt.scaleX = 1f
+        coverArt.scaleY = 1f
+        coverArt.translationX = 0f
+        coverArt.translationY = 0f
+        coverArt.alpha = 1f
+        setControlsState(1f, 0f)
         wash.alpha = 1f
-        mainScroll.alpha = 1f
-        mainScroll.translationY = 0f
-        bottomBar.alpha = 1f
-        heroArt.scaleX = 1f
-        heroArt.scaleY = 1f
+        // Reveal the page and glass pill behind the player while the finger drags, so
+        // the wash fades to the page and the pill forms around the art in real time.
+        if (GlassMotion.transitions() && controller.state.track != null) {
+            host?.onArtMorphStart(0f)
+            host?.onPlayerDragStart()
+        }
+    }
+
+    private fun beginHorizontalDrag() {
+        horizontalDrag = true
+        tracking = false
+        baseCoverX = coverArt.translationX
+        cancelAllMotion()
+        alpha = 1f
+        coverArt.scaleX = 1f
+        coverArt.scaleY = 1f
+        setControlsState(1f, 0f)
+        wash.alpha = 1f
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -896,25 +1280,22 @@ class FullPlayer(
             MotionEvent.ACTION_DOWN -> {
                 downX = ev.x
                 downY = ev.y
+                tracking = true
                 draggingDown = false
                 horizontalDrag = false
-                downInArt = ev.y <= (if (heroHeight > 0) heroHeight * 0.96f else 320f * dm)
-                tracking = isOpen && !mainScroll.canScrollVertically(-1)
+                downInArt = touchInCoverArt(ev)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (draggingDown || horizontalDrag) return true
+                if (!tracking) return false
                 val dx = ev.x - downX
                 val dy = ev.y - downY
-                if (tracking && dy > touchSlop && dy > Math.abs(dx) * 1.25f) {
-                    draggingDown = true
-                    tracking = false
-                    cancelMotionForDrag()
+                if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.20f) {
+                    beginVerticalDrag()
                     return true
                 }
-                if (downInArt && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.3f) {
-                    horizontalDrag = true
-                    tracking = false
-                    cancelMotionForDrag()
+                if (downInArt && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.25f) {
+                    beginHorizontalDrag()
                     return true
                 }
             }
@@ -923,70 +1304,305 @@ class FullPlayer(
         return false
     }
 
-    private fun springArtBack() {
-        val on = GlassMotion.transitions()
-        mainScroll.translationX = 0f
-        wash.translationX = 0f
-        if (!on) {
-            resetArtTransform()
-            return
-        }
-        heroArt.animate().translationX(0f).rotation(0f).alpha(1f).setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
-        wash.animate().alpha(1f).setDuration(190L).start()
-    }
-
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (sheetOpen) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> when {
                 draggingDown -> {
-                    val dy = (ev.y - downY).coerceAtLeast(0f)
-                    translationY = dy
-                    alpha = 1f
+                    dragDy = ev.y - downY
                     val h = if (height > 0) height.toFloat() else 800f * dm
-                    heroArt.alpha = (1f - dy / (h * 0.85f)).coerceIn(0.25f, 1f)
+                    if (dragDy >= 0f) {
+                        translationY = (baseTranslationY + dragDy).coerceIn(0f, h)
+                        // Cover art follows the finger: it shrinks and slides toward the
+                        // mini pill thumb while the player surface moves down 1:1.
+                        val target = FloatArray(4)
+                        val closeDist = maxOf(180f * dm, h * 0.34f)
+                        val p = (dragDy / closeDist).coerceIn(0f, 1f)
+                        dragMorph = p
+                        if (miniMorphTarget(translationY, target)) {
+                            coverArt.pivotX = coverArt.width / 2f
+                            coverArt.pivotY = coverArt.height / 2f
+                            coverArt.scaleX = 1f + (target[0] - 1f) * p
+                            coverArt.scaleY = coverArt.scaleX
+                            coverArt.translationX = target[1] * p
+                            coverArt.translationY = target[2] * p
+                            coverArt.alpha = 1f
+                            coverArt.insetDp = 8f * (1f - p)
+                            coverArt.cornerDp = 26f + (target[3] - 26f) * p
+                            setControlsState(1f - p * 1.20f, 0f)
+                            wash.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
+                            host?.onPlayerDragProgress(p)
+                        } else {
+                            wash.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
+                            setControlsState(1f - p * 1.20f, 0f)
+                            host?.onPlayerDragProgress(p)
+                            val shownDy = translationY
+                            coverArt.alpha = (1f - shownDy / (h * 0.9f)).coerceIn(0.35f, 1f)
+                        }
+                    } else {
+                        // Slight resistance upward; never jump or overshoot.
+                        translationY = (baseTranslationY + dragDy * 0.12f).coerceAtLeast(-18f * dm)
+                        if (dragMorph > 0f) {
+                            dragMorph = 0f
+                            coverArt.scaleX = 1f
+                            coverArt.scaleY = 1f
+                            coverArt.translationX = 0f
+                            coverArt.translationY = 0f
+                            coverArt.alpha = 1f
+                            coverArt.insetDp = 8f
+                            coverArt.cornerDp = 26f
+                            setControlsState(1f, 0f)
+                            wash.alpha = 1f
+                            // Finger moved back above the start point: hide the pill and
+                            // page again so the next downward move starts cleanly.
+                            host?.onPlayerDragCancel()
+                        }
+                    }
                 }
                 horizontalDrag -> {
-                    val dx = ev.x - downX
+                    dragDx = ev.x - downX
                     val w = if (width > 0) width.toFloat() else 400f * dm
-                    heroArt.translationX = dx
-                    heroArt.rotation = (dx / w) * 8f
-                    heroArt.alpha = (1f - Math.abs(dx) / w * 0.9f).coerceIn(0.35f, 1f)
-                    wash.alpha = (1f - Math.abs(dx) / w * 0.35f).coerceAtLeast(0.65f)
-                    mainScroll.translationX = dx * 0.05f
+                    val x = dragDx.coerceIn(-w * 0.42f, w * 0.42f)
+                    coverArt.translationX = x
+                    coverArt.rotation = (x / w) * 6f
+                    coverArt.alpha = (1f - Math.abs(x) / w * 0.55f).coerceIn(0.55f, 1f)
+                    wash.translationX = x * 0.10f
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (draggingDown) {
                     draggingDown = false
+                    val up = ev.actionMasked == MotionEvent.ACTION_UP
                     val dy = translationY
-                    if (ev.actionMasked == MotionEvent.ACTION_UP && (dy > height * 0.13f || dy > 240f * dm)) {
+                    val h = if (height > 0) height.toFloat() else 800f * dm
+                    val closeThreshold = maxOf(96f * dm, h * 0.14f)
+                    if (up && dragDy > 0f && dy > closeThreshold) {
                         minimize()
                     } else {
-                        if (GlassMotion.transitions()) {
-                            animate().translationY(0f).alpha(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start()
-                            heroArt.animate().alpha(1f).setDuration(180L).start()
-                        } else {
-                            translationY = 0f
-                            alpha = 1f
-                            heroArt.alpha = 1f
-                        }
+                        settleBackVertical()
                     }
                 } else if (horizontalDrag) {
                     horizontalDrag = false
-                    val dx = ev.x - downX
                     val w = if (width > 0) width.toFloat() else 400f * dm
-                    val threshold = maxOf(64f * dm, w * 0.15f)
-                    val switch = ev.actionMasked == MotionEvent.ACTION_UP && Math.abs(dx) >= threshold
+                    val threshold = maxOf(64f * dm, w * 0.16f)
+                    val switch = ev.actionMasked == MotionEvent.ACTION_UP && Math.abs(dragDx) >= threshold
+                    settleBackHorizontal()
                     if (switch) {
-                        if (dx < 0f) controller.next() else controller.previous()
+                        if (dragDx < 0f) controller.next() else controller.previous()
                     }
-                    springArtBack()
                 }
             }
         }
         return true
     }
+
+    private fun settleBackVertical() {
+        val on = GlassMotion.transitions()
+        cancelAllMotion()
+        val fromY = translationY
+        val fromScale = coverArt.scaleX
+        val fromTx = coverArt.translationX
+        val fromTy = coverArt.translationY
+        val fromContent = controlsAlpha()
+        val fromWash = wash.alpha
+        val fromInset = coverArt.insetDp
+        val fromCorner = coverArt.cornerDp
+        val fromP = dragMorph
+        dragMorph = 0f
+        if (!on || (fromP <= 0.001f && Math.abs(fromY) < 0.5f)) {
+            translationY = 0f
+            alpha = 1f
+            resetMorphVisuals()
+            host?.onPlayerDragCancel()
+            return
+        }
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 190L
+            interpolator = DecelerateInterpolator(1.4f)
+            addUpdateListener { va ->
+                val q = (va.animatedValue as Float).coerceIn(0f, 1f)
+                val r = 1f - q
+                translationY = fromY * r
+                coverArt.scaleX = fromScale + (1f - fromScale) * q
+                coverArt.scaleY = coverArt.scaleX
+                coverArt.translationX = fromTx * r
+                coverArt.translationY = fromTy * r
+                coverArt.alpha = 1f
+                coverArt.insetDp = fromInset + (8f - fromInset) * q
+                coverArt.cornerDp = fromCorner + (26f - fromCorner) * q
+                setControlsState(fromContent + (1f - fromContent) * q, 0f)
+                wash.alpha = fromWash + (1f - fromWash) * q
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (morphAnimator === animation) morphAnimator = null
+                    resetTransforms()
+                    host?.onPlayerDragCancel()
+                }
+            })
+            start()
+        }
+        morphAnimator = anim
+    }
+
+    private fun settleBackHorizontal() {
+        val on = GlassMotion.transitions()
+        coverArt.animate().cancel()
+        wash.animate().cancel()
+        if (!on) {
+            coverArt.translationX = 0f
+            coverArt.rotation = 0f
+            coverArt.alpha = 1f
+            wash.translationX = 0f
+            return
+        }
+        coverArt.animate().translationX(0f).rotation(0f).alpha(1f)
+            .setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
+        wash.animate().translationX(0f).setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
+    }
+}
+
+/** Thick rounded progress bar with a white thumb, accent fill and BPM glow. */
+private class PlayerSeekBar(context: Context) : View(context) {
+    var accent: Int = Color.WHITE
+    var onSeek: ((Long) -> Unit)? = null
+    var onScrub: ((Long?) -> Unit)? = null
+    private val dm = resources.displayMetrics.density
+    private val rail = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumb = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private var positionMs = 0L
+    private var durationMs = 0L
+    private var dragging = false
+    private var dragFraction = 0f
+    private var fillShader: LinearGradient? = null
+    private var cachedAccent = 0
+    private var cachedW = 0
+
+    fun setProgress(position: Long, duration: Long) {
+        positionMs = position.coerceAtLeast(0L)
+        durationMs = duration.coerceAtLeast(0L)
+        if (!dragging) invalidate()
+    }
+
+    fun displayPosition(): Long =
+        if (dragging && durationMs > 0) (durationMs * dragFraction).toLong() else positionMs
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(resolveSize((240f * dm).toInt(), widthMeasureSpec), resolveSize((42f * dm).toInt(), heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val pad = 12f * dm
+        val cy = height / 2f
+        val left = pad
+        val right = width - pad
+        val h = 11f * dm
+        val fraction = if (dragging) dragFraction else if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        rect.set(left, cy - h / 2f, right, cy + h / 2f)
+        rail.color = Ui.withAlpha(Color.WHITE, 0.22f)
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, rail)
+        val x = left + (right - left) * fraction
+        if (fraction > 0.002f) {
+            if (fillShader == null || cachedAccent != accent || cachedW != width) {
+                cachedAccent = accent
+                cachedW = width
+                fillShader = LinearGradient(left, 0f, right, 0f, intArrayOf(accent, Ui.lighten(accent, 0.45f)), null, Shader.TileMode.CLAMP)
+            }
+            rect.set(left, cy - h / 2f, x.coerceAtLeast(left + h), cy + h / 2f)
+            fill.shader = fillShader
+            canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
+            fill.shader = null
+        }
+        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val thumbR = (if (dragging) 10.5f else 8f) * dm
+        thumb.color = Ui.withAlpha(accent, (0.40f + 0.40f * pulse).coerceIn(0.2f, 0.85f))
+        canvas.drawCircle(x, cy, thumbR + (5f + 4f * pulse) * dm, thumb)
+        thumb.color = Color.WHITE
+        canvas.drawCircle(x, cy, thumbR, thumb)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.SeekBar"
+        val frac = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        info.rangeInfo = AccessibilityNodeInfo.RangeInfo(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_PERCENT, 0f, 1f, frac)
+        if (durationMs > 0) {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
+            if (frac < 1f) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            if (frac > 0f) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, args: android.os.Bundle?): Boolean {
+        if (durationMs <= 0) return super.performAccessibilityAction(action, args)
+        when (action) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id -> {
+                val v = args?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE) ?: return false
+                onSeek?.invoke((durationMs * v.coerceIn(0f, 1f)).toLong())
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
+                onSeek?.invoke((positionMs + durationMs / 20).coerceAtMost(durationMs))
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                onSeek?.invoke((positionMs - durationMs / 20).coerceAtLeast(0L))
+                return true
+            }
+        }
+        return super.performAccessibilityAction(action, args)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (durationMs <= 0) return false
+        val pad = 12f * dm
+        val left = pad
+        val right = width - pad
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragging = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                updateFromX(event.x.coerceIn(left, right), left, right, false)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> if (dragging) updateFromX(event.x.coerceIn(left, right), left, right, false)
+            MotionEvent.ACTION_UP -> if (dragging) {
+                updateFromX(event.x.coerceIn(left, right), left, right, true)
+                dragging = false
+                onScrub?.invoke(null)
+                invalidate()
+                performClick()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                onScrub?.invoke(null)
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private fun updateFromX(x: Float, left: Float, right: Float, commit: Boolean) {
+        dragFraction = ((x - left) / (right - left)).coerceIn(0f, 1f)
+        val pos = (durationMs * dragFraction).toLong()
+        onScrub?.invoke(pos)
+        if (commit) onSeek?.invoke(pos)
+        invalidate()
+    }
+
+    override fun performClick(): Boolean = super.performClick()
 }
 
 /** Small static speaker glyph for the volume row. */
@@ -997,11 +1613,11 @@ private class SpeakerIcon(context: Context, private val name: String) : View(con
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val s = (36f * dm).toInt()
+        val s = (28f * dm).toInt()
         setMeasuredDimension(resolveSize(s, widthMeasureSpec), resolveSize(s, heightMeasureSpec))
     }
     override fun onDraw(canvas: Canvas) {
         paint.color = Ui.withAlpha(Color.WHITE, 0.8f)
-        Icons.draw(canvas, name, width / 2f, height / 2f, (22f * dm), paint)
+        Icons.draw(canvas, name, width / 2f, height / 2f, (20f * dm), paint)
     }
 }

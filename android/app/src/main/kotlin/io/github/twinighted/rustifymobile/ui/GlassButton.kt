@@ -55,7 +55,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
                 invalidate()
             }
         }
-    var accent: Int = Ui.GREEN
+    var accent: Int = Ui.WHITE
     var glyphDp: Float = 22f
     var sizeDp: Float = 56f
     var textSp: Float = 15f
@@ -383,13 +383,8 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             )
         }
         rect.set(left, top, right, bottom)
-        // Glass body.
+        // One soft glass fill. No inset second pill, circle or ring behind the button.
         fillPaint.shader = bodyShader
-        canvas.drawRoundRect(rect, radius, radius, fillPaint)
-
-        // Inner liquid highlight at the top edge.
-        rect.set(left + 2.2f * dm, top + 1.8f * dm, right - 2.2f * dm, top + (bottom - top) * 0.46f)
-        fillPaint.shader = highlightShader
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
         fillPaint.shader = null
 
@@ -414,39 +409,22 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             canvas.restoreToCount(save)
         }
 
-        // Bright rim: white at the top-left, fading, stronger at the bottom-right.
+        // One clean rim. The BPM pulse only strengthens this same rim in the song colour.
         rect.set(left, top, right, bottom)
-        rimPaint.strokeWidth = 1.5f * dm
-        rimPaint.shader = rimShader
+        rimPaint.strokeWidth = (1.5f + 1.0f * pulse) * dm
+        if (pulse > 0.01f) {
+            rimPaint.shader = null
+            rimPaint.color = Ui.mix(
+                Ui.withAlpha(Color.WHITE, (0.85f * outline).coerceIn(0f, 0.9f)),
+                Ui.withAlpha(acc, (0.58f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f)),
+                0.62f
+            )
+        } else {
+            rimPaint.shader = rimShader
+        }
         canvas.drawRoundRect(rect, radius, radius, rimPaint)
         rimPaint.shader = null
-
-        // ---- Idle soft rim shimmer on main buttons (play, transport, active, filled). ----
-        val mainButton = filled || active || iconName == "play" || iconName == "pause" || iconName == "next" || iconName == "prev"
-        if (idleOn && GlassMotion.ripple() && mainButton) {
-            val rimHighlight = (0.24f + glass * 0.35f) * (0.65f + 0.35f * breath) * overlayScale
-            if (rimHighlight > 0.005f) {
-                val start = (((GlassMotion.timeSec * 38f) % 360f) / 360f - 0.10f + 1f) % 1f
-                val end = (start + 0.22f).coerceAtMost(1f)
-                val mid = ((start + end) / 2f).coerceIn(0.01f, 0.995f)
-                val sh = SweepGradient(
-                    cx, cy,
-                    intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, rimHighlight.coerceIn(0f, 0.5f)), Color.TRANSPARENT),
-                    floatArrayOf(start.coerceIn(0f, 0.99f), mid, end.coerceIn(0.02f, 1f))
-                )
-                rimPaint.shader = sh
-                rimPaint.strokeWidth = 1.9f * dm
-                canvas.drawRoundRect(rect, radius, radius, rimPaint)
-                rimPaint.shader = null
-            }
-        }
-
-        // BPM pulse: the outline and glow brighten in the song colour on the beat.
-        if (pulse > 0.01f) {
-            rimPaint.color = Ui.withAlpha(acc, (0.58f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f))
-            rimPaint.strokeWidth = (1.5f + 1.1f * pulse) * dm
-            canvas.drawRoundRect(rect, radius, radius, rimPaint)
-        }
+        rimPaint.color = Color.WHITE
 
         if (pressT > 0.01f) {
             fillPaint.color = Ui.withAlpha(Color.WHITE, 0.10f * pressT)
@@ -469,6 +447,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         iconPaint.shader = null
         val hasIcon = !iconName.isNullOrEmpty()
         val hasText = !text.isNullOrEmpty()
+        val textPulse = if (AppState.settings.bpmPulse && AppState.settings.pulseAllText) pulse else 0f
         if (hasIcon && hasText) {
             textPaint.textSize = Ui.sp(context, textSp)
             textPaint.color = Ui.withAlpha(iconColor, if (isEnabled) 1f else 0.4f)
@@ -479,14 +458,29 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             val startX = cx - total / 2f
             drawIcon(canvas, startX + iconSize / 2f, cy, iconSize * 0.86f, iconPaint)
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(text!!, startX + iconSize + gap + tw / 2f, baseline, textPaint)
+            if (textPulse > 0.01f) {
+                val tx = startX + iconSize + gap + tw / 2f
+                canvas.save()
+                canvas.scale(1f + 0.055f * textPulse, 1f + 0.055f * textPulse, tx, cy)
+                canvas.drawText(text!!, tx, baseline, textPaint)
+                canvas.restore()
+            } else {
+                canvas.drawText(text!!, startX + iconSize + gap + tw / 2f, baseline, textPaint)
+            }
         } else if (hasIcon) {
             drawIcon(canvas, cx, cy, glyphDp * dm, iconPaint)
         } else if (hasText) {
             textPaint.textSize = Ui.sp(context, textSp)
             textPaint.color = Ui.withAlpha(iconColor, if (isEnabled) 1f else 0.4f)
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(text!!, cx, baseline, textPaint)
+            if (textPulse > 0.01f) {
+                canvas.save()
+                canvas.scale(1f + 0.055f * textPulse, 1f + 0.055f * textPulse, cx, cy)
+                canvas.drawText(text!!, cx, baseline, textPaint)
+                canvas.restore()
+            } else {
+                canvas.drawText(text!!, cx, baseline, textPaint)
+            }
         }
         if (transformed) canvas.restore()
     }
@@ -553,11 +547,13 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         super.onAttachedToWindow()
         BpmPulse.register(this)
         GlassMotion.register(this)
+        EffectSurfaces.register(this)
     }
 
     override fun onDetachedFromWindow() {
         BpmPulse.unregister(this)
         GlassMotion.unregister(this)
+        EffectSurfaces.unregister(this)
         cancelAnimators()
         super.onDetachedFromWindow()
     }
@@ -565,6 +561,14 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != View.VISIBLE) cancelAnimators()
+    }
+
+    private val visibleCheck = android.graphics.Rect()
+
+    /** A button scrolled off-screen stops its one-shot motion at once. */
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (isAttachedToWindow && !getGlobalVisibleRect(visibleCheck)) cancelAnimators()
     }
 
     override fun onMotionStopped() {

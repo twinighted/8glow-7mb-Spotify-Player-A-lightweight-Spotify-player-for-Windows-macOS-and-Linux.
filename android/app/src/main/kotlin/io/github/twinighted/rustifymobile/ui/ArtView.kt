@@ -17,9 +17,23 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Track
 
 class ArtView(context: Context) : View(context) {
-    var accent: Int = Ui.GREEN
+    var accent: Int = Ui.WHITE
     var cornerDp: Float = 28f
+        set(value) {
+            if (field != value) {
+                field = value
+                cachedW = 0
+                invalidate()
+            }
+        }
     var insetDp: Float = 10f
+        set(value) {
+            if (field != value) {
+                field = value
+                cachedW = 0
+                invalidate()
+            }
+        }
     private val dm = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -73,7 +87,10 @@ class ArtView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val px = maxOf(w, h).coerceIn(48, 1024)
+        // Load the cover at the real screen resolution (not a small thumb size) so
+        // the full player, mini pill morph and home header stay crisp on every display.
+        val screenPx = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        val px = maxOf(w, h).coerceIn(48, maxOf(1024, screenPx))
         targetPx = px
         val url = currentUrl
         // Load once per laid-out size, even when the first size equals a default.
@@ -86,6 +103,7 @@ class ArtView(context: Context) : View(context) {
         if (rect.width() <= 0) return
         val r = cornerDp * dm
         val outline = AppState.settings.outlineOpacity
+        val pulse = if (AppState.settings.bpmPulse && AppState.settings.pulseThumbnail) BpmPulse.value else 0f
         if (glowShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedOutline != outline) {
             cachedW = width; cachedH = height; cachedAccent = accent; cachedOutline = outline
             glowShader = RadialGradient(rect.centerX(), rect.centerY(), rect.width() * 0.85f, intArrayOf(Ui.withAlpha(accent, 0.55f), Ui.withAlpha(accent, 0.16f), Color.TRANSPARENT), floatArrayOf(0.55f, 0.8f, 1f), Shader.TileMode.CLAMP)
@@ -93,10 +111,12 @@ class ArtView(context: Context) : View(context) {
             topShader = LinearGradient(rect.left, rect.top, rect.left, rect.centerY(), intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
             rimShader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, intArrayOf(Ui.withAlpha(Color.WHITE, 0.85f * outline), Ui.withAlpha(Color.WHITE, 0.12f), Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.7f * outline)), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         }
-        // Glow behind the art.
+        // Glow behind the art (thumbnail outline pulse follows the real beat).
         glow.shader = glowShader
-        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() * 0.85f, glow)
+        glow.alpha = (255f * (1f + 0.55f * pulse).coerceAtMost(1f)).toInt().coerceIn(0, 255)
+        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() * (0.85f + 0.05f * pulse), glow)
         glow.shader = null
+        glow.alpha = 255
         val save = canvas.save()
         clipPath.reset()
         clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
@@ -123,9 +143,30 @@ class ArtView(context: Context) : View(context) {
         canvas.drawRect(rect, bg)
         bg.shader = null
         canvas.restoreToCount(save)
-        rim.strokeWidth = 1.6f * dm
-        rim.shader = rimShader
+        // One clean rim; the thumbnail pulse strengthens this same stroke.
+        rim.strokeWidth = (1.6f + 0.9f * pulse) * dm
+        if (pulse > 0.01f) {
+            rim.shader = null
+            rim.color = Ui.mix(
+                Ui.withAlpha(Color.WHITE, (0.8f * outline).coerceIn(0f, 0.9f)),
+                Ui.withAlpha(accent, (0.6f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.78f)),
+                0.62f
+            )
+        } else {
+            rim.shader = rimShader
+        }
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
+        rim.color = Color.WHITE
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        BpmPulse.register(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        BpmPulse.unregister(this)
+        super.onDetachedFromWindow()
     }
 }

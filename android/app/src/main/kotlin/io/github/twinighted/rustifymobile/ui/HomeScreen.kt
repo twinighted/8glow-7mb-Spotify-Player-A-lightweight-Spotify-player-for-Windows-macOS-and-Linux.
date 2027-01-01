@@ -169,14 +169,18 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
         if (isVisible) refresh()
     }
 
+    /** Rebuilds the header when the profile name/picture arrives (no network call). */
+    fun refreshHeader() {
+        if (isVisible) render()
+    }
+
     private fun render() {
         applyInsets()
         content.removeAllViews()
         val signedIn = AppState.signedIn
         content.addView(
-            header(
-                "Rustify", if (signedIn) "Signed in${if (AppState.profileName.isNotEmpty()) " as ${AppState.profileName}" else ""}" else "Your phone music app",
-                "account", "Account and sign in"
+            spotifyHeader(
+                if (signedIn) "Signed in${if (AppState.profileName.isNotEmpty()) " as ${AppState.profileName}" else ""}" else "Your phone music app"
             ) { activity.openAccount() }
         )
 

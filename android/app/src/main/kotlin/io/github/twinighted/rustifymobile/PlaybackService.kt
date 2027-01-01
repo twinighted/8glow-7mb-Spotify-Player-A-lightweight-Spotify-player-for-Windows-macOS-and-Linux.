@@ -107,42 +107,67 @@ class PlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PLAY -> controller()?.onMediaPlay()
-            ACTION_PAUSE -> controller()?.onMediaPause()
-            ACTION_NEXT -> controller()?.next()
-            ACTION_PREV -> controller()?.previous()
-            ACTION_STOP -> {
-                active = false
-                controller()?.onMediaPause()
-                controller()?.onServiceStopped(true)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-        }
+        // Android 16 requires startForeground() almost at once, before any slow work.
+        // The first lines of onStartCommand build a valid media notification from the
+        // cheap cached state and promote the service, so a cold start from Home, a
+        // widget, a lock-screen control or a repeated start never times out with
+        // ForegroundServiceDidNotStartInTimeException.
         val app = application as? RustifyApp
-        val state = pendingState ?: app?.controller?.state ?: PlayerState()
-        val position = pendingPosition ?: app?.controller?.positionMs() ?: state.progressMs
-        val accent = if (pendingAccent != 0) pendingAccent else lastAccent.coerceAtLeast(0)
+        val state = pendingState ?: runCatching { app?.controller?.state }.getOrNull() ?: PlayerState()
+        val position = pendingPosition ?: runCatching { app?.controller?.positionMs() }.getOrNull() ?: state.progressMs
+        val accent = when {
+            pendingAccent != 0 -> pendingAccent
+            lastAccent != 0 -> lastAccent
+            else -> NEUTRAL_ACCENT
+        }
+        // Call startForeground() on every onStartCommand, not only the first: each
+        // startForegroundService() intent carries its own Android 16 deadline, and
+        // startForeground() with the same id is safe and idempotent.
         val started = runCatching {
-            if (!foregroundStarted) {
-                val notif = buildNotification(state, position, if (accent != 0) accent else 0xFF1ED760.toInt(), artFor(state.track?.artUrl.orEmpty()), state.isPlaying)
-                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-                foregroundStarted = true
-            }
+            val notif = buildNotification(state, position, accent, cachedArtFor(state.track?.artUrl.orEmpty()), state.isPlaying)
+            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            foregroundStarted = true
             true
         }.getOrDefault(false)
         if (!started) {
             active = false
             releaseWakeLock()
-            stopSelf()
+            runCatching { stopSelf() }
             return START_NOT_STICKY
         }
         active = true
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            active = false
+            controller()?.let { c ->
+                main.post {
+                    c.onMediaPause()
+                    c.onServiceStopped(true)
+                }
+            }
+            releaseWakeLock()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            foregroundStarted = false
+            runCatching { stopSelf() }
+            return START_NOT_STICKY
+        }
+        // Only after the foreground notification is live do we handle controls or art.
+        when (action) {
+            ACTION_PLAY -> main.post { controller()?.onMediaPlay() }
+            ACTION_PAUSE -> main.post { controller()?.onMediaPause() }
+            ACTION_NEXT -> main.post { controller()?.next() }
+            ACTION_PREV -> main.post { controller()?.previous() }
+        }
         setPlayingWake(this, state.isPlaying)
-        push(state, position, if (accent != 0) accent else 0xFF1ED760.toInt(), force = true)
+        runCatching { push(state, position, accent, force = true) }
         pendingState = null
         return START_NOT_STICKY
+    }
+
+    /** Returns only an already cached bitmap; network/disk art loads happen later in push(). */
+    private fun cachedArtFor(url: String): Bitmap? {
+        if (url.isEmpty()) return null
+        return if (url == artUrl) artBitmap else null
     }
 
     private fun releaseWakeLock() {
@@ -288,6 +313,7 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 206
+        private const val NEUTRAL_ACCENT = 0xFFFFFFFF.toInt()
         const val ACTION_PLAY = "io.github.twinighted.rustifymobile.action.PLAY"
         const val ACTION_PAUSE = "io.github.twinighted.rustifymobile.action.PAUSE"
         const val ACTION_NEXT = "io.github.twinighted.rustifymobile.action.NEXT"
@@ -325,6 +351,9 @@ class PlaybackService : Service() {
         fun start(context: Context, playing: Boolean): Boolean = runCatching {
             val intent = Intent(context, PlaybackService::class.java)
             if (!playing) intent.setAction(ACTION_PAUSE)
+            // A repeat start while the service is already live is handled safely in
+            // onStartCommand: it promotes the same notification again (idempotent)
+            // and refreshes the card, meeting Android 16's deadline every time.
             context.startForegroundService(intent)
             true
         }.getOrDefault(false)

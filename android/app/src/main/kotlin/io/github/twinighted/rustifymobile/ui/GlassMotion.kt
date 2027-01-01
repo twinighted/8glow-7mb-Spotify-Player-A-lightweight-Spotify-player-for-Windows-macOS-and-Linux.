@@ -99,9 +99,13 @@ object GlassMotion {
         synchronized(targets) { targets.remove(view) }
     }
 
+    private val visibleRects = android.graphics.Rect()
+
     private fun invalidateTargets() {
         synchronized(targets) {
-            for (v in targets.keys) if (v.isAttachedToWindow && v.isShown) v.invalidate()
+            for (v in targets.keys) {
+                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+            }
         }
     }
 

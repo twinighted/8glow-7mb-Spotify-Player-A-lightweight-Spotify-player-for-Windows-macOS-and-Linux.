@@ -19,7 +19,7 @@ use rustify_core::client::ApiClient;
 use rustify_core::login::{self, DevicePoll};
 use rustify_core::spclient::{self, AudioQuality};
 use rustify_core::{downloads, AuthSession, AudioCache, SpClient};
-use rustify_player::{Player, PlayerCommand, RepeatMode, UpcomingSource};
+use rustify_player::{Player, PlayerCommand, RepeatMode, UpcomingSource, VolumeLevel};
 
 /// First-party desktop client id used by the Rustify fork for the device login
 /// flow and the audio endpoints.
@@ -89,6 +89,11 @@ pub fn configure(settings: &Settings) {
         let inner = lock_inner(engine);
         if let Some(player) = inner.player.as_ref() {
             player.set_auto_advance(settings.auto_advance);
+            player.normalize(if settings.volume_normalise {
+                Some(VolumeLevel::Normal)
+            } else {
+                None
+            });
         }
         drop(inner);
         // Pruning walks the cache directory, so it runs outside the player lock.
@@ -605,6 +610,18 @@ pub fn refresh_after_unauthorized(failed_token: &str) -> Result<String, TokenErr
     }
 }
 
+/// Creates the on-device player during the splash so the first tap has no
+/// engine start-up delay. Does nothing when already warm or signed out.
+pub fn warm() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return crate::err("Playback engine is not ready");
+    };
+    match ensure_player(engine) {
+        Ok(()) => json!({ "ok": true }).to_string(),
+        Err(e) => crate::err(&e),
+    }
+}
+
 pub fn set_foreground(foreground: bool) {
     if let Some(engine) = ENGINE.get() {
         let mut inner = lock_inner(engine);
@@ -621,10 +638,17 @@ fn ensure_player(engine: &Engine) -> Result<(), String> {
         return Ok(());
     }
     let session = inner.session.clone().ok_or_else(|| "Sign in with Spotify first.".to_string())?;
+    let settings = crate::settings_snapshot().unwrap_or_default();
     let player = Player::spawn_with(session, engine.cache.clone());
     player.on_playback_change(notify_playback_changed);
     player.set_autoplay(false);
     player.set_shuffle(false);
+    player.set_auto_advance(settings.auto_advance);
+    player.normalize(if settings.volume_normalise {
+        Some(VolumeLevel::Normal)
+    } else {
+        None
+    });
     player.set_foreground(inner.foreground);
     inner.player = Some(player);
     Ok(())
@@ -857,6 +881,14 @@ pub fn set_auto_advance(on: bool) -> String {
     })
 }
 
+/// Turns Spotify track loudness matching on or off for the running player.
+pub fn set_normalize(on: bool) -> String {
+    with_player(|p| {
+        p.normalize(if on { Some(VolumeLevel::Normal) } else { None });
+        Ok(())
+    })
+}
+
 /// Snapshot of the native player for the Kotlin UI. Cheap and lock-bounded:
 /// the engine never holds its lock during network or audio work.
 pub fn state() -> String {
@@ -898,6 +930,7 @@ pub fn state() -> String {
         })
         .collect();
     let error = snap.error.as_deref().map(crate::playback_error_info);
+    let retry_after = snap.error.as_deref().and_then(crate::playback_retry_secs);
     json!({
         "ok": true,
         "active": true,
@@ -913,8 +946,12 @@ pub fn state() -> String {
         "contextUri": snap.context_uri,
         "contextLabel": snap.context_label,
         "error": error,
+        "retryAfterSecs": retry_after,
         "errorSerial": snap.error_serial,
+        "finishedSerial": snap.finished_serial,
+        "queueEndSerial": snap.queue_end_serial,
         "emptyNextSerial": snap.empty_next_serial,
+        "autoAdvance": snap.auto_advance,
         "audioBackend": snap.audio_backend,
         "formatLabel": snap.format_label,
         "bpm": snap.bpm,

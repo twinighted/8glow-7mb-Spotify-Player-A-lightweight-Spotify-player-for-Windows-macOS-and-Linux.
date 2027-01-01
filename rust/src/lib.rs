@@ -67,21 +67,96 @@ pub(crate) fn missing_scopes(granted: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Reads the wait in seconds from a Spotify rate-limit message, for example
-/// `PlayPlay license rate-limited; retry in 37s`.
-pub(crate) fn retry_after_secs(text: &str) -> Option<u64> {
-    let lower = text.to_ascii_lowercase();
-    let start = lower.find("retry in ")? + "retry in ".len();
-    let digits: String = lower[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    let secs = digits.parse::<u64>().ok()?;
-    (secs > 0).then_some(secs)
+/// Default wait when Spotify gives no real wait time. It still expires by time.
+pub(crate) const DEFAULT_RATE_WAIT_SECS: u64 = 30;
+
+fn parse_wait_after(rest: &str) -> Option<u64> {
+    let mut s = rest.trim_start_matches(|c: char| c == ' ' || c == '=' || c == ':' || c == '"' || c == '\'');
+    s = s.trim_start();
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let n = digits.parse::<u64>().ok()?;
+    let after = s[digits.len()..].trim_start();
+    let lower_after = after.to_ascii_lowercase();
+    if lower_after.starts_with('m') && !lower_after.starts_with("ms") {
+        // "1m", "1 min", "1 minute 30 seconds"
+        let mut total = n.saturating_mul(60);
+        let tail = lower_after[1..].trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == ' ');
+        let extra: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(secs) = extra.parse::<u64>() {
+            total = total.saturating_add(secs);
+        }
+        Some(total)
+    } else {
+        Some(n)
+    }
 }
 
-/// Short, clear message for a Spotify rate limit. Shows the wait when known.
+/// Reads the wait in seconds from a Spotify rate-limit message or HTTP header,
+/// for example `PlayPlay license rate-limited; retry in 37s`, `Retry-After: 42`,
+/// `"retry_after": 30` or `retry in 1m 30s`.
+pub(crate) fn retry_after_secs(text: &str) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    for marker in [
+        "retry-after:",
+        "retry-after",
+        "retry_after",
+        "retry in ",
+        "try again in ",
+        "retry after ",
+        "wait ",
+        "wait:",
+    ] {
+        for (pos, _) in lower.match_indices(marker) {
+            let rest = &lower[pos + marker.len()..];
+            if let Some(secs) = parse_wait_after(rest) {
+                if secs > 0 {
+                    return Some(secs);
+                }
+            }
+        }
+    }
+    // A bare numeric Retry-After body ("42" or "42\nretry-after: ...").
+    let trimmed = lower.trim();
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() && digits.len() == trimmed.chars().take_while(|c| c.is_ascii_digit()).count() {
+        if let Ok(secs) = digits.parse::<u64>() {
+            if secs > 0 {
+                return Some(secs);
+            }
+        }
+    }
+    None
+}
+
+fn format_wait(secs: u64) -> String {
+    let secs = secs.max(1);
+    if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins} min")
+        } else {
+            format!("{mins} min {rem} s")
+        }
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+/// Short, clear message for a Spotify rate limit. Shows the real wait.
 pub(crate) fn rate_limit_message(secs: Option<u64>) -> String {
-    match secs {
-        Some(s) if s > 0 => format!("Spotify is busy. Wait {s} seconds and try again."),
-        _ => "Spotify is busy. Try again in a minute.".into(),
+    let wait = secs.filter(|s| *s > 0).unwrap_or(DEFAULT_RATE_WAIT_SECS);
+    format!("Spotify is busy. Wait {} and try again.", format_wait(wait))
+}
+
+/// Wait in seconds for a playback error that is a rate limit, else None.
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
+pub(crate) fn playback_retry_secs(raw: &str) -> Option<u64> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("429") || lower.contains("rate-limit") || lower.contains("rate limit") {
+        Some(retry_after_secs(raw).unwrap_or(DEFAULT_RATE_WAIT_SECS))
+    } else {
+        None
     }
 }
 
@@ -91,10 +166,8 @@ pub(crate) fn rate_limit_message(secs: Option<u64>) -> String {
 pub(crate) fn playback_error_info(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("429") || lower.contains("rate-limit") || lower.contains("rate limit") {
-        return match retry_after_secs(raw) {
-            Some(s) => format!("Spotify is busy. Wait {s} seconds, then tap Retry."),
-            None => "Spotify is busy. Wait a minute, then tap Retry.".into(),
-        };
+        let wait = retry_after_secs(raw).unwrap_or(DEFAULT_RATE_WAIT_SECS);
+        return format!("Spotify is busy. Wait {}, then tap Retry.", format_wait(wait));
     }
     if lower.contains("403") || lower.contains("restriction") || lower.contains("cannot be played") {
         return "Spotify won't play this track on your account. Try another song.".into();
@@ -174,6 +247,63 @@ pub struct Settings {
     pub anim_speed: f32,
     /// Streaming cache limit in MB (downloads are kept separately).
     pub cache_limit_mb: u32,
+    /// "song" follows the artwork palette; "custom" uses one fixed colour.
+    pub pulse_mode: String,
+    /// Custom accent colour in #RRGGBB form.
+    pub custom_color: String,
+    /// Brightness of button and card outlines (0..1).
+    pub outline_opacity: f32,
+    /// Beat pulse on the current lyric line.
+    pub pulse_lyrics: bool,
+    /// Beat pulse on all text labels.
+    pub pulse_all_text: bool,
+    /// Beat pulse on the song thumbnail outline.
+    pub pulse_thumbnail: bool,
+    /// Soft haptic tick in time with the pulse (off by default).
+    pub pulse_haptic: bool,
+    /// Hide the words under the tab bar icons.
+    pub hide_tab_labels: bool,
+    /// Weather and falling effects master shader switch (off by default).
+    pub weather_shader: bool,
+    /// Weather effect: off, sakura, rain, stars, wind, snow or fireflies.
+    pub weather_type: String,
+    /// Draw the swaying sakura tree in the sakura effect.
+    pub weather_sakura_tree: bool,
+    /// Weather falls from the top or from the side.
+    pub weather_direction: String,
+    /// Weather speed multiplier.
+    pub weather_speed: f32,
+    /// Weather transparency / alpha.
+    pub weather_opacity: f32,
+    /// Weather density.
+    pub weather_intensity: f32,
+    /// Wet glass reflections and drop glints in rain.
+    pub weather_wet_glass: bool,
+    /// Let rain, snow, petals and leaves rest on glass buttons and the tab bar.
+    pub weather_pile: bool,
+    /// Rare soft lightning in rain.
+    pub weather_lightning: bool,
+    /// Show a sun or moon in the corner for day and night.
+    pub weather_sun_moon: bool,
+    /// Light fog drifting at the bottom.
+    pub weather_fog: bool,
+    /// Let sakura petals pick up the playing song's cover-art colour.
+    pub weather_song_petals: bool,
+    /// Match quiet songs to Spotify's track loudness.
+    pub volume_normalise: bool,
+    /// Show only downloaded songs.
+    pub offline_mode: bool,
+    /// Stored Discord status preference. Rustify never sends or fakes a status.
+    pub discord_status: bool,
+    /// Optional user-supplied Discord application id (17-20 digits). Stored only;
+    /// Android has no Discord IPC and no user-token path is used.
+    pub discord_app_id: String,
+    /// Bottom bar tabs (Settings is always shown).
+    pub tab_home: bool,
+    pub tab_search: bool,
+    pub tab_library: bool,
+    /// First-run setup guide has been shown and finished.
+    pub setup_guide_done: bool,
 }
 
 impl Default for Settings {
@@ -194,6 +324,35 @@ impl Default for Settings {
             anim_wash: true,
             anim_speed: 1.0,
             cache_limit_mb: 512,
+            pulse_mode: "song".into(),
+            custom_color: "#FF5FA2".into(),
+            outline_opacity: 0.55,
+            pulse_lyrics: true,
+            pulse_all_text: false,
+            pulse_thumbnail: true,
+            pulse_haptic: false,
+            hide_tab_labels: false,
+            weather_shader: false,
+            weather_type: "off".into(),
+            weather_sakura_tree: true,
+            weather_direction: "top".into(),
+            weather_speed: 1.0,
+            weather_opacity: 0.85,
+            weather_intensity: 0.6,
+            weather_wet_glass: true,
+            weather_pile: true,
+            weather_lightning: true,
+            weather_sun_moon: true,
+            weather_fog: true,
+            weather_song_petals: true,
+            volume_normalise: false,
+            offline_mode: false,
+            discord_status: false,
+            discord_app_id: String::new(),
+            tab_home: true,
+            tab_search: true,
+            tab_library: true,
+            setup_guide_done: false,
         }
     }
 }
@@ -212,7 +371,67 @@ impl Settings {
             self.cache_limit_mb = 512;
         }
         self.cache_limit_mb = self.cache_limit_mb.clamp(128, 4096);
+        if !self.outline_opacity.is_finite() {
+            self.outline_opacity = 0.55;
+        }
+        self.outline_opacity = self.outline_opacity.clamp(0.0, 1.0);
+        if self.pulse_mode != "song" && self.pulse_mode != "custom" {
+            self.pulse_mode = "song".into();
+        }
+        if !valid_hex_color(&self.custom_color) {
+            self.custom_color = "#FF5FA2".into();
+        } else {
+            self.custom_color = self.custom_color.to_ascii_uppercase();
+        }
+        self.weather_type = normalize_weather_type(&self.weather_type);
+        if self.weather_direction != "top" && self.weather_direction != "side" {
+            self.weather_direction = "top".into();
+        }
+        if !self.weather_speed.is_finite() {
+            self.weather_speed = 1.0;
+        }
+        self.weather_speed = self.weather_speed.clamp(0.25, 2.0);
+        if !self.weather_opacity.is_finite() {
+            self.weather_opacity = 0.85;
+        }
+        self.weather_opacity = self.weather_opacity.clamp(0.2, 1.0);
+        if !self.weather_intensity.is_finite() {
+            self.weather_intensity = 0.6;
+        }
+        self.weather_intensity = self.weather_intensity.clamp(0.2, 1.0);
+        // Settings is always shown; at least one of the other three tabs must stay.
+        if !self.tab_home && !self.tab_search && !self.tab_library {
+            self.tab_library = true;
+        }
     }
+}
+
+/// Several weather effects can run together: accepts "off" or a comma list of
+/// sakura, rain, stars, wind, snow and fireflies (for example "sakura,rain").
+fn normalize_weather_type(value: &str) -> String {
+    const WEATHER: [&str; 6] = ["sakura", "rain", "stars", "wind", "snow", "fireflies"];
+    let lower = value.to_ascii_lowercase();
+    if lower.trim().is_empty() {
+        return "off".into();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for part in lower.split(',') {
+        let token = part.trim();
+        if token == "off" {
+            return "off".into();
+        }
+        if let Some(known) = WEATHER.iter().find(|w| **w == token) {
+            if !out.contains(known) {
+                out.push(known);
+            }
+        }
+    }
+    if out.is_empty() { "off".into() } else { out.join(",") }
+}
+
+fn valid_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
 // ---------------------------------------------------------------------------
@@ -497,11 +716,13 @@ fn https_request(
 
 fn spotify_error_message(status: u16, body: &str, retry_after: Option<&str>) -> String {
     if status == 429 {
-        let secs = retry_after.and_then(|s| s.trim().parse::<u64>().ok()).filter(|s| *s > 0);
+        let secs = retry_after
+            .and_then(retry_after_secs)
+            .or_else(|| retry_after_secs(body));
         return rate_limit_message(secs);
     }
     if matches!(status, 502 | 503 | 504) {
-        return "Spotify is busy. Try again in a minute.".into();
+        return rate_limit_message(retry_after.and_then(retry_after_secs));
     }
     match status {
         401 => return "Spotify session expired. Sign in again.".into(),
@@ -1547,6 +1768,41 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerWarm<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::warm()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetNormalize<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    on: jboolean,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::set_normalize(on != 0)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerState<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -1705,6 +1961,20 @@ mod tests {
         let _ = MIRROR_DIR.set(mirror);
         let _ = DEVICE_INFO.set("test-device".into());
         let _ = watch_state();
+    }
+
+    #[test]
+    fn weather_type_accepts_several_effects_and_sanitizes() {
+        let mut s = Settings::default();
+        s.weather_type = " Rain, sakura,rain,bogus ".into();
+        s.sanitize();
+        assert_eq!(s.weather_type, "rain,sakura");
+        s.weather_type = "rain,off,snow".into();
+        s.sanitize();
+        assert_eq!(s.weather_type, "off");
+        s.weather_type = "".into();
+        s.sanitize();
+        assert_eq!(s.weather_type, "off");
     }
 
     #[test]
@@ -1879,20 +2149,64 @@ mod tests {
     #[test]
     fn rate_limit_errors_are_friendly() {
         assert_eq!(rate_limit_message(Some(42)), "Spotify is busy. Wait 42 seconds and try again.");
-        assert_eq!(rate_limit_message(None), "Spotify is busy. Try again in a minute.");
+        assert_eq!(rate_limit_message(None), "Spotify is busy. Wait 30 seconds and try again.");
+        assert_eq!(rate_limit_message(Some(90)), "Spotify is busy. Wait 1 min 30 s and try again.");
         let body = r#"{"error":{"status":429,"message":"API rate limit exceeded"}}"#;
         assert_eq!(
             spotify_error_message(429, body, Some("120")),
-            "Spotify is busy. Wait 120 seconds and try again."
+            "Spotify is busy. Wait 2 min and try again."
         );
         assert_eq!(
             spotify_error_message(429, body, None),
-            "Spotify is busy. Try again in a minute."
+            "Spotify is busy. Wait 30 seconds and try again."
         );
-        assert_eq!(spotify_error_message(503, "", None), "Spotify is busy. Try again in a minute.");
+        assert_eq!(spotify_error_message(503, "", None), "Spotify is busy. Wait 30 seconds and try again.");
         assert_eq!(spotify_error_message(403, "", None), "Spotify refused this request for your account.");
         assert_eq!(retry_after_secs("PlayPlay license rate-limited; retry in 37s"), Some(37));
+        assert_eq!(retry_after_secs("retry-after: 45"), Some(45));
+        assert_eq!(retry_after_secs(r#"{"retry_after": 55}"#), Some(55));
+        assert_eq!(retry_after_secs("try again in 1m 30s"), Some(90));
         assert_eq!(retry_after_secs("no wait info"), None);
+        assert_eq!(playback_retry_secs("PlayPlay license rate-limited; retry in 37s"), Some(37));
+        assert_eq!(playback_retry_secs("Playback error: decode"), None);
+    }
+
+    #[test]
+    fn restored_and_new_settings_survive_a_round_trip() {
+        init_test_core();
+        let res: Value = serde_json::from_str(&settings_set(
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_status":true,"tab_home":false,"tab_search":false,"tab_library":false}"##,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        let s = &res["settings"];
+        assert_eq!(s["pulse_mode"], "custom");
+        assert_eq!(s["custom_color"], "#112233");
+        assert!((s["outline_opacity"].as_f64().unwrap() - 0.8).abs() < 0.001);
+        assert_eq!(s["pulse_haptic"], true);
+        assert_eq!(s["weather_shader"], true);
+        assert_eq!(s["weather_type"], "rain");
+        assert_eq!(s["weather_direction"], "side");
+        assert_eq!(s["weather_speed"], 2.0);
+        assert_eq!(s["weather_pile"], false);
+        assert_eq!(s["weather_lightning"], false);
+        assert_eq!(s["weather_sun_moon"], false);
+        assert_eq!(s["weather_fog"], false);
+        assert_eq!(s["weather_song_petals"], false);
+        assert_eq!(s["volume_normalise"], true);
+        assert_eq!(s["offline_mode"], true);
+        assert_eq!(s["discord_status"], true);
+        assert_eq!(s["discord_app_id"], "");
+        // Settings always stays, so one of Home/Search/Library must join it.
+        assert_eq!(s["tab_library"], true);
+        let defaults = Settings::default();
+        assert_eq!(defaults.pulse_mode, "song");
+        assert!(!defaults.pulse_haptic);
+        assert!(!defaults.weather_shader);
+        assert_eq!(defaults.weather_type, "off");
+        assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);
+        assert!(!defaults.volume_normalise);
+        assert!(!defaults.discord_status);
     }
 
     #[test]
@@ -1900,8 +2214,11 @@ mod tests {
         let msg = playback_error_info("Playback error: http status 429: PlayPlay license rate-limited; retry in 37s");
         assert!(msg.contains("37 seconds"));
         assert!(msg.contains("Retry"));
+        let long = playback_error_info("Playback error: http status 429: retry-after: 90");
+        assert!(long.contains("1 min 30 s"));
         let first = playback_error_info("PlayPlay license endpoint rate-limited this session; try again in a minute");
         assert!(first.contains("Spotify is busy"));
+        assert!(first.contains("30 seconds"));
         assert!(first.contains("Retry"));
         assert!(playback_error_info("Playback error: http status 403: restricted").contains("won't play this track"));
         assert!(playback_error_info("Playback error: http error: dns error").contains("Couldn't reach Spotify"));

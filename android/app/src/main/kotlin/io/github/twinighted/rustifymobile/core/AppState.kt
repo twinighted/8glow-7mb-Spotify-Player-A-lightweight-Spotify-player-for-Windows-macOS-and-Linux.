@@ -15,6 +15,10 @@ object AppState {
     @Volatile
     var profileName: String = ""
 
+    /** Profile picture URL from /me, kept small and cached on the phone. */
+    @Volatile
+    var avatarUrl: String = ""
+
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
     fun addListener(l: () -> Unit) { listeners.addIfAbsent(l) }
@@ -38,8 +42,51 @@ object AppState {
         animTransitions = o.optBoolean("anim_transitions", true),
         animWash = o.optBoolean("anim_wash", true),
         animSpeed = o.optDouble("anim_speed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
-        cacheLimitMb = o.optInt("cache_limit_mb", 512).coerceIn(128, 4096)
+        cacheLimitMb = o.optInt("cache_limit_mb", 512).coerceIn(128, 4096),
+        pulseMode = o.optString("pulse_mode", "song").let { if (it == "custom") "custom" else "song" },
+        customColor = o.optString("custom_color", "#FF5FA2").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#FF5FA2",
+        outlineOpacity = o.optDouble("outline_opacity", 0.55).toFloat().coerceIn(0f, 1f),
+        pulseLyrics = o.optBoolean("pulse_lyrics", true),
+        pulseAllText = o.optBoolean("pulse_all_text", false),
+        pulseThumbnail = o.optBoolean("pulse_thumbnail", true),
+        pulseHaptic = o.optBoolean("pulse_haptic", false),
+        hideTabLabels = o.optBoolean("hide_tab_labels", false),
+        weatherShader = o.optBoolean("weather_shader", false),
+        weatherType = parseWeatherTypes(o.optString("weather_type", "off")),
+        weatherSakuraTree = o.optBoolean("weather_sakura_tree", true),
+        weatherDirection = o.optString("weather_direction", "top").let { if (it == "side") "side" else "top" },
+        weatherSpeed = o.optDouble("weather_speed", 1.0).toFloat().coerceIn(0.25f, 2f),
+        weatherOpacity = o.optDouble("weather_opacity", 0.85).toFloat().coerceIn(0.2f, 1f),
+        weatherIntensity = o.optDouble("weather_intensity", 0.6).toFloat().coerceIn(0.2f, 1f),
+        weatherWetGlass = o.optBoolean("weather_wet_glass", true),
+        weatherPile = o.optBoolean("weather_pile", true),
+        weatherLightning = o.optBoolean("weather_lightning", true),
+        weatherSunMoon = o.optBoolean("weather_sun_moon", true),
+        weatherFog = o.optBoolean("weather_fog", true),
+        weatherSongPetals = o.optBoolean("weather_song_petals", true),
+        volumeNormalise = o.optBoolean("volume_normalise", false),
+        offlineMode = o.optBoolean("offline_mode", false),
+        discordStatus = o.optBoolean("discord_status", false),
+        discordAppId = o.optString("discord_app_id", "").filter { it.isDigit() }.take(20),
+        tabHome = o.optBoolean("tab_home", true),
+        tabSearch = o.optBoolean("tab_search", true),
+        tabLibrary = o.optBoolean("tab_library", true),
+        setupGuideDone = o.optBoolean("setup_guide_done", false)
     )
+
+    /** Weather effects can run together; "off" or a comma list of valid types. */
+    fun parseWeatherTypes(raw: String): String {
+        val lower = raw.lowercase()
+        if (lower.isBlank()) return "off"
+        val valid = listOf("sakura", "rain", "stars", "wind", "snow", "fireflies")
+        val out = ArrayList<String>()
+        for (part in lower.split(',')) {
+            val t = part.trim()
+            if (t == "off") return "off"
+            if (t in valid && t !in out) out.add(t)
+        }
+        return if (out.isEmpty()) "off" else out.joinToString(",")
+    }
 
     fun loadFromCore() {
         val res = Core.settingsGet()

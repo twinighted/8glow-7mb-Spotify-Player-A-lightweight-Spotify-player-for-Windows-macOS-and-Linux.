@@ -6,11 +6,13 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -22,9 +24,11 @@ import android.widget.TextView
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.ImageLoader
+import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Track
+import io.github.twinighted.rustifymobile.core.WrappedStats
 import io.github.twinighted.rustifymobile.ui.BpmPulse
 import io.github.twinighted.rustifymobile.ui.DetailScreen
 import io.github.twinighted.rustifymobile.ui.FullPlayer
@@ -35,12 +39,18 @@ import io.github.twinighted.rustifymobile.ui.GlassTabBar
 import io.github.twinighted.rustifymobile.ui.HomeScreen
 import io.github.twinighted.rustifymobile.ui.LibraryScreen
 import io.github.twinighted.rustifymobile.ui.LoginScreen
+import io.github.twinighted.rustifymobile.ui.MiniPlayerBar
 import io.github.twinighted.rustifymobile.ui.Screen
 import io.github.twinighted.rustifymobile.ui.SearchScreen
 import io.github.twinighted.rustifymobile.ui.SettingsScreen
+import io.github.twinighted.rustifymobile.ui.SetupGuideView
 import io.github.twinighted.rustifymobile.ui.SongBackgroundView
 import io.github.twinighted.rustifymobile.ui.SplashView
 import io.github.twinighted.rustifymobile.ui.Ui
+import io.github.twinighted.rustifymobile.ui.WeatherEffectsView
+import io.github.twinighted.rustifymobile.ui.WrappedScreen
+import io.github.twinighted.rustifymobile.ui.weatherConfigFrom
+import org.json.JSONObject
 
 class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerController.Listener {
     internal lateinit var app: RustifyApp
@@ -55,8 +65,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private lateinit var home: HomeScreen
     private lateinit var detail: DetailScreen
     private lateinit var tabBar: GlassTabBar
+    private lateinit var mini: MiniPlayerBar
+    private val weatherViews = ArrayList<WeatherEffectsView>()
     private lateinit var player: FullPlayer
     private lateinit var login: LoginScreen
+    private lateinit var guide: SetupGuideView
+    private lateinit var wrapped: WrappedScreen
 
     private var currentTab = 0
     private var topInset = 0
@@ -71,7 +85,16 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var lastSnackMessage = ""
     private var playbackDialog: FrameLayout? = null
     private var playbackDialogMessage: TextView? = null
+    private var playbackDialogRetry: GlassButton? = null
+    private var playbackDialogBase = ""
+    private var playbackDialogTicker: Runnable? = null
     private var pendingOpenPlayer = false
+    private var highRefresh = false
+    private var refreshReset: Runnable? = null
+    private var normalModeId = 0
+    private var highModeId = 0
+    private var lastNormalise: Boolean? = null
+    private var sheetOpenForWeather = false
 
     private val settingsListener: () -> Unit = { applyLook() }
 
@@ -94,6 +117,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         app.onSessionExpired = { onExpiredSession() }
         // Create the splash first so it starts the shared Home request and HomeScreen joins
         // that same request during the intro, whatever tab was open last.
+        // Restore the small cached header identity before the first frame so an
+        // offline start still shows the cached profile picture, not a blank icon.
+        if (AppState.profileName.isEmpty()) AppState.profileName = app.store.profileName
+        if (AppState.avatarUrl.isEmpty()) AppState.avatarUrl = app.store.profileAvatarUrl
         val freshStart = app.consumeFreshStart()
         if (savedInstanceState == null && freshStart) showSplash()
         selectTab(app.store.lastTab, animate = false)
@@ -121,14 +148,45 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
-        // Ask for the highest refresh rate up to 120 Hz.
+        // Idle at 60 Hz; raise to the highest rate up to 120 Hz only while scrolling.
         runCatching {
             val modes = display.supportedModes
             val best = modes.filter { it.refreshRate <= 120.5f }.maxByOrNull { it.refreshRate } ?: modes.maxByOrNull { it.refreshRate }
-            if (best != null) {
-                window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            val normal = modes.minByOrNull { Math.abs(it.refreshRate - 60f) } ?: best
+            highModeId = best?.modeId ?: 0
+            normalModeId = normal?.modeId ?: highModeId
+            if (normalModeId != 0) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = normalModeId }
             }
         }
+    }
+
+    private fun applyRefreshRate(high: Boolean) {
+        if (high == highRefresh) return
+        highRefresh = high
+        val id = if (high) highModeId else normalModeId
+        if (id == 0) return
+        runCatching {
+            if (window.attributes.preferredDisplayModeId != id) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = id }
+            }
+        }
+    }
+
+    /** High refresh only while a scroll is moving; settles back to 60 Hz when idle. */
+    private fun onScrollActivity() {
+        if (!resumed) return
+        refreshReset?.let { main.removeCallbacks(it) }
+        applyRefreshRate(true)
+        val reset = Runnable { if (resumed) applyRefreshRate(false) }
+        refreshReset = reset
+        main.postDelayed(reset, 700L)
+    }
+
+    private var miniSnapshotPending = false
+    private val miniSnapshotRefresh = Runnable {
+        miniSnapshotPending = false
+        if (::mini.isInitialized && chromeVisible) mini.invalidateSnapshot()
     }
 
     private fun buildUi() {
@@ -142,6 +200,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         contentHost = FrameLayout(this)
         root.addView(contentHost, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Refresh the mini pill's blurred backdrop while the page behind it scrolls.
+        // Events are coalesced so this never runs while the page is still or hidden.
+        contentHost.viewTreeObserver.addOnScrollChangedListener {
+            if (::mini.isInitialized && chromeVisible && !miniSnapshotPending) {
+                miniSnapshotPending = true
+                main.postDelayed(miniSnapshotRefresh, 140L)
+            }
+        }
         home = HomeScreen(this, this)
         val search = SearchScreen(this, this)
         val library = LibraryScreen(this, this)
@@ -155,6 +221,23 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         detail.visibility = View.GONE
         contentHost.addView(detail, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
+        // Floating frosted glass mini player above the tab bar. It stays laid out
+        // while the full player is open (INVISIBLE) so the cover art can morph to
+        // the exact thumb position and back.
+        mini = MiniPlayerBar(this).apply {
+            visibility = View.GONE
+            onOpen = { openPlayer() }
+            onPlayPause = { controller.togglePlay() }
+            onNext = { controller.next() }
+            snapshotProvider = { w, h, top -> captureRegion(w, h, top) }
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM
+                val side = (14f * dm).toInt()
+                setMargins(side, 0, side, (80f * dm).toInt())
+            }
+        }
+        root.addView(mini)
+
         tabBar = GlassTabBar(this).apply {
             snapshotProvider = { w, h -> captureStrip(w, h) }
             onSelect = { index -> selectTab(index, animate = true) }
@@ -165,10 +248,48 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         root.addView(tabBar)
 
         player = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
+        player.onSheetChanged = { open ->
+            sheetOpenForWeather = open
+            updateWeather()
+        }
         root.addView(player, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // Up to six cheap weather/shader layers above the player and glass chrome,
+        // below login, guide and Wrapped. Several effects can run together; each
+        // layer never consumes touches and pauses/stops on its own when hidden or off.
+        for (i in 0 until 6) {
+            val layer = WeatherEffectsView(this).apply {
+                accentProvider = { currentAccent() }
+                playingProvider = { controller.state.isPlaying }
+                paused = true
+            }
+            weatherViews.add(layer)
+            root.addView(layer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
 
         login = LoginScreen(this, this)
         root.addView(login, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        guide = SetupGuideView(this).apply {
+            onClosed = { finished ->
+                guide.hide()
+                AppState.update(JSONObject().put("setup_guide_done", true))
+                if (finished) selectTab(fallbackTab(0), animate = true)
+                updateWeather()
+            }
+        }
+        root.addView(guide, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        wrapped = WrappedScreen(this, this)
+        wrapped.visibility = View.GONE
+        root.addView(wrapped, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        BpmPulse.onBeat = {
+            if (resumed && AppState.settings.pulseHaptic) {
+                runCatching { root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            }
+        }
+        root.viewTreeObserver.addOnScrollChangedListener { onScrollActivity() }
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -180,7 +301,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             insets
         }
         setContentView(root)
-        tabBar.setSelected(currentTab, animate = false)
+        tabBar.setTabConfig(AppState.settings.tabHome, AppState.settings.tabSearch, AppState.settings.tabLibrary, AppState.settings.hideTabLabels, currentTab, false)
         root.requestApplyInsets()
         root.post { applyInsets() }
     }
@@ -190,14 +311,39 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         tabBar.bottomInsetPx = bottomInset
         tabBar.requestLayout()
         val tabBarPx = (78f * dm).toInt()
+        val hasTrack = controller.state.track != null
+        val miniPx = if (hasTrack) (72f * dm).toInt() else 0
         // Screens and detail pages clip their rows at this bottom padding, so no row draws under
-        // the tab bar. Never shrink it when an IME inset is reported: some ROMs report a small
-        // bottom IME inset for gesture navigation, which used to cut the last rows.
-        val chromeBottom = maxOf(bottomInset + tabBarPx, imeBottom + (8f * dm).toInt())
+        // the tab bar or the mini player pill. Never shrink it when an IME inset is reported:
+        // some ROMs report a small bottom IME inset for gesture navigation, which used to cut rows.
+        val chromeBottom = maxOf(bottomInset + tabBarPx + miniPx, imeBottom + (8f * dm).toInt())
         for (s in screens) s.setInsets(topInset, chromeBottom)
         detail.setInsets(topInset, chromeBottom)
         login.setInsets(topInset, maxOf(bottomInset, imeBottom) + (8f * dm).toInt())
         player.setInsets(topInset, bottomInset)
+        if (::mini.isInitialized) {
+            val lp = mini.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                val side = (14f * dm).toInt()
+                lp.setMargins(side, 0, side, bottomInset + (78f * dm).toInt() + (2f * dm).toInt())
+                mini.layoutParams = lp
+            }
+        }
+        updateWeather()
+    }
+
+    /** Captures a half-size strip of the page behind the mini pill for its soft glass blur. */
+    private fun captureRegion(w: Int, h: Int, top: Int): Bitmap? {
+        if (w <= 0 || h <= 0 || !::root.isInitialized) return null
+        return runCatching {
+            val bmp = Bitmap.createBitmap((w + 1) / 2, (h + 1) / 2, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.scale(0.5f, 0.5f)
+            canvas.translate(-(root.left.toFloat()), -top.toFloat())
+            screenBg.draw(canvas)
+            contentHost.draw(canvas)
+            bmp
+        }.getOrNull()
     }
 
     private fun captureStrip(w: Int, h: Int): Bitmap? {
@@ -216,17 +362,38 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     // ---- Tabs and navigation ----
 
+    private fun tabVisible(index: Int): Boolean {
+        val s = AppState.settings
+        return when (index) {
+            0 -> s.tabHome
+            1 -> s.tabSearch
+            2 -> s.tabLibrary
+            else -> true
+        }
+    }
+
+    /** A hidden open tab moves to Library, or Settings when Library itself is hidden. */
+    private fun fallbackTab(prefer: Int): Int {
+        if (tabVisible(prefer)) return prefer
+        if (prefer != 2 && tabVisible(2)) return 2
+        return 3
+    }
+
     private fun selectTab(index: Int, animate: Boolean) {
-        val clamped = index.coerceIn(0, screens.size - 1)
+        var target = index.coerceIn(0, screens.size - 1)
+        if (!tabVisible(target)) target = fallbackTab(target)
+        val changed = target != currentTab
         if (detail.visibility == View.VISIBLE) closeDetail()
-        if (screens[currentTab].visibility == View.VISIBLE) screens[currentTab].onHidden()
-        currentTab = clamped
+        if (screens[currentTab].visibility == View.VISIBLE && changed) screens[currentTab].onHidden()
+        currentTab = target
         for (i in screens.indices) {
             screens[i].visibility = if (i == currentTab) View.VISIBLE else View.GONE
         }
         screens[currentTab].onShown()
-        tabBar.setSelected(clamped, animate = animate)
-        app.store.lastTab = clamped
+        tabBar.setTabConfig(AppState.settings.tabHome, AppState.settings.tabSearch, AppState.settings.tabLibrary, AppState.settings.hideTabLabels, currentTab, animate)
+        tabBar.setSelectedScreen(currentTab, animate = animate)
+        app.store.lastTab = currentTab
+        if (::mini.isInitialized) mini.invalidateSnapshot()
     }
 
     fun openAccount() {
@@ -238,23 +405,30 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         login.visibility = View.VISIBLE
         login.bringToFront()
         login.onHostResume()
+        updateWeather()
     }
 
     fun closeLogin() {
         login.cancelLogin()
         login.visibility = View.GONE
+        updateWeather()
     }
 
     /** Called by the login screen after the browser pairing is approved. */
     fun onSignedIn(username: String) {
         AppState.signedIn = true
-        if (username.isNotBlank()) AppState.profileName = username
+        if (username.isNotBlank()) {
+            AppState.profileName = username
+            app.store.profileName = username
+        }
         login.cancelLogin()
         closeLogin()
         refreshProfileIfNeeded()
         controller.resetForSession()
         onSessionChanged()
         showSnack("Signed in · music plays on this phone")
+        // The starter guide opens once after the first sign-in and never changes settings.
+        if (!AppState.settings.setupGuideDone) main.post { showSetupGuide() }
     }
 
     fun openDetail(kind: String, id: String) {
@@ -274,6 +448,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     /** Every song tap, Play all and Shuffle comes here: playback starts and the full player opens. */
     fun playTracks(tracks: List<Track>, index: Int, contextUri: String? = null) {
         if (tracks.isEmpty()) return
+        val picked = tracks.getOrNull(index.coerceIn(0, tracks.size - 1))
+        val cur = controller.state.track
+        // Tapping the row of the song that is already playing only opens the player;
+        // it must not restart the song, seek or reset the queue.
+        if (picked != null && cur != null && cur.uri == picked.uri && controller.state.isPlaying) {
+            openPlayer()
+            return
+        }
         pendingOpenPlayer = true
         controller.playTracks(tracks, index, contextUri)
         // The first song needs a network round trip; onTrackChanged opens the player when it arrives.
@@ -288,12 +470,82 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     fun openPlayer() {
         if (controller.state.track == null) return
         if (detail.visibility == View.VISIBLE) closeDetail()
-        setChromeVisible(false)
+        // Keep the page and mini pill visible behind the player while the cover art
+        // grows out of the pill and the wash fades in; chrome hides when motion ends.
         player.open()
+    }
+
+    /** Called by the full player when the open motion has fully covered the page. */
+    fun onPlayerOpened() {
+        if (::player.isInitialized && player.isOpen) setChromeVisible(false)
     }
 
     private fun onPlayerMinimized() {
         setChromeVisible(true)
+    }
+
+    // ---- Shared art <-> mini pill morph (called by FullPlayer) ----
+
+    fun miniThumbRectInWindow(out: RectF): Boolean {
+        if (!::mini.isInitialized || !::root.isInitialized) return false
+        if (controller.state.track == null) return false
+        return mini.thumbRectInWindow(out)
+    }
+
+    fun onArtMorphStart(startProgress: Float = 0f) {
+        if (!::mini.isInitialized) return
+        mini.thumbHidden = true
+        mini.morphProgress = startProgress.coerceIn(0f, 1f)
+        // Visible even while the chrome flag is false: the pill is part of the
+        // open/close shared-element motion and sits under the player wash.
+        if (controller.state.track != null) mini.visibility = View.VISIBLE
+        mini.invalidate()
+    }
+
+    /** Vertical swipe down: reveal the page and pill behind the player as the finger moves. */
+    fun onPlayerDragStart() {
+        setChromeVisible(true)
+    }
+
+    fun onPlayerDragProgress(progress: Float) {
+        if (!::mini.isInitialized) return
+        val p = progress.coerceIn(0f, 1f)
+        // A previous drag reversal hid the chrome; bring the page back under the wash.
+        if (p > 0f && !chromeVisible) setChromeVisible(true)
+        if (controller.state.track != null) {
+            mini.thumbHidden = true
+            mini.morphProgress = p
+            if (mini.visibility != View.VISIBLE) mini.visibility = View.VISIBLE
+        }
+        mini.invalidate()
+    }
+
+    /** Drag cancelled or settled back without closing: hide the chrome and pill again. */
+    fun onPlayerDragCancel() {
+        if (::player.isInitialized && player.isOpen) setChromeVisible(false)
+        onArtMorphEnd()
+    }
+
+    fun onArtMorphProgress(progress: Float) {
+        if (!::mini.isInitialized) return
+        mini.thumbHidden = true
+        mini.morphProgress = progress.coerceIn(0f, 1f)
+        mini.invalidate()
+    }
+
+    fun onArtMorphEnd() {
+        if (!::mini.isInitialized) return
+        mini.thumbHidden = false
+        mini.morphProgress = 1f
+        mini.visibility = if (controller.state.track != null && chromeVisible) View.VISIBLE else if (controller.state.track != null) View.INVISIBLE else View.GONE
+        mini.invalidate()
+    }
+
+    fun onArtMorphEndOnPause() {
+        if (!::mini.isInitialized) return
+        mini.thumbHidden = false
+        mini.morphProgress = 1f
+        mini.invalidate()
     }
 
     /** Full-player notices stay visible: inline when no sheet is open, snackbar above an open sheet. */
@@ -308,8 +560,19 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val chrome = if (visible) View.VISIBLE else View.INVISIBLE
         tabBar.visibility = chrome
         contentHost.visibility = chrome
+        if (::mini.isInitialized) {
+            // Keep INVISIBLE (not GONE) while the player is open so layout and thumb
+            // coordinates stay valid for the open-close cover morph.
+            mini.visibility = when {
+                controller.state.track == null -> View.GONE
+                visible -> View.VISIBLE
+                else -> View.INVISIBLE
+            }
+            if (visible) mini.invalidateSnapshot()
+        }
         applyInsets()
         updateBpmPulse()
+        updateWeather()
     }
 
     // ---- Session actions ----
@@ -318,9 +581,41 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         Repo.signOut()
         AppState.signedIn = false
         AppState.profileName = ""
+        AppState.avatarUrl = ""
+        app.store.profileName = ""
+        app.store.profileAvatarUrl = ""
         controller.resetForSession()
         onSessionChanged()
         showSnack("Signed out")
+    }
+
+    fun showSetupGuide() {
+        if (!::guide.isInitialized) return
+        dismissPlaybackError()
+        guide.show()
+        guide.bringToFront()
+        updateWeather()
+    }
+
+    fun showWrapped() {
+        if (!::wrapped.isInitialized) return
+        dismissPlaybackError()
+        wrapped.show()
+        wrapped.bringToFront()
+        updateWeather()
+    }
+
+    /** Offline mode changes what every music screen lists: refresh them from downloads only. */
+    fun onOfflineModeChanged() {
+        home.markDirty()
+        screens[1].markDirty()
+        screens[2].markDirty()
+        if (detail.visibility == View.VISIBLE) {
+            detail.visibility = View.GONE
+            screens[currentTab].visibility = View.VISIBLE
+            screens[currentTab].onShown()
+        }
+        showSnack(if (AppState.settings.offlineMode) "Offline mode on · showing downloaded songs" else "Offline mode off · showing all music")
     }
 
     private fun onExpiredSession() {
@@ -345,41 +640,118 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun refreshProfileIfNeeded() {
         if (!AppState.signedIn || !app.nativeReady) return
         Repo.bg {
-            val res = Repo.api("GET", "/me")
-            val name = res.asObject()?.optString("display_name").orEmpty()
+            val root = Repo.api("GET", "/me").asObject()
+            val name = root?.optString("display_name").orEmpty()
+            val avatar = root?.let { Json.firstImage(it.optJSONArray("images")) }.orEmpty()
             if (name.isNotEmpty()) {
                 AppState.profileName = name
-                main.post { if (screens[3].visibility == View.VISIBLE) screens[3].markDirty() }
+                app.store.profileName = name
+            }
+            if (avatar.isNotEmpty()) {
+                AppState.avatarUrl = avatar
+                app.store.profileAvatarUrl = avatar
+            }
+            main.post {
+                home.refreshHeader()
+                if (screens[3].visibility == View.VISIBLE) screens[3].markDirty()
             }
         }
     }
 
     // ---- Look ----
 
-    /** Song palette accent; green only when nothing is playing. */
+    /** Song palette accent; neutral white when nothing plays (never green by default). */
     private fun currentAccent(): Int {
-        val t = controller.state.track ?: return Ui.GREEN
+        val t = controller.state.track ?: return Ui.WHITE
+        val s = AppState.settings
+        if (s.pulseMode == "custom") {
+            val parsed = runCatching { Color.parseColor(s.customColor) }.getOrNull()
+            if (parsed != null) return parsed
+        }
         return ImageLoader.accentFor(t)
     }
 
     private fun applyLook() {
+        val s = AppState.settings
         val t = controller.state.track
         val accent = currentAccent()
-        if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.GREEN)
-        tabBar.applyAccent(accent)
-        for (s in screens) s.applyAccent(accent)
+        if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
+        // The glass tab bar stays neutral; song colour only comes from the art wash and
+        // the mini pill's soft glow, so it is never painted green while playing.
+        tabBar.applyAccent(Ui.WHITE)
+        for (scr in screens) scr.applyAccent(accent)
         detail.applyLookAccent(accent)
-        // Glass, outline and transparency changes must repaint every glass view, not only the accent.
+        // Glass, outline, transparency, tab visibility and label settings repaint every glass view.
+        tabBar.setTabConfig(s.tabHome, s.tabSearch, s.tabLibrary, s.hideTabLabels, currentTab, false)
+        if (!tabVisible(currentTab)) selectTab(fallbackTab(currentTab), animate = false)
         tabBar.invalidate()
         invalidateTree(contentHost)
         screenBg.invalidate()
-        screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
+        screenBg.setIdle(!controller.state.isPlaying && s.amoledIdle, animate = true)
         if (::player.isInitialized && player.isOpen) {
             invalidateTree(player)
             player.bindTrack()
         }
+        if (::mini.isInitialized) {
+            updateMini()
+            mini.invalidate()
+        }
+        // Apply volume normalisation to a warm engine only when the setting changes.
+        if (lastNormalise != s.volumeNormalise) {
+            lastNormalise = s.volumeNormalise
+            if (AppState.signedIn && app.nativeReady) Repo.playerSetNormalize(s.volumeNormalise)
+        }
         GlassMotion.onSettingsChanged()
         updateBpmPulse()
+        updateWeather()
+    }
+
+    private fun updateMini() {
+        if (!::mini.isInitialized) return
+        val s = controller.state
+        val t = s.track
+        if (t == null) {
+            mini.visibility = View.GONE
+            mini.invalidate()
+            return
+        }
+        val artAccent = currentAccent()
+        mini.update(t.title, t.artist, t.artUrl, s.isPlaying, artAccent, controller.positionMs(), t.durationMs)
+        mini.visibility = when {
+            !chromeVisible -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+    }
+
+    /** Weather pauses when the app is hidden, the splash or a sheet/guide/Wrapped is up, or the keyboard is open. */
+    private fun updateWeather() {
+        if (weatherViews.isEmpty()) return
+        val s = AppState.settings
+        val basePaused = !resumed || splash != null || imeBottom > 0 || sheetOpenForWeather ||
+            (::player.isInitialized && player.sheetOpen) ||
+            (::guide.isInitialized && guide.isShowing()) ||
+            (::wrapped.isInitialized && wrapped.isShowing()) ||
+            (::login.isInitialized && login.visibility == View.VISIBLE)
+        val types = if (s.weatherType == "off") emptyList() else AppState.parseWeatherTypes(s.weatherType).split(',').filter { it.isNotBlank() && it != "off" }
+        val base = weatherConfigFrom(s)
+        for (i in weatherViews.indices) {
+            val layer = weatherViews[i]
+            if (i >= types.size) {
+                layer.config = base.copy(shader = false, type = "off")
+                layer.paused = true
+                continue
+            }
+            val t = types[i]
+            layer.config = base.copy(
+                type = t,
+                sakuraTree = base.sakuraTree && t == "sakura",
+                lightning = base.lightning && t == "rain",
+                // Sun/moon and bottom fog are shared layers drawn once on the first layer.
+                sunMoon = base.sunMoon && i == 0,
+                fog = base.fog && i == 0
+            )
+            layer.paused = basePaused
+        }
     }
 
     private fun invalidateTree(v: View) {
@@ -399,7 +771,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         // it or reads its fresh result. Idle glass motion stays off behind the splash so
         // only the intro draws frames.
         if (AppState.signedIn) Repo.prefetchHome()
+        // Warm the native playback engine while the splash is visible so the first
+        // tap starts audio without engine start-up delay.
+        if (AppState.signedIn && app.nativeReady) Repo.bg { Core.playerWarm() }
         GlassMotion.setForeground(false)
+        for (v in weatherViews) v.paused = true
         BpmPulse.stop()
         sv.start { removeSplash() }
         root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -417,6 +793,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         GlassMotion.setForeground(resumed)
         home.onSplashFinished()
         updateBpmPulse()
+        updateWeather()
+        if (resumed && AppState.signedIn && !AppState.settings.setupGuideDone && login.visibility != View.VISIBLE) {
+            showSetupGuide()
+        }
     }
 
     /** Runs one shared beat clock only while resumed, visible, playing, enabled and a tempo is known. */
@@ -424,7 +804,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val s = controller.state
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
             AppState.settings.animations && AppState.settings.bpmPulse &&
-            s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 220f
+            s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 280f
         if (on) {
             BpmPulse.start(s.bpm) { controller.positionMs() }
         } else {
@@ -564,6 +944,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun handleBack() {
         when {
             playbackDialog != null -> dismissPlaybackError()
+            wrapped.isShowing() -> {
+                wrapped.hide()
+                updateWeather()
+            }
+            guide.isShowing() -> {
+                guide.hide()
+                AppState.update(JSONObject().put("setup_guide_done", true))
+                updateWeather()
+            }
             overlay != null -> dismissOverlay()
             login.visibility == View.VISIBLE -> closeLogin()
             player.isOpen -> {
@@ -586,17 +975,27 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onResume() {
         super.onResume()
         resumed = true
+        applyRefreshRate(false)
         Core.setForeground(true)
         GlassMotion.setForeground(splash == null)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, 1000L)
         updateBpmPulse()
+        updateWeather()
+        if (playbackDialog != null) {
+            updatePlaybackDialog()
+        }
     }
 
     override fun onPause() {
         resumed = false
+        refreshReset?.let { main.removeCallbacks(it) }
+        applyRefreshRate(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
+        for (v in weatherViews) v.paused = true
+        playbackDialogTicker?.let { main.removeCallbacks(it) }
+        WrappedStats.flush()
         screenBg.stopAnimations()
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
@@ -608,9 +1007,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.setVisible(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
+        for (v in weatherViews) v.paused = true
         screenBg.stopAnimations()
         login.onHostPause()
         hideSnack()
+        playbackDialogTicker?.let { main.removeCallbacks(it) }
         main.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -618,6 +1019,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onDestroy() {
         GlassMotion.setForeground(false)
         BpmPulse.stop()
+        BpmPulse.onBeat = null
+        for (v in weatherViews) v.paused = true
         screenBg.stopAnimations()
         controller.removeListener(this)
         AppState.removeListener(settingsListener)
@@ -643,8 +1046,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onTrackChanged() {
         applyLook()
-        player.bindTrack()
+        if (player.isOpen) player.bindTrack()
         applyInsets()
+        updateMini()
+        if (::mini.isInitialized) mini.invalidateSnapshot()
         updateBpmPulse()
         if (pendingOpenPlayer && controller.state.track != null) {
             pendingOpenPlayer = false
@@ -659,11 +1064,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onPlaybackChanged() {
         if (player.isOpen) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
+        updateMini()
         updateBpmPulse()
     }
 
     override fun onProgress() {
         if (player.isOpen) player.onProgress()
+        updateMini()
     }
 
     override fun onLyricsChanged() {
@@ -690,27 +1097,34 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         showPlayerNotice(message)
     }
 
-    /** Clear card for a failed song, with a Retry button. */
+    /** Clear, readable, dismissible card for a failed song with a real-wait countdown. */
     private fun showPlaybackError(message: String) {
         if (isFinishing || isDestroyed) return
+        playbackDialogBase = message
         if (playbackDialog != null) {
-            playbackDialogMessage?.text = message
+            updatePlaybackDialog()
             return
         }
+        val accentNow = currentAccent()
         val scrim = FrameLayout(this).apply {
             setBackgroundColor(0xBB000000.toInt())
             isClickable = true
+            setOnClickListener { dismissPlaybackError() }
+        }
+        val card = GlassCard(this).apply {
+            cornerDp = 26f
+            accent = accentNow
+            isClickable = true
             setOnClickListener { }
         }
-        val card = GlassCard(this).apply { cornerDp = 26f; accent = Ui.GREEN }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (18f * dm).toInt()
             setPadding(p, p, p, p)
         }
         col.addView(Ui.label(this, "Playback problem", 20f, Color.WHITE))
-        val msg = Ui.label(this, message, 14f, Color.WHITE, 0.82f).apply {
-            maxLines = 5
+        val msg = Ui.label(this, message, 14f, Color.WHITE, 0.86f).apply {
+            maxLines = 7
             ellipsize = null
             setLineSpacing(2f * dm, 1f)
             setPadding(0, (8f * dm).toInt(), 0, (12f * dm).toInt())
@@ -719,17 +1133,20 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         col.addView(msg, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val retry = GlassButton(this).apply {
-            configure("repeat", "Retry", 46f, true, Ui.GREEN, 18f)
+            configure("repeat", "Retry", 46f, true, accentNow, 18f)
             textSp = 14f
             contentDescription = "Retry playback"
             action = {
-                dismissPlaybackError()
-                controller.retryPlayback()
+                if (controller.retryRemainingMs() <= 0L) {
+                    dismissPlaybackError()
+                    controller.retryPlayback()
+                }
             }
         }
+        playbackDialogRetry = retry
         row.addView(retry)
         val close = GlassButton(this).apply {
-            configure(null, "Close", 42f, false, Ui.GREEN)
+            configure(null, "Close", 42f, false, accentNow)
             textSp = 13f
             contentDescription = "Close playback message"
             action = { dismissPlaybackError() }
@@ -746,11 +1163,43 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         scrim.addView(card, lpCard)
         root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         playbackDialog = scrim
+        updatePlaybackDialog()
+    }
+
+    /** Updates the wait countdown and unlocks Retry as soon as the real wait has passed. */
+    private fun updatePlaybackDialog() {
+        val msg = playbackDialogMessage ?: return
+        playbackDialogTicker?.let { main.removeCallbacks(it) }
+        val remainMs = controller.retryRemainingMs()
+        val secs = ((remainMs + 999L) / 1000L).coerceAtLeast(0L)
+        val waiting = secs > 0L
+        msg.text = if (waiting) "${playbackDialogBase}\n\nReady in ${secs}s." else playbackDialogBase
+        val retry = playbackDialogRetry
+        if (retry != null) {
+            retry.isEnabled = !waiting
+            retry.alpha = if (waiting) 0.5f else 1f
+            val label = if (waiting) "Wait ${secs}s" else "Retry"
+            if (retry.text != label) {
+                retry.configure("repeat", label, 46f, !waiting, currentAccent(), 18f)
+                retry.textSp = 14f
+                retry.contentDescription = if (waiting) "Retry available in $secs seconds" else "Retry playback"
+            }
+        }
+        if (waiting && resumed && playbackDialog != null) {
+            val tick = Runnable {
+                if (resumed && playbackDialog != null) updatePlaybackDialog()
+            }
+            playbackDialogTicker = tick
+            main.postDelayed(tick, 250L)
+        }
     }
 
     private fun dismissPlaybackError() {
+        playbackDialogTicker?.let { main.removeCallbacks(it) }
+        playbackDialogTicker = null
         playbackDialog?.let { runCatching { root.removeView(it) } }
         playbackDialog = null
         playbackDialogMessage = null
+        playbackDialogRetry = null
     }
 }

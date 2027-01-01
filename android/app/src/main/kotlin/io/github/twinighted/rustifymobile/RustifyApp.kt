@@ -11,6 +11,7 @@ import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.Store
 import io.github.twinighted.rustifymobile.core.TokenBridge
 import io.github.twinighted.rustifymobile.core.TokenStore
+import io.github.twinighted.rustifymobile.core.WrappedStats
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -51,6 +52,7 @@ class RustifyApp : Application() {
         nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
+        WrappedStats.init(this)
 
         if (nativeReady) {
             // Home prefetch starts only from the foreground splash in MainActivity,

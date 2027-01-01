@@ -119,6 +119,12 @@ object Native {
     external fun nativePlayerSetAutoAdvance(on: Boolean): String
 
     @JvmStatic
+    external fun nativePlayerSetNormalize(on: Boolean): String
+
+    @JvmStatic
+    external fun nativePlayerWarm(): String
+
+    @JvmStatic
     external fun nativePlayerMoveUpcoming(from: Int, to: Int): String
 
     @JvmStatic
@@ -245,6 +251,10 @@ object Core {
     fun playerSetRepeat(mode: String): JSONObject = call { Native.nativePlayerSetRepeat(mode) }
 
     fun playerSetAutoAdvance(on: Boolean): JSONObject = call { Native.nativePlayerSetAutoAdvance(on) }
+
+    fun playerSetNormalize(on: Boolean): JSONObject = call { Native.nativePlayerSetNormalize(on) }
+
+    fun playerWarm(): JSONObject = call { Native.nativePlayerWarm() }
 
     fun playerMoveUpcoming(from: Int, to: Int): JSONObject = call { Native.nativePlayerMoveUpcoming(from, to) }
 

@@ -66,6 +66,16 @@ class PlayerController(private val app: RustifyApp) {
     var notice: String? = null
         private set
 
+    /** Real wait seconds that came with the current playback error, or 0. */
+    @Volatile
+    var playbackRetryAfterSecs: Long = 0L
+        private set
+
+    private var retryWaitUntilElapsed = 0L
+    private var skipInFlight = false
+    private var pendingSkip = 0
+    private var queueExtensionCount = 0
+
     var visible: Boolean = false
         private set
 
@@ -78,6 +88,9 @@ class PlayerController(private val app: RustifyApp) {
     private var sessionEpoch = 0
     private var lastErrorSerial = 0L
     private var lastEndSerial = 0L
+    private var lastQueueEndSerial = 0L
+    private var lastFinishedSerial = 0L
+    private var wrappedPlayKey = ""
     private var lastOrder: List<Track> = emptyList()
     private var lastIndex: Int = 0
     private var lastLabel: String = "Queue"
@@ -112,6 +125,7 @@ class PlayerController(private val app: RustifyApp) {
                 lastPollElapsed = now
                 pollNow()
             }
+            WrappedStats.tick()
             notifyProgress()
             handler.postDelayed(this, TICK_MS)
         }
@@ -146,14 +160,24 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun clearPlaybackError() {
-        if (playbackError == null) return
+        val had = playbackError != null || playbackRetryAfterSecs != 0L
         playbackError = null
-        notifyPlaybackError()
+        playbackRetryAfterSecs = 0L
+        retryWaitUntilElapsed = 0L
+        if (had) notifyPlaybackError()
     }
 
     private fun failPlayback(message: String) {
         playbackError = message.ifBlank { "Couldn't play this song. Tap Retry." }
+        playbackRetryAfterSecs = 0L
+        retryWaitUntilElapsed = 0L
         notifyPlaybackError()
+    }
+
+    /** Whole wait left in milliseconds for the real Spotify rate-limit wait. */
+    fun retryRemainingMs(): Long {
+        if (retryWaitUntilElapsed <= 0L) return 0L
+        return (retryWaitUntilElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
     }
 
     // ---- Position ----
@@ -256,6 +280,7 @@ class PlayerController(private val app: RustifyApp) {
         if (queueChanged) notifyQueue()
         syncService(next)
         val playingChanged = next.isPlaying != prevPlaying
+        updateWrapped(prevTrack, next, trackChanged, playingChanged)
         val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
         if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()
@@ -275,18 +300,103 @@ class PlayerController(private val app: RustifyApp) {
             if (snap.errorSerial != lastErrorSerial) {
                 lastErrorSerial = snap.errorSerial
                 playbackError = snapError
+                playbackRetryAfterSecs = snap.retryAfterSecs.coerceAtLeast(0L)
+                retryWaitUntilElapsed = if (snap.retryAfterSecs > 0L) {
+                    SystemClock.elapsedRealtime() + snap.retryAfterSecs * 1000L
+                } else 0L
+                notifyPlaybackError()
+            } else if (snap.retryAfterSecs > 0L && playbackRetryAfterSecs != snap.retryAfterSecs) {
+                // The engine may report a smaller real remaining wait after a retry.
+                playbackRetryAfterSecs = snap.retryAfterSecs
+                retryWaitUntilElapsed = SystemClock.elapsedRealtime() + snap.retryAfterSecs * 1000L
                 notifyPlaybackError()
             }
-        } else if (next.isPlaying && playbackError != null) {
-            playbackError = null
-            notifyPlaybackError()
+        } else if (playbackError != null) {
+            clearPlaybackError()
         }
         if (snap.endSerial != lastEndSerial) {
             val grew = snap.endSerial > lastEndSerial
             lastEndSerial = snap.endSerial
-            if (grew && snap.endSerial > 0L) postNotice("End of queue.")
+            if (grew && snap.endSerial > 0L && snap.autoAdvance) extendWithSameArtist()
+        }
+        // Natural end of the last song (auto-advance on): keep the music going with
+        // more tracks from the same artist instead of stopping silently at the end.
+        if (snap.queueEndSerial != lastQueueEndSerial) {
+            val grew = snap.queueEndSerial > lastQueueEndSerial
+            lastQueueEndSerial = snap.queueEndSerial
+            if (grew && snap.queueEndSerial > 0L) {
+                // A completed song starts a fresh play when played again.
+                wrappedPlayKey = ""
+                WrappedStats.resetPlayKey()
+                if (snap.autoAdvance && !next.isPlaying) extendWithSameArtist()
+            }
+        }
+        // Repeat-one restarts the same track in place: count each repeat as a new play.
+        if (snap.finishedSerial != lastFinishedSerial) {
+            val grew = snap.finishedSerial > lastFinishedSerial
+            lastFinishedSerial = snap.finishedSerial
+            if (grew && !trackChanged && next.isPlaying && next.track != null) {
+                wrappedPlayKey = ""
+                WrappedStats.resetPlayKey()
+                WrappedStats.onPlayStarted(next.track, newPlay = true)
+            }
         }
         notifyProgress()
+    }
+
+    /** Wrapped counts real playing time; called only on real state changes. */
+    private fun updateWrapped(prev: Track?, next: PlaybackState, trackChanged: Boolean, playingChanged: Boolean) {
+        val nowPlaying = next.isPlaying && next.track != null
+        // Switching straight from one playing song to another keeps the stats run
+        // active: onPlayStarted accrues the old song and switches to the new one.
+        // Only stop first when the new state is not playing.
+        if (trackChanged && !nowPlaying) WrappedStats.onPlayStopped()
+        if (nowPlaying && (trackChanged || playingChanged)) {
+            val t = next.track
+            val key = t.id.ifEmpty { t.uri }.ifEmpty { t.title }
+            val newPlay = wrappedPlayKey != key
+            wrappedPlayKey = key
+            WrappedStats.onPlayStarted(t, newPlay)
+        } else if (!nowPlaying && !trackChanged && (trackChanged || playingChanged)) {
+            WrappedStats.onPlayStopped()
+        }
+    }
+
+    /**
+     * When the queue ends, keep the music going with more songs from the same
+     * artist (Spotify top tracks) instead of stopping silently. Limited to a
+     * few automatic extensions per manual start so it can never spin forever.
+     */
+    private fun extendWithSameArtist() {
+        val current = state.track
+        val artistId = current?.artistId.orEmpty()
+        val artistName = current?.artist.orEmpty()
+        if (artistId.isEmpty() || queueExtensionCount >= MAX_QUEUE_EXTENSIONS) {
+            postNotice("End of queue.")
+            return
+        }
+        queueExtensionCount++
+        val epoch = sessionEpoch
+        Repo.bg {
+            val res = Repo.api("GET", "/artists/$artistId/top-tracks?market=from_token")
+            val tracks = ArrayList<Track>()
+            res.asObject()?.optJSONArray("tracks")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    Json.parseTrack(arr.optJSONObject(i))?.let { t ->
+                        if (t.artistId.isEmpty()) tracks.add(t.copy(artistId = artistId)) else tracks.add(t)
+                    }
+                }
+            }
+            handler.post {
+                if (epoch != sessionEpoch) return@post
+                val valid = tracks.filter { isPlayableTrack(it) }
+                if (valid.isEmpty()) {
+                    postNotice("End of queue.")
+                    return@post
+                }
+                startPlayback(valid, 0, if (artistName.isNotBlank()) "More by $artistName" else "More from this artist", null, resetExtensions = false)
+            }
+        }
     }
 
     private fun warmPaletteFor(track: Track?) {
@@ -354,7 +464,7 @@ class PlayerController(private val app: RustifyApp) {
         val s = state
         val t = s.track ?: return
         if (!PlaybackService.active && !serviceRunning) return
-        val accent = ImageLoader.accentFor(t)
+        val accent = AppState.settings.accentColor(ImageLoader.accentFor(t))
         val pos = positionMs()
         val trackKey = "${t.id}|${t.title}|${t.artist}|${t.artUrl}"
         val unchanged = !force && lastPushTrackKey == trackKey && lastPushPlaying == s.isPlaying &&
@@ -369,7 +479,7 @@ class PlayerController(private val app: RustifyApp) {
 
     private fun updateWidgetSnapshot() {
         val t = state.track
-        val accent = if (t != null) ImageLoader.accentFor(t) else Ui.GREEN
+        val accent = if (t != null) AppState.settings.accentColor(ImageLoader.accentFor(t)) else AppState.settings.accentColor(Ui.GREEN)
         app.store.writeMediaSnapshot(
             title = t?.title.orEmpty(),
             artist = t?.artist.orEmpty(),
@@ -456,6 +566,8 @@ class PlayerController(private val app: RustifyApp) {
             error("No playable tracks here.")
             return
         }
+        // Tapping the row of the song that is already playing must never restart it.
+        if (state.isPlaying && state.track != null && pickedUri != null && state.track?.uri == pickedUri) return
         // Resolve the tapped song after filtering so the index matches the native queue.
         val start = if (pickedUri != null) {
             valid.indexOfFirst { it.uri == pickedUri }.coerceAtLeast(0)
@@ -467,11 +579,12 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     /** Sends a real play request to the Rust engine and remembers it for Retry. */
-    private fun startPlayback(ordered: List<Track>, playIndex: Int, label: String, contextUri: String?) {
+    private fun startPlayback(ordered: List<Track>, playIndex: Int, label: String, contextUri: String?, resetExtensions: Boolean = true) {
         lastOrder = ordered
         lastIndex = playIndex.coerceIn(0, (ordered.size - 1).coerceAtLeast(0))
         lastLabel = label
         lastContextUri = contextUri
+        if (resetExtensions) queueExtensionCount = 0
         clearPlaybackError()
         serviceSuppressed = false
         // Start the foreground service right away while the screen is still in front;
@@ -492,6 +605,9 @@ class PlayerController(private val app: RustifyApp) {
 
     /** Retries the failed song, or the queue around the current song. */
     fun retryPlayback() {
+        // Respect the real Spotify wait; after it elapses Retry is unlocked and
+        // sends a fresh play request (the native cooldown has expired by then).
+        if (retryRemainingMs() > 0L) return
         val current = state.track
         var ordered = lastOrder
         var index = if (current != null) ordered.indexOfFirst { it.uri == current.uri } else -1
@@ -595,34 +711,47 @@ class PlayerController(private val app: RustifyApp) {
         }
     }
 
-    fun next() {
-        // Next/Previous starts output in the Rust player, so it needs the foreground media
-        // service first (also after a sleep-timer stop or notification Stop).
-        if (!ensureServiceForResume()) {
-            if (visible) error("Couldn't start playback. Open Rustify and try again.")
-            return
-        }
-        Repo.playerNext { res ->
-            res.onSuccess {
-                clearPlaybackError()
-                handler.postDelayed(delayedRefresh, 150L)
-                handler.postDelayed(delayedRefresh, 800L)
-            }.onFailure { error(it.message ?: "Couldn't skip this song.") }
-        }
-    }
+    fun next() = requestSkip(1)
 
-    fun previous() {
+    fun previous() = requestSkip(-1)
+
+    /**
+     * Counts fast skip taps: only one Next/Previous request is in flight on the
+     * native player thread, and rapid taps are queued (up to 8) and replayed one by
+     * one instead of stacking a storm of network requests. The Rust engine also
+     * cancels the old download as soon as the follow-up track request arrives.
+     */
+    private fun requestSkip(dir: Int) {
+        if (skipInFlight) {
+            // Count every tap (up to a safe bound) and play them back one by one,
+            // so four fast Next taps really skip four songs without a request storm.
+            pendingSkip = (pendingSkip + dir).coerceIn(-8, 8)
+            return
+        }
         if (!ensureServiceForResume()) {
             if (visible) error("Couldn't start playback. Open Rustify and try again.")
             return
         }
-        Repo.playerPrevious { res ->
+        skipInFlight = true
+        val cb: (Result<Unit>) -> Unit = { res ->
+            skipInFlight = false
             res.onSuccess {
                 clearPlaybackError()
                 handler.postDelayed(delayedRefresh, 150L)
                 handler.postDelayed(delayedRefresh, 800L)
-            }.onFailure { error(it.message ?: "Couldn't go back.") }
+            }.onFailure { error(it.message ?: if (dir > 0) "Couldn't skip this song." else "Couldn't go back.") }
+            if (pendingSkip != 0) {
+                val step = if (pendingSkip > 0) {
+                    pendingSkip -= 1
+                    1
+                } else {
+                    pendingSkip += 1
+                    -1
+                }
+                handler.post { requestSkip(step) }
+            }
         }
+        if (dir > 0) Repo.playerNext(cb) else Repo.playerPrevious(cb)
     }
 
     /** Volume slider 0..1. Changes are sent to the native engine; no polling timer is added. */
@@ -728,6 +857,9 @@ class PlayerController(private val app: RustifyApp) {
         }
         stopTicker()
         handler.removeCallbacks(delayedRefresh)
+        WrappedStats.onPlayStopped()
+        WrappedStats.resetPlayKey()
+        wrappedPlayKey = ""
         app.store.sleepEndWallMs = 0L
         app.store.sleepMinutes = 0
         val saved = app.store.sleepSavedVolume.coerceIn(0.05f, 1f)
@@ -758,6 +890,12 @@ class PlayerController(private val app: RustifyApp) {
         handler.removeCallbacks(delayedRefresh)
         stopService()
         serviceSuppressed = false
+        WrappedStats.onPlayStopped()
+        WrappedStats.resetPlayKey()
+        wrappedPlayKey = ""
+        skipInFlight = false
+        pendingSkip = 0
+        queueExtensionCount = 0
         state = PlaybackState()
         fetchedAtElapsed = 0L
         lastErrorSerial = 0L
@@ -791,5 +929,6 @@ class PlayerController(private val app: RustifyApp) {
         private const val TICK_MS = 250L
         private const val POLL_INTERVAL_MS = 500L
         const val FADE_MS = 6_000L
+        private const val MAX_QUEUE_EXTENSIONS = 6
     }
 }

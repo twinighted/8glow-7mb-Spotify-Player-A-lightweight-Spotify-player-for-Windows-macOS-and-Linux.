@@ -76,7 +76,7 @@ object Ui {
     }
 
     fun label(context: Context, text: CharSequence, sizeSp: Float, color: Int, alpha: Float = 1f): TextView =
-        TextView(context).apply {
+        PulseTextView(context).apply {
             this.text = text
             typeface = font(context)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
@@ -112,6 +112,42 @@ object Ui {
             val py = dp(context, 12f).toInt()
             setPadding(px, py, px, py)
         }
+
+    /** Plain TextView that also pulses with the beat when All-text pulse is on. */
+    fun pulseableText(context: Context): TextView = PulseTextView(context)
+
+    /**
+     * Text label that pulses gently on the beat when Settings > Animations > All-text
+     * pulse is on. It registers with the shared beat clock in a separate low-priority
+     * set, so no extra redraws happen while the setting is off.
+     */
+    private class PulseTextView(context: Context) : TextView(context) {
+        override fun onDraw(canvas: Canvas) {
+            val s = AppState.settings
+            if (s.animations && s.bpmPulse && s.pulseAllText) {
+                val p = BpmPulse.value
+                if (p > 0.01f) {
+                    val save = canvas.save()
+                    val k = 1f + 0.035f * p
+                    canvas.scale(k, k, width / 2f, height / 2f)
+                    super.onDraw(canvas)
+                    canvas.restoreToCount(save)
+                    return
+                }
+            }
+            super.onDraw(canvas)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            BpmPulse.registerPulseText(this)
+        }
+
+        override fun onDetachedFromWindow() {
+            BpmPulse.unregisterPulseText(this)
+            super.onDetachedFromWindow()
+        }
+    }
 
     /** Small glass pill label (badges, tags) with a subtle idle sheen and rim breathing. */
     fun pill(context: Context, text: CharSequence, accent: Int, textSizeSp: Float = 11.5f): TextView =
@@ -219,16 +255,27 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
             canvas.drawRoundRect(rect, r, r, rim)
             rim.shader = null
         }
-        super.onDraw(canvas)
+        val beat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
+        if (beat > 0.01f) {
+            val saveText = canvas.save()
+            val k = 1f + 0.035f * beat
+            canvas.scale(k, k, w / 2f, h / 2f)
+            super.onDraw(canvas)
+            canvas.restoreToCount(saveText)
+        } else {
+            super.onDraw(canvas)
+        }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         GlassMotion.register(this)
+        BpmPulse.registerPulseText(this)
     }
 
     override fun onDetachedFromWindow() {
         GlassMotion.unregister(this)
+        BpmPulse.unregisterPulseText(this)
         super.onDetachedFromWindow()
     }
 }

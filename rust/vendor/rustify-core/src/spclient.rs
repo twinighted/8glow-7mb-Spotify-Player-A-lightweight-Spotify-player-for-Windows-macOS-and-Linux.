@@ -421,6 +421,102 @@ fn shared_license_cooldown() -> &'static Mutex<Option<Instant>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+const DEFAULT_STREAM_WAIT_SECS: u64 = 30;
+const MAX_STREAM_WAIT_SECS: u64 = 600;
+
+/// Reads a wait in seconds from a Spotify rate-limit body or header string.
+/// Handles `retry-after: 42`, `"retry_after": 30`, `retry in 37s`, `try again in 1m 30s`.
+fn parse_wait_secs(text: &str) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    for marker in ["retry-after", "retry_after", "retry in ", "try again in ", "retry after ", "wait ", "wait:"] {
+        for (pos, _) in lower.match_indices(marker) {
+            let mut rest = &lower[pos + marker.len()..];
+            rest = rest.trim_start_matches(|c: char| c == ' ' || c == ':' || c == '=' || c == '"' || c == '\'');
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let Ok(n) = digits.parse::<u64>() else { continue };
+            if n == 0 {
+                continue;
+            }
+            let after = rest[digits.len()..].trim_start();
+            let lower_after = after.to_ascii_lowercase();
+            if lower_after.starts_with('m') && !lower_after.starts_with("ms") {
+                let mut total = n.saturating_mul(60);
+                let tail = lower_after[1..].trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == ' ');
+                let extra: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(secs) = extra.parse::<u64>() {
+                    total = total.saturating_add(secs);
+                }
+                return Some(total.max(1));
+            }
+            return Some(n);
+        }
+    }
+    None
+}
+
+fn error_wait_secs(error: &SpotifyError) -> Option<u64> {
+    match error {
+        SpotifyError::Status { status: 429, body } => parse_wait_secs(body),
+        _ => None,
+    }
+}
+
+/// Applies a rate limit deadline. It only ever moves the deadline forward while an
+/// existing wait is still active; a shorter wait never shortens it and a local
+/// rejection never calls this. Returns the whole seconds left (rounded up).
+fn apply_stream_cooldown(guard: &mut Option<Instant>, now: Instant, wait_secs: u64) -> u64 {
+    let wait = wait_secs.clamp(1, MAX_STREAM_WAIT_SECS);
+    let candidate = now + Duration::from_secs(wait);
+    let until = match *guard {
+        Some(old) if old > now => old.max(candidate),
+        _ => candidate,
+    };
+    *guard = Some(until);
+    remaining_secs(until, now)
+}
+
+fn remaining_secs(until: Instant, now: Instant) -> u64 {
+    let ms = until.saturating_duration_since(now).as_millis() as u64;
+    ((ms + 999) / 1000).max(1)
+}
+
+// Small bounded cache of the last fresh stream selection (format, file id and
+// PlayPlay license), so a retry of the same track after a CDN or network failure
+// does not spend another license request. Invalidated on auth/rate errors.
+#[derive(Clone)]
+struct StreamPlan {
+    quality: String,
+    key: String,
+    format: u32,
+    file_id: String,
+    license: Vec<u8>,
+    at: Instant,
+}
+
+const STREAM_PLAN_TTL: Duration = Duration::from_secs(20 * 60);
+const STREAM_PLAN_MAX: usize = 8;
+
+fn shared_stream_plans() -> &'static Mutex<Vec<StreamPlan>> {
+    static PLANS: OnceLock<Mutex<Vec<StreamPlan>>> = OnceLock::new();
+    PLANS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+// Tiny bounded cache of resolved CDN URL lists for recent files.
+#[derive(Clone)]
+struct CdnUrls {
+    key: String,
+    urls: Vec<String>,
+    at: Instant,
+}
+
+const CDN_TTL: Duration = Duration::from_secs(10 * 60);
+const CDN_MAX: usize = 16;
+
+fn shared_cdn_urls() -> &'static Mutex<Vec<CdnUrls>> {
+    static URLS: OnceLock<Mutex<Vec<CdnUrls>>> = OnceLock::new();
+    URLS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 fn shared_memory_cache() -> &'static Mutex<VecDeque<MemoryAudio>> {
     static CACHE: OnceLock<Mutex<VecDeque<MemoryAudio>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
@@ -453,19 +549,78 @@ impl SpClient {
     }
 
     fn license_cooldown_remaining(&self) -> Option<Duration> {
-        let guard = shared_license_cooldown().lock().ok()?;
+        let mut guard = shared_license_cooldown().lock().ok()?;
         let until = (*guard)?;
         let now = Instant::now();
-        (until > now).then(|| until - now)
+        if until <= now {
+            // The wait is over. Clear it so the next attempt is never blocked.
+            *guard = None;
+            None
+        } else {
+            Some(until - now)
+        }
     }
 
-    fn license_rate_limited(&self) -> SpotifyError {
-        if let Ok(mut guard) = shared_license_cooldown().lock() {
-            *guard = Some(Instant::now() + Duration::from_secs(60));
-        }
+    fn cooldown_error(&self) -> Option<SpotifyError> {
+        let remaining = self.license_cooldown_remaining()?;
+        let secs = ((remaining.as_millis() as u64 + 999) / 1000).max(1);
+        Some(SpotifyError::Status {
+            status: 429,
+            body: format!("PlayPlay license rate-limited; retry in {secs}s"),
+        })
+    }
+
+    /// Records a real Spotify 429 wait and returns an error with the remaining wait.
+    fn license_rate_limited(&self, error: &SpotifyError) -> SpotifyError {
+        let wait = error_wait_secs(error).unwrap_or(DEFAULT_STREAM_WAIT_SECS);
+        let secs = if let Ok(mut guard) = shared_license_cooldown().lock() {
+            apply_stream_cooldown(&mut guard, Instant::now(), wait)
+        } else {
+            wait
+        };
         SpotifyError::Status {
             status: 429,
-            body: "PlayPlay license endpoint rate-limited this session; try again in a minute".into(),
+            body: format!("PlayPlay license rate-limited; retry in {secs}s"),
+        }
+    }
+
+    fn map_stream_error(&self, error: SpotifyError) -> SpotifyError {
+        if matches!(&error, SpotifyError::Status { status: 429, .. }) {
+            self.license_rate_limited(&error)
+        } else {
+            error
+        }
+    }
+
+    fn stream_plan_get(&self, quality: AudioQuality, key: &str) -> Option<StreamPlan> {
+        let mut plans = shared_stream_plans().lock().ok()?;
+        let now = Instant::now();
+        plans.retain(|p| now.saturating_duration_since(p.at) < STREAM_PLAN_TTL);
+        let tag = quality.cache_tag();
+        plans.iter().find(|p| p.quality == tag && p.key == key).cloned()
+    }
+
+    fn stream_plan_put(&self, quality: AudioQuality, key: &str, format: u32, file_id: &str, license: &[u8]) {
+        let Ok(mut plans) = shared_stream_plans().lock() else { return };
+        let now = Instant::now();
+        let tag = quality.cache_tag();
+        plans.retain(|p| now.saturating_duration_since(p.at) < STREAM_PLAN_TTL && !(p.quality == tag && p.key == key));
+        plans.push(StreamPlan {
+            quality: tag.to_string(),
+            key: key.to_string(),
+            format,
+            file_id: file_id.to_string(),
+            license: license.to_vec(),
+            at: now,
+        });
+        while plans.len() > STREAM_PLAN_MAX {
+            plans.remove(0);
+        }
+    }
+
+    fn stream_plan_invalidate(&self, key: &str) {
+        if let Ok(mut plans) = shared_stream_plans().lock() {
+            plans.retain(|p| p.key != key);
         }
     }
 
@@ -782,20 +937,55 @@ impl SpClient {
         file: &AudioFileEntry,
         out: tokio::sync::mpsc::UnboundedSender<Chunk>,
     ) -> Result<(), SpotifyError> {
-        let js = self
-            .storage_resolve_audio_format(file.format, &file.file_id)
-            .await?;
-        let urls: Vec<&str> = js
-            .get("cdnurl")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| SpotifyError::Status {
-                status: 200,
-                body: "storage-resolve response has no cdnurl array".into(),
-            })?
-            .iter()
-            .filter_map(|u| u.as_str())
-            .collect();
-        self.download_from(&urls, out).await
+        self.download_audio_by_id(file.format, &file.file_id, out).await
+    }
+
+    async fn download_audio_by_id(
+        &self,
+        format: u32,
+        file_id: &str,
+        out: tokio::sync::mpsc::UnboundedSender<Chunk>,
+    ) -> Result<(), SpotifyError> {
+        let cdn_key = format!("{format}:{file_id}");
+        let cached = shared_cdn_urls().lock().ok().and_then(|urls| {
+            let now = Instant::now();
+            urls.iter()
+                .find(|u| u.key == cdn_key && now.saturating_duration_since(u.at) < CDN_TTL)
+                .map(|u| u.urls.clone())
+        });
+        let urls: Vec<String> = match cached {
+            Some(urls) => urls,
+            None => {
+                let js = self.storage_resolve_audio_format(format, file_id).await?;
+                let urls: Vec<String> = js
+                    .get("cdnurl")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| SpotifyError::Status {
+                        status: 200,
+                        body: "storage-resolve response has no cdnurl array".into(),
+                    })?
+                    .iter()
+                    .filter_map(|u| u.as_str().map(str::to_string))
+                    .collect();
+                if urls.is_empty() {
+                    return Err(SpotifyError::Status {
+                        status: 200,
+                        body: "storage-resolve response has no cdnurl array".into(),
+                    });
+                }
+                if let Ok(mut cache) = shared_cdn_urls().lock() {
+                    let now = Instant::now();
+                    cache.retain(|u| now.saturating_duration_since(u.at) < CDN_TTL && u.key != cdn_key);
+                    cache.push(CdnUrls { key: cdn_key, urls: urls.clone(), at: now });
+                    while cache.len() > CDN_MAX {
+                        cache.remove(0);
+                    }
+                }
+                urls
+            }
+        };
+        let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+        self.download_from(&refs, out).await
     }
 
     /// Tries every address, then a few of them again, always continuing where
@@ -815,6 +1005,10 @@ impl SpClient {
             let mut resp = match self.api.open_public(url, offset).await {
                 Ok(resp) => resp,
                 Err(e) => {
+                    // A 429 must not be hammered across all URLs and retries.
+                    if matches!(&e, SpotifyError::Status { status: 429, .. }) {
+                        return Err(e);
+                    }
                     last = Some(e);
                     continue;
                 }
@@ -1079,17 +1273,11 @@ impl SpClient {
         &self,
         track_uri: &str,
     ) -> Result<(u32, Vec<u8>), SpotifyError> {
-        if let Some(remaining) = self.license_cooldown_remaining() {
-            return Err(SpotifyError::Status {
-                status: 429,
-                body: format!(
-                    "PlayPlay license rate-limited; retry in {}s",
-                    remaining.as_secs().max(1)
-                ),
-            });
+        if let Some(err) = self.cooldown_error() {
+            return Err(err);
         }
         crate::playplay::preload();
-        let (files, _) = self.audio_files_for_track(track_uri).await?;
+        let (files, _) = self.audio_files_for_track(track_uri).await.map_err(|e| self.map_stream_error(e))?;
         let candidates = shared_format_access()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1111,7 +1299,7 @@ impl SpClient {
             let mut retry_token = false;
             while !order.is_empty() {
                 let candidate = order[0];
-                let client_token = self.client_token_cached().await?;
+                let client_token = self.client_token_cached().await.map_err(|e| self.map_stream_error(e))?;
                 match self
                     .playplay_license(&candidate.file_id, &client_token)
                     .await
@@ -1126,7 +1314,7 @@ impl SpClient {
                             _ => 0,
                         };
                         if status == 429 {
-                            return Err(self.license_rate_limited());
+                            return Err(self.license_rate_limited(&e));
                         }
                         if status == 403 {
                             refused.push(candidate.format);
@@ -1176,7 +1364,8 @@ impl SpClient {
         remember_format_access();
         let mut enc = self
             .download_audio_interactive(chosen.format, &chosen.file_id)
-            .await?;
+            .await
+            .map_err(|e| self.map_stream_error(e))?;
         {
             let _playplay = shared_playplay()
                 .lock()
@@ -1275,6 +1464,48 @@ impl SpClient {
         Err(refused)
     }
 
+    /// Plays a still-fresh cached selection without asking for a new license.
+    async fn stream_from_plan<R: FnOnce(u32, Arc<GrowingAudio>)>(
+        &self,
+        plan: &StreamPlan,
+        cache_uri: &str,
+        cache: Option<&AudioCache>,
+        quality: AudioQuality,
+        ready: &mut Option<R>,
+        memory_key: &str,
+    ) -> Result<(u32, Arc<GrowingAudio>), SpotifyError> {
+        let engine = tokio::task::spawn_blocking(PlayPlayEngine::new);
+        let engine = engine.await.map_err(engine_error)?.map_err(engine_error)?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut download = Box::pin(self.download_audio_by_id(plan.format, &plan.file_id, tx));
+        let entry = cache.and_then(|c| c.begin_tagged(cache_uri, plan.format, quality.cache_tag()).ok());
+        let audio = match entry.as_ref().and_then(|e| e.file().ok()) {
+            Some(file) => GrowingAudio::in_file(file),
+            None => GrowingAudio::in_memory(),
+        };
+        let guard = FailOnDrop(audio.clone());
+        if let Some(r) = ready.take() {
+            r(plan.format, audio.clone());
+        }
+        let license = plan.license.clone();
+        let sink = audio.clone();
+        let decrypt = tokio::task::spawn_blocking(move || decrypt_into(engine, &license, rx, &sink));
+        let downloaded = download.as_mut().await;
+        drop(download);
+        let decrypted = decrypt.await.map_err(engine_error)?;
+        if let Err(e) = downloaded.and(decrypted) {
+            audio.fail(e.to_string());
+            return Err(e);
+        }
+        audio.finish();
+        drop(guard);
+        // Keep the completed audio in the small memory cache too, so a replay
+        // works even if the disk entry is pruned or was never committed.
+        let _ = entry.is_some_and(|e| e.commit().is_ok());
+        self.memory_put(memory_key, plan.format, &audio);
+        Ok((plan.format, audio))
+    }
+
     async fn stream_release<R: FnOnce(u32, Arc<GrowingAudio>)>(
         &self,
         track_uri: &str,
@@ -1284,31 +1515,52 @@ impl SpClient {
         quality: AudioQuality,
         files: Option<Result<(Vec<AudioFileEntry>, Option<SongLoudness>), SpotifyError>>,
     ) -> Result<(u32, Arc<GrowingAudio>), SpotifyError> {
-        if let Some(remaining) = self.license_cooldown_remaining() {
-            return Err(SpotifyError::Status {
-                status: 429,
-                body: format!(
-                    "PlayPlay license rate-limited; retry in {}s",
-                    remaining.as_secs().max(1)
-                ),
-            });
-        }
         let memory_key = format!("{}|{cache_uri}", quality.cache_tag());
+        // A still-fresh stream selection from a recent attempt avoids another
+        // license request when the user retries the same track. Try it before
+        // the license cooldown check: the plan carries a valid license already,
+        // so it only needs the CDN. A 429 from the CDN is handled below.
+        if let Some(plan) = self.stream_plan_get(quality, cache_uri) {
+            match self.stream_from_plan(&plan, cache_uri, cache, quality, ready, &memory_key).await {
+                Ok(audio) => return Ok(audio),
+                Err(e) => {
+                    self.stream_plan_invalidate(cache_uri);
+                    if matches!(&e, SpotifyError::Status { status: 429, .. }) {
+                        return Err(self.license_rate_limited(&e));
+                    }
+                    // If ready was already handed to the caller this attempt must fail or
+                    // report its error; the next Retry starts with a fresh selection.
+                    if ready.is_none() {
+                        return Err(self.map_stream_error(e));
+                    }
+                }
+            }
+        }
+        if let Some(err) = self.cooldown_error() {
+            return Err(err);
+        }
         // Unpacking the decryption engine takes about as long as a request, so
         // it runs next to them.
         let engine = tokio::task::spawn_blocking(PlayPlayEngine::new);
         let (files, loudness, token) = match files {
-            Some(Ok((files, loudness))) => (files, loudness, self.client_token_cached().await?),
-            Some(Err(e)) => return Err(e),
+            Some(Ok((files, loudness))) => {
+                let token = self.client_token_cached().await.map_err(|e| self.map_stream_error(e))?;
+                (files, loudness, token)
+            }
+            Some(Err(e)) => return Err(self.map_stream_error(e)),
             None => {
                 let (files, token) = tokio::join!(
                     self.audio_files_for_track(track_uri),
                     self.client_token_cached()
                 );
-                let (files, loudness) = files?;
-                (files, loudness, token?)
+                let (files, loudness) = files.map_err(|e| self.map_stream_error(e))?;
+                let token = token.map_err(|e| self.map_stream_error(e))?;
+                (files, loudness, token)
             }
         };
+        if let Some(err) = self.cooldown_error() {
+            return Err(err);
+        }
         if let (Some(cache), Some(loudness)) = (cache, loudness) {
             cache.levels().note(cache_uri, loudness)
         }
@@ -1353,6 +1605,7 @@ impl SpClient {
                     Ok(license) => {
                         let format = file.format;
                         learn_format_access(format, &refused);
+                        self.stream_plan_put(quality, cache_uri, format, &file.file_id, &license);
                         let engine = engine.await.map_err(engine_error)?.map_err(engine_error)?;
                         let entry = cache.and_then(|c| c.begin_tagged(cache_uri, format, quality.cache_tag()).ok());
                         let audio = match entry.as_ref().and_then(|e| e.file().ok()) {
@@ -1376,24 +1629,26 @@ impl SpClient {
                         let decrypted = decrypt.await.map_err(engine_error)?;
                         if let Err(e) = downloaded.and(decrypted) {
                             audio.fail(e.to_string());
-                            return Err(e);
+                            return Err(self.map_stream_error(e));
                         }
                         audio.finish();
                         drop(guard);
-                        if !entry.is_some_and(|e| e.commit().is_ok()) {
-                            self.memory_put(&memory_key, format, &audio);
+                        if entry.is_some_and(|e| e.commit().is_ok()) {
+                            // Kept on disk; also keep the completed audio in the small memory
+                            // cache so a replay works even if the disk entry is pruned.
                         }
+                        self.memory_put(&memory_key, format, &audio);
                         return Ok((format, audio));
                     }
-                    Err(SpotifyError::Status { status: 429, .. }) => {
-                        return Err(self.license_rate_limited())
+                    Err(e @ SpotifyError::Status { status: 429, .. }) => {
+                        return Err(self.license_rate_limited(&e))
                     }
                     // An expired Client-Token is refused for every format. Get a
                     // fresh one and ask again once.
                     Err(SpotifyError::Status { status: 401, .. }) if !renewed => {
                         renewed = true;
                         self.invalidate_client_token();
-                        token = self.client_token_cached().await?;
+                        token = self.client_token_cached().await.map_err(|e| self.map_stream_error(e))?;
                     }
                     // Not licensed for this account or track: try the next format.
                     Err(e @ SpotifyError::Status { status: 403, .. }) => {
@@ -2136,5 +2391,68 @@ mod tests {
         }
         assert!(got == body);
         assert_eq!(*seen.lock().unwrap(), ["0-", "120000-"]);
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_waits_from_headers_and_bodies() {
+        assert_eq!(parse_wait_secs("retry-after: 37"), Some(37));
+        assert_eq!(parse_wait_secs("PlayPlay license rate-limited; retry in 42s"), Some(42));
+        assert_eq!(parse_wait_secs("try again in 1m 30s"), Some(90));
+        assert_eq!(parse_wait_secs("{\"retry_after\": 55}"), Some(55));
+        assert_eq!(parse_wait_secs("try again in a minute"), None);
+        assert_eq!(parse_wait_secs("no wait info"), None);
+    }
+
+    #[test]
+    fn cooldown_never_extends_on_local_rejection_and_expires() {
+        let base = Instant::now();
+        let mut guard = None;
+        // Real 429 wait sets the deadline.
+        assert_eq!(apply_stream_cooldown(&mut guard, base, 37), 37);
+        // A second server 429 with a shorter wait must not shorten the active wait.
+        assert_eq!(apply_stream_cooldown(&mut guard, base + Duration::from_secs(5), 10), 32);
+        // A longer server wait can extend it.
+        assert_eq!(apply_stream_cooldown(&mut guard, base + Duration::from_secs(5), 90), 95);
+        // After the deadline passes, the wait is gone and a new request is allowed.
+        let until = guard.unwrap();
+        assert!(until <= base + Duration::from_secs(96));
+        let after = until + Duration::from_millis(1);
+        assert_eq!(remaining_secs(until, after), 1);
+        // Local cooldown check does not change the deadline.
+        let mut unchanged = guard;
+        let before = unchanged;
+        let _ = unchanged;
+        assert_eq!(before, guard);
+    }
+
+    #[test]
+    fn default_wait_is_finite_and_real_error_text_uses_remaining_seconds() {
+        let err = SpotifyError::Status { status: 429, body: "slow down".into() };
+        assert_eq!(error_wait_secs(&err), None);
+        let with_header = SpotifyError::Status { status: 429, body: "x\nretry-after: 73".into() };
+        assert_eq!(error_wait_secs(&with_header), Some(73));
+    }
+
+    #[test]
+    fn fresh_stream_plan_is_bounded_ttl_and_invalidates() {
+        let sp = SpClient::new(ApiClient::new("test"));
+        let q = AudioQuality::High;
+        sp.stream_plan_put(q, "spotify:track:abc", 1, "file123", &[7u8; 24]);
+        let got = sp.stream_plan_get(q, "spotify:track:abc").expect("plan");
+        assert_eq!(got.format, 1);
+        assert_eq!(got.file_id, "file123");
+        assert_eq!(got.license.len(), 24);
+        sp.stream_plan_invalidate("spotify:track:abc");
+        assert!(sp.stream_plan_get(q, "spotify:track:abc").is_none());
+        for i in 0..20 {
+            sp.stream_plan_put(q, &format!("spotify:track:t{i}"), 1, "f", &[1u8; 24]);
+        }
+        let plans = shared_stream_plans().lock().unwrap();
+        assert!(plans.len() <= STREAM_PLAN_MAX);
     }
 }

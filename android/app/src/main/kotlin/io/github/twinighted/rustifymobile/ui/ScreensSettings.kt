@@ -1,16 +1,22 @@
 package io.github.twinighted.rustifymobile.ui
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.RustifyApp
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.Repo
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 class SettingsScreen(context: Context, activity: MainActivity) : Screen(context, activity) {
     private val listener: () -> Unit = { onSettingsChanged() }
@@ -81,30 +87,83 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
         // ---- Appearance ----
         val appearance = card("APPEARANCE")
-        appearance.addView(switchRow("AMOLED black when idle", "While nothing plays, the song colour fades to True Black.", s.amoledIdle) { on ->
-            AppState.update(JSONObject().put("amoled_idle", on))
+        appearance.addView(switchRow(
+            "AMOLED black when idle",
+            "While nothing plays, the song colour fades to True Black to save battery on AMOLED screens.",
+            s.amoledIdle
+        ) { on -> AppState.update(JSONObject().put("amoled_idle", on)) })
+        appearance.addView(switchRow(
+            "Transparent glass",
+            "Clear glass with a faint white sheen instead of tinted frost. Transparency still sets the sheen strength.",
+            s.transparentGlass
+        ) { on -> AppState.update(JSONObject().put("transparent_glass", on)) })
+        appearance.addView(explainedSlider(
+            title = "Glass & overlay transparency",
+            subtitle = "Higher values add more glass pill and card fill, and stronger idle sheen, ripple, glow and song-colour wash overlay. Lower values are clearer.",
+            fraction = (s.glassOpacity / 0.8f).coerceIn(0f, 1f),
+            valueText = "${(s.glassOpacity * 100f).roundToInt()}%",
+            contentDescription = "Glass and overlay transparency",
+            valueFor = { "${((it * 0.8f) * 100f).roundToInt()}%" }
+        ) { fraction ->
+            AppState.update(JSONObject().put("glass_opacity", (fraction * 0.8f).coerceIn(0f, 0.8f).toDouble()))
         })
-        appearance.addView(switchRow("Transparent glass", "Clear glass with a faint white sheen instead of tinted frost. Transparency still sets the sheen strength.", s.transparentGlass) { on ->
-            AppState.update(JSONObject().put("transparent_glass", on))
-        })
-        appearance.addView(labelRow(
-            "Glass & overlay transparency",
-            "Higher values add more glass pill and card fill, and stronger idle sheen, ripple, glow and song-colour wash overlay. Lower values are clearer."
-        ))
-        appearance.addView(percentSlider(s.glassOpacity, 0.8f) { v ->
-            AppState.update(JSONObject().put("glass_opacity", v.coerceIn(0f, 0.8f)))
+        appearance.addView(explainedSlider(
+            title = "Outline opacity",
+            subtitle = "Brightness of the thin glass rim on buttons, cards, chips, switches and sliders. Lower is subtler, higher is crisper.",
+            fraction = s.outlineOpacity.coerceIn(0f, 1f),
+            valueText = "${(s.outlineOpacity * 100f).roundToInt()}%",
+            contentDescription = "Outline opacity",
+            valueFor = { "${(it * 100f).roundToInt()}%" }
+        ) { fraction ->
+            AppState.update(JSONObject().put("outline_opacity", fraction.coerceIn(0f, 1f).toDouble()))
         })
         appearance.addView(labelRow(
             "Song colours",
-            "Colours come from the playing song's artwork (dominant colour, second accent and a dark smoky base). Green shows only when nothing is playing."
+            "Song colour follows the playing song's artwork (dominant colour, second accent and a dark smoky base). Custom colour uses one fixed colour for every song."
         ))
+        val modeRow = ArrayList<GlassButton>()
+        modeRow.add(chipButton("Song colour", s.pulseMode == "song") {
+            AppState.update(JSONObject().put("pulse_mode", "song"))
+        })
+        modeRow.add(chipButton("Custom colour", s.pulseMode == "custom") {
+            AppState.update(JSONObject().put("pulse_mode", "custom"))
+        })
+        appearance.addView(chipRow(modeRow))
+        if (s.pulseMode == "custom") {
+            appearance.addView(labelRow(
+                "Custom colour",
+                "Pick a preset colour or choose any colour. The chosen colour is used for accents, glass glow and the beat pulse."
+            ))
+            val presets = listOf("#FF5FA2", "#7C5CFF", "#38BDF8", "#F97316", "#FACC15", "#34D399", "#FFFFFF")
+            val colours = ArrayList<GlassButton>()
+            for (hex in presets) {
+                val parsed = runCatching { Color.parseColor(hex) }.getOrDefault(Ui.WHITE)
+                val selected = s.customColor.equals(hex, ignoreCase = true)
+                val b = GlassButton(context).apply {
+                    configure(null, hex, 38f, selected, parsed)
+                    textSp = 11.5f
+                    active = selected
+                    contentDescription = "Custom colour $hex"
+                    action = { AppState.update(JSONObject().put("pulse_mode", "custom").put("custom_color", hex)) }
+                }
+                colours.add(b)
+            }
+            val pickerBtn = GlassButton(context).apply {
+                configure(null, "Custom…", 38f, false, accent, 15f)
+                textSp = 12.5f
+                contentDescription = "Open custom colour picker"
+                action = { openColorPicker() }
+            }
+            colours.add(pickerBtn)
+            appearance.addView(chipRow(colours))
+        }
         addCard(appearance)
 
         // ---- Animations ----
         val anim = card("ANIMATIONS")
         anim.addView(switchRow(
             "Animations",
-            "Master switch for button motion, screen transitions and idle glass motion. Off stops all frame animations, sheen and glow breathing.",
+            "Master switch for button motion, screen transitions, pulses and idle glass motion. Off stops all frame animations, sheen, ripple and glow breathing.",
             s.animations
         ) { on -> AppState.update(JSONObject().put("animations", on)) })
         anim.addView(switchRow(
@@ -139,10 +198,34 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("anim_wash", on)) })
         anim.addView(switchRow(
             "BPM reactive outlines",
-            "Pulse glass outlines and glow in the song colour on the beat. Off when paused, hidden or screen off.",
+            "Pulse glass outlines and glow in the song colour on the beat, following the real playback position up to 280 BPM. A gentle idle glow stays while this is on; it stops when paused, hidden or screen off.",
             s.bpmPulse
         ) { on -> AppState.update(JSONObject().put("bpm_pulse", on)) })
+        anim.addView(switchRow(
+            "Lyrics pulse",
+            "The current lyric line pulses gently on the beat in the playing song's colour. Stops when lyrics are hidden or animation is off.",
+            s.pulseLyrics
+        ) { on -> AppState.update(JSONObject().put("pulse_lyrics", on)) })
+        anim.addView(switchRow(
+            "All-text pulse",
+            "Song titles, artist names and labels pulse softly on the beat. Off by default to keep text steady and save redraws.",
+            s.pulseAllText
+        ) { on -> AppState.update(JSONObject().put("pulse_all_text", on)) })
+        anim.addView(switchRow(
+            "Thumbnail outline pulse",
+            "The rim and glow around song thumbnails pulse on the beat along with the glass controls.",
+            s.pulseThumbnail
+        ) { on -> AppState.update(JSONObject().put("pulse_thumbnail", on)) })
+        anim.addView(switchRow(
+            "Haptic pulse",
+            "Off by default. One soft tick per beat; skips every other beat above about 200 BPM. Uses the phone's built-in haptic motor, no extra permission.",
+            s.pulseHaptic
+        ) { on -> AppState.update(JSONObject().put("pulse_haptic", on)) })
         anim.addView(speedSliderRow(s.animSpeed))
+        anim.addView(labelRow(
+            "Reset animation speed",
+            "Sets the animation speed back to 1x. It does not change the beat pulse, which always follows the real song tempo."
+        ))
         val resetRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val resetSpeed = GlassButton(context).apply {
             configure(null, "Reset speed", 38f, false, accent)
@@ -170,7 +253,253 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             AppState.update(JSONObject().put("translate_lyrics", on))
             activity.app.controller.reloadLyrics(on, force = on)
         })
+        playback.addView(switchRow(
+            "Volume normalise",
+            "Matches quiet songs to Spotify track loudness so volume stays even. Off by default; uses each track's stored loudness, no extra network calls.",
+            s.volumeNormalise
+        ) { on ->
+            AppState.update(JSONObject().put("volume_normalise", on)) { ok ->
+                if (ok) Repo.playerSetNormalize(on)
+            }
+        })
+        playback.addView(switchRow(
+            "Offline mode",
+            "Show only songs downloaded on this phone. Other songs and playlists are hidden until you turn it off.",
+            s.offlineMode
+        ) { on ->
+            AppState.update(JSONObject().put("offline_mode", on)) { ok ->
+                if (ok) activity.onOfflineModeChanged()
+            }
+        })
         addCard(playback)
+
+        // ---- Bottom bar ----
+        val bar = card("BOTTOM BAR")
+        bar.addView(switchRow(
+            "Show Home tab",
+            "Keep Home in the bottom bar. Settings always stays; at least one of Home, Search or Library must stay too.",
+            s.tabHome
+        ) { on -> setTabVisible("tab_home", on, s) })
+        bar.addView(switchRow(
+            "Show Search tab",
+            "Keep Search in the bottom bar. Turn it off to make room for fewer, wider tabs.",
+            s.tabSearch
+        ) { on -> setTabVisible("tab_search", on, s) })
+        bar.addView(switchRow(
+            "Show Library tab",
+            "Keep Library in the bottom bar. If the open tab becomes hidden, Rustify moves you to Library or Settings.",
+            s.tabLibrary
+        ) { on -> setTabVisible("tab_library", on, s) })
+        bar.addView(switchRow(
+            "Hide tab labels",
+            "Show only the tab icons and hide the words under them for a cleaner bar. The bubble and selected tab still work.",
+            s.hideTabLabels
+        ) { on -> AppState.update(JSONObject().put("hide_tab_labels", on)) })
+        addCard(bar)
+
+        // ---- Weather & effects ----
+        val weather = card("WEATHER & EFFECTS")
+        weather.addView(switchRow(
+            "Shader effects",
+            "Master switch for falling weather effects. Warning: this will increase GPU load and decrease battery life.",
+            s.weatherShader
+        ) { on -> AppState.update(JSONObject().put("weather_shader", on)) })
+        weather.addView(labelRow(
+            "Weather effects",
+            "Pick one or more effects to run together (for example Sakura and Rain). Several can be on at once and the extra layers below can also be on together; each extra effect adds GPU load. Off by default; effects pause when a sheet is open or the keyboard is up and stop completely when the app is paused, hidden or the screen is off."
+        ))
+        val typeRow = ArrayList<GlassButton>()
+        val selectedTypes = AppState.parseWeatherTypes(s.weatherType).split(',').filter { it.isNotBlank() && it != "off" }.toMutableList()
+        for ((key, label) in listOf(
+            "off" to "Off",
+            "sakura" to "Sakura",
+            "rain" to "Rain",
+            "stars" to "Stars",
+            "wind" to "Wind",
+            "snow" to "Snow",
+            "fireflies" to "Fireflies"
+        )) {
+            val active = if (key == "off") selectedTypes.isEmpty() else key in selectedTypes
+            typeRow.add(chipButton(label, active) {
+                val next = if (key == "off") {
+                    "off"
+                } else {
+                    if (key in selectedTypes) selectedTypes.remove(key) else selectedTypes.add(key)
+                    if (selectedTypes.isEmpty()) "off" else selectedTypes.joinToString(",")
+                }
+                // Update the shared local selection right away so a second fast tap
+                // builds on this tap instead of overwriting it with stale state.
+                selectedTypes.clear()
+                if (next != "off") selectedTypes.addAll(next.split(','))
+                AppState.update(JSONObject().put("weather_type", next))
+            })
+        }
+        weather.addView(chipRow(typeRow))
+        weather.addView(switchRow(
+            "Sakura tree",
+            "Draw a hand-drawn swaying sakura tree that drops extra petals in the sakura effect. Adds a little GPU load.",
+            s.weatherSakuraTree
+        ) { on -> AppState.update(JSONObject().put("weather_sakura_tree", on)) })
+        weather.addView(switchRow(
+            "Wet glass reflections",
+            "Rain leaves wet reflections, mirrored highlights and drop glints on the glass in the rain effect.",
+            s.weatherWetGlass
+        ) { on -> AppState.update(JSONObject().put("weather_wet_glass", on)) })
+        weather.addView(switchRow(
+            "Rest on glass buttons",
+            "Petals, snow, leaves and drops settle briefly on glass buttons and the tab bar, then fade or slide away. It is visual only and never blocks taps.",
+            s.weatherPile
+        ) { on -> AppState.update(JSONObject().put("weather_pile", on)) })
+        weather.addView(switchRow(
+            "Rare soft lightning",
+            "Occasional soft lightning flash in the rain effect. Very rare and cheap to draw.",
+            s.weatherLightning
+        ) { on -> AppState.update(JSONObject().put("weather_lightning", on)) })
+        weather.addView(switchRow(
+            "Sun or moon",
+            "A soft sun or moon glow in the corner that follows day and night.",
+            s.weatherSunMoon
+        ) { on -> AppState.update(JSONObject().put("weather_sun_moon", on)) })
+        weather.addView(switchRow(
+            "Bottom fog",
+            "A light drifting fog layer at the bottom of the screen.",
+            s.weatherFog
+        ) { on -> AppState.update(JSONObject().put("weather_fog", on)) })
+        weather.addView(switchRow(
+            "Petals use song colour",
+            "Sakura petals pick up the playing song's cover-art colour. Off keeps them natural pink.",
+            s.weatherSongPetals
+        ) { on -> AppState.update(JSONObject().put("weather_song_petals", on)) })
+        weather.addView(labelRow(
+            "Fall direction",
+            "Top falls down from the top edge; Side blows in from the side."
+        ))
+        val dirRow = ArrayList<GlassButton>()
+        for ((key, label) in listOf("top" to "Top", "side" to "Side")) {
+            dirRow.add(chipButton(label, s.weatherDirection == key) {
+                AppState.update(JSONObject().put("weather_direction", key))
+            })
+        }
+        weather.addView(chipRow(dirRow))
+        weather.addView(explainedSlider(
+            title = "Weather speed",
+            subtitle = "How fast particles fall or drift. 0.25× is very slow, 2× is fast.",
+            fraction = ((s.weatherSpeed - 0.25f) / 1.75f).coerceIn(0f, 1f),
+            valueText = String.format("%.2f×", s.weatherSpeed),
+            contentDescription = "Weather speed",
+            valueFor = { String.format("%.2f×", 0.25f + it * 1.75f) }
+        ) { fraction ->
+            val v = (0.25f + fraction * 1.75f).coerceIn(0.25f, 2f)
+            val rounded = (Math.round(v * 20f) / 20f).coerceIn(0.25f, 2f)
+            AppState.update(JSONObject().put("weather_speed", rounded.toDouble()))
+        })
+        weather.addView(explainedSlider(
+            title = "Weather transparency",
+            subtitle = "Lower values make particles fainter; higher values make them more visible. Costs the same GPU time at any opacity.",
+            fraction = ((s.weatherOpacity - 0.2f) / 0.8f).coerceIn(0f, 1f),
+            valueText = "${(s.weatherOpacity * 100f).roundToInt()}%",
+            contentDescription = "Weather transparency",
+            valueFor = { "${((0.2f + it * 0.8f) * 100f).roundToInt()}%" }
+        ) { fraction ->
+            val v = (0.2f + fraction * 0.8f).coerceIn(0.2f, 1f)
+            AppState.update(JSONObject().put("weather_opacity", (Math.round(v * 100f) / 100f).toDouble()))
+        })
+        weather.addView(explainedSlider(
+            title = "Weather intensity",
+            subtitle = "How many particles are drawn. Higher density looks fuller but uses more GPU; 20% is light, 100% is dense.",
+            fraction = ((s.weatherIntensity - 0.2f) / 0.8f).coerceIn(0f, 1f),
+            valueText = "${(s.weatherIntensity * 100f).roundToInt()}%",
+            contentDescription = "Weather intensity",
+            valueFor = { "${((0.2f + it * 0.8f) * 100f).roundToInt()}%" }
+        ) { fraction ->
+            val v = (0.2f + fraction * 0.8f).coerceIn(0.2f, 1f)
+            AppState.update(JSONObject().put("weather_intensity", (Math.round(v * 100f) / 100f).toDouble()))
+        })
+        addCard(weather)
+
+        // ---- Discord ----
+        val discord = card("DISCORD")
+        discord.addView(labelRow(
+            "Honest Discord status",
+            "Rustify never sends or fakes a Discord status without an approved Discord app and Discord sign-in, and never uses a user token or an official Spotify card. Android has no built-in Discord connection here, so the switch only saves your choice on this phone. With an approved connection it would update only on song or play/pause changes, with no polling and 0% CPU while paused or hidden; tokens stay on this phone."
+        ))
+        val savedAppId = s.discordAppId
+        discord.addView(switchRow(
+            "Discord status",
+            "Off by default. Needs your own Discord Application ID below and a Discord sign-in in the official Discord app; without both, nothing is sent.",
+            s.discordStatus
+        ) { on ->
+            if (on && !savedAppId.matches(Regex("\\d{17,20}"))) {
+                activity.toast("Save a 17 to 20 digit Discord Application ID first")
+                post { render() }
+            } else {
+                AppState.update(JSONObject().put("discord_status", on)) { ok ->
+                    if (ok && on) activity.toast("Discord status saved on this phone; nothing is posted without Discord sign-in")
+                }
+            }
+        })
+        discord.addView(labelRow(
+            "Discord Application ID",
+            "Your own application's numeric id (17 to 20 digits). It is stored only on this phone and never shared."
+        ))
+        val discordRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val appIdInput = Ui.glassInput(context, "17–20 digits").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(20))
+            setText(savedAppId)
+            contentDescription = "Discord Application ID"
+        }
+        discordRow.addView(appIdInput, LinearLayout.LayoutParams(0, (48f * dm).toInt(), 1f))
+        val saveId = GlassButton(context).apply {
+            configure("check", "Save", 42f, true, accent, 16f)
+            textSp = 13f
+            contentDescription = "Save Discord Application ID"
+            action = {
+                val value = appIdInput.text?.toString().orEmpty().trim()
+                if (!value.matches(Regex("\\d{17,20}"))) {
+                    activity.toast("Enter a 17 to 20 digit Discord Application ID")
+                } else {
+                    AppState.update(JSONObject().put("discord_app_id", value)) { ok ->
+                        if (ok) activity.toast("Discord Application ID saved on this phone")
+                    }
+                }
+            }
+        }
+        val lpSave = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpSave.leftMargin = (6f * dm).toInt()
+        discordRow.addView(saveId, lpSave)
+        discord.addView(discordRow)
+        addCard(discord)
+
+        // ---- Setup guide ----
+        val guide = card("SETUP GUIDE")
+        guide.addView(labelRow(
+            "Starter setup guide",
+            "A short glass-card walkthrough of account, colours, animations, shader warning, sound, downloads, bottom tabs, Discord, media controls, sleep timer and Wrapped. It opens once after your first sign-in and only explains; it never turns on shaders or haptics. Status: ${if (s.setupGuideDone) "finished" else "not finished yet"}."
+        ))
+        val guideBtn = GlassButton(context).apply {
+            configure("globe", "Open setup guide", 46f, true, accent, 18f)
+            textSp = 14f
+            contentDescription = "Open the starter setup guide"
+            action = { activity.showSetupGuide() }
+        }
+        guide.addView(guideBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        addCard(guide)
+
+        // ---- Wrapped ----
+        val wrappedCard = card("WRAPPED")
+        wrappedCard.addView(labelRow(
+            "Inbuilt Wrapped stats",
+            "Local-only listening stats kept on this phone: real playing time, play count, top songs and artists, average phone media volume (Android system volume, not the in-app slider), and a week, month, year or all-time graph. Data stays compact (about 1 to 2 MB per year), uses no timers while paused or stopped, and can be cleared with a confirm step."
+        ))
+        val wrappedBtn = GlassButton(context).apply {
+            configure("star", "Open Wrapped", 46f, true, accent, 18f)
+            textSp = 14f
+            contentDescription = "Open Wrapped listening stats"
+            action = { activity.showWrapped() }
+        }
+        wrappedCard.addView(wrappedBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        addCard(wrappedCard)
 
         // ---- Sleep timer ----
         val sleep = card("SLEEP TIMER")
@@ -257,7 +586,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 context,
                 "Clear cached songs, lyrics and artwork? Saved downloads are kept.",
                 13.5f, Color.WHITE, 0.86f
-            ).apply { maxLines = 3; ellipsize = null })
+            ).apply { maxLines = 4; ellipsize = null })
             val confirmRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val cancel = GlassButton(context).apply {
                 configure(null, "Cancel", 38f, false, accent)
@@ -299,7 +628,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val downloads = card("DOWNLOADS")
         downloads.addView(labelRow(
             "Audio quality — 160 kbps (fixed)",
-            "Streaming and downloads always use 160 kbps Ogg. Saved downloads keep audio, artwork and lyrics."
+            "Streaming and downloads always use 160 kbps Ogg. Saved downloads keep audio, artwork and lyrics on this phone."
         ))
         val savedCount = activity.app.store.downloadIds.size
         val dlRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -317,6 +646,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         dlRow.addView(clearDl)
         downloads.addView(dlRow)
+        downloads.addView(labelRow(
+            "",
+            "Clear removes every saved download: pinned audio, artwork and lyrics. It cannot be undone."
+        ))
         addCard(downloads)
 
         // ---- Account ----
@@ -425,26 +758,127 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
     }
 
-    /** A 0..1 fraction slider that shows a percentage; `scale` maps the persisted value range. */
-    private fun percentSlider(value: Float, maxValue: Float, onCommit: (Float) -> Unit): View {
+    /** Bottom bar tabs: Settings always stays, so at least one of Home/Search/Library must remain on. */
+    private fun setTabVisible(key: String, on: Boolean, s: io.github.twinighted.rustifymobile.core.Settings) {
+        if (!on) {
+            val remaining = when (key) {
+                "tab_home" -> s.tabSearch || s.tabLibrary
+                "tab_search" -> s.tabHome || s.tabLibrary
+                else -> s.tabHome || s.tabSearch
+            }
+            if (!remaining) {
+                activity.toast("At least one tab must stay")
+                post { render() }
+                return
+            }
+        }
+        AppState.update(JSONObject().put(key, on))
+    }
+
+    /** Opens a simple in-app RGB colour picker and saves the result as #RRGGBB. */
+    private fun openColorPicker() {
+        val start = runCatching { Color.parseColor(AppState.settings.customColor) }.getOrDefault(Color.parseColor("#FF5FA2"))
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (18f * dm).toInt()
+            setPadding(p, (8f * dm).toInt(), p, 0)
+        }
+        val preview = View(context)
+        preview.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (44f * dm).toInt()).apply {
+            bottomMargin = (8f * dm).toInt()
+        }
+        val bars = ArrayList<SeekBar>()
+        fun updatePreview() {
+            if (bars.size != 3) return
+            val c = Color.rgb(bars[0].progress, bars[1].progress, bars[2].progress)
+            preview.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12f * dm
+                setColor(c)
+                setStroke((1.3f * dm).toInt().coerceAtLeast(1), Ui.withAlpha(Color.WHITE, 0.35f))
+            }
+        }
+        fun addBar(name: String, initial: Int): SeekBar {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(Ui.label(context, name, 14f, Color.WHITE), LinearLayout.LayoutParams((24f * dm).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
+            val sb = SeekBar(context).apply {
+                max = 255
+                progress = initial
+                contentDescription = "$name colour channel"
+            }
+            val valueLbl = Ui.label(context, "$initial", 12.5f, Color.WHITE, 0.72f).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            }
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    valueLbl.text = "$progress"
+                    updatePreview()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+            row.addView(sb, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(valueLbl, LinearLayout.LayoutParams((40f * dm).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
+            col.addView(row)
+            return sb
+        }
+        col.addView(preview)
+        bars.add(addBar("R", Color.red(start)))
+        bars.add(addBar("G", Color.green(start)))
+        bars.add(addBar("B", Color.blue(start)))
+        updatePreview()
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("Custom colour")
+            .setView(col)
+            .setPositiveButton("Apply", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val hex = String.format("#%02X%02X%02X", bars[0].progress, bars[1].progress, bars[2].progress)
+                dialog.dismiss()
+                AppState.update(JSONObject().put("pulse_mode", "custom").put("custom_color", hex))
+            }
+        }
+        dialog.show()
+    }
+
+    /** A titled slider with a plain-English explanation and live value text. */
+    private fun explainedSlider(
+        title: String,
+        subtitle: String,
+        fraction: Float,
+        valueText: String,
+        contentDescription: String,
+        valueFor: (Float) -> String,
+        onCommit: (Float) -> Unit
+    ): View {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val v = (4f * dm).toInt()
             setPadding(0, v, 0, v)
         }
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val title = Ui.label(context, "Transparency", 13f, Color.WHITE, 0.72f)
-        row.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val pct = Ui.label(context, "${(value * 100f).toInt()}%", 13.5f, Color.WHITE, 0.82f)
-        row.addView(pct)
+        row.addView(Ui.label(context, title, 15.5f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val valueLabel = Ui.label(context, valueText, 13.5f, Color.WHITE, 0.82f)
+        row.addView(valueLabel)
         col.addView(row)
+        col.addView(Ui.label(context, subtitle, 12f, Color.WHITE, 0.62f).apply {
+            maxLines = 8
+            ellipsize = null
+            setLineSpacing(1f * dm, 1f)
+            setPadding(0, (1f * dm).toInt(), 0, (2f * dm).toInt())
+        })
         val commit = onCommit
         val slider = GlassSlider(context).apply {
             accent = this@SettingsScreen.accent
-            setValueSilently((value / maxValue).coerceIn(0f, 1f))
-            contentDescription = "Glass and overlay transparency"
-            onChange = { pct.text = "${(it * maxValue * 100f).toInt()}%" }
-            this.onCommit = { fraction -> commit(fraction * maxValue) }
+            setValueSilently(fraction.coerceIn(0f, 1f))
+            this.contentDescription = contentDescription
+            onChange = { f -> valueLabel.text = valueFor(f) }
+            this.onCommit = { f -> commit(f.coerceIn(0f, 1f)) }
         }
         col.addView(slider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return col
@@ -462,6 +896,15 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val valueLabel = Ui.label(context, String.format("%.2f×", speed), 13.5f, Color.WHITE, 0.82f)
         row.addView(valueLabel)
         col.addView(row)
+        col.addView(Ui.label(
+            context,
+            "Scales every button, player, sheet and tab animation. 0.5× is slower, 2× is twice as fast; idle motion also speeds up.",
+            12f, Color.WHITE, 0.62f
+        ).apply {
+            maxLines = 6
+            ellipsize = null
+            setLineSpacing(1f * dm, 1f)
+        })
         val slider = GlassSlider(context).apply {
             accent = this@SettingsScreen.accent
             setValueSilently(((speed.coerceIn(0.5f, 2f) - 0.5f) / 1.5f).coerceIn(0f, 1f))
@@ -523,11 +966,12 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             val v = (6f * dm).toInt()
             setPadding(0, v, 0, v)
         }
-        if (title.isNotEmpty()) col.addView(Ui.label(context, title, 15.5f, Color.WHITE).apply { maxLines = 2 })
+        if (title.isNotEmpty()) col.addView(Ui.label(context, title, 15.5f, Color.WHITE).apply { maxLines = 3 })
         if (subtitle.isNotEmpty()) col.addView(Ui.label(context, subtitle, 12.5f, Color.WHITE, 0.64f).apply {
-            maxLines = 5
+            maxLines = 10
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f)
             ellipsize = null
+            setLineSpacing(1f * dm, 1f)
         })
         return col
     }
@@ -542,9 +986,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         col.addView(Ui.label(context, title, 15.5f, Color.WHITE))
         col.addView(Ui.label(context, subtitle, 12f, Color.WHITE, 0.62f).apply {
-            maxLines = 3
+            maxLines = 9
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
             ellipsize = null
+            setLineSpacing(1f * dm, 1f)
         })
         val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         lp.rightMargin = (10f * dm).toInt()

@@ -264,7 +264,15 @@ impl ApiClient {
             .await?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let mut body = resp.text().await.unwrap_or_default();
+            if let Some(raw) = retry_after.and_then(|v| parse_retry_after_header(&v, now_unix_secs())) {
+                body.push_str(&format!("\nretry-after: {raw}"));
+            }
             return Err(SpotifyError::Status { status, body });
         }
         if offset > 0 && status != 206 {
@@ -289,11 +297,69 @@ async fn decode_json(resp: reqwest::Response) -> Result<Value, SpotifyError> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parses an HTTP Retry-After value: delay seconds or an IMF-fixdate.
+pub fn parse_retry_after_header(value: &str, now_secs: u64) -> Option<u64> {
+    let t = value.trim();
+    if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+        return t.parse::<u64>().ok().filter(|s| *s > 0);
+    }
+    // IMF-fixdate: "Wed, 21 Oct 2015 07:28:00 GMT"
+    let parts: Vec<&str> = t.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: u32 = parts[1].parse().ok()?;
+    let month = match parts[2].to_ascii_lowercase().as_str() {
+        "jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+        "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let time: Vec<&str> = parts[4].split(':').collect();
+    if time.len() != 3 {
+        return None;
+    }
+    let h: i64 = time[0].parse().ok()?;
+    let min: i64 = time[1].parse().ok()?;
+    let sec: i64 = time[2].parse().ok()?;
+    let ts = days_from_civil(year, month, day) * 86400 + h * 3600 + min * 60 + sec;
+    if ts <= 0 {
+        return None;
+    }
+    let wait = (ts as u64).saturating_sub(now_secs);
+    (wait > 0).then_some(wait)
+}
+
 async fn decode_bytes(resp: reqwest::Response) -> Result<Vec<u8>, SpotifyError> {
     let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let bytes = resp.bytes().await?;
     if !(200..300).contains(&status) {
-        let body = String::from_utf8_lossy(&bytes).to_string();
+        let mut body = String::from_utf8_lossy(&bytes).to_string();
+        if let Some(raw) = retry_after.and_then(|v| parse_retry_after_header(&v, now_unix_secs())) {
+            body.push_str(&format!("\nretry-after: {raw}"));
+        }
         return Err(SpotifyError::Status { status, body });
     }
     Ok(bytes.to_vec())

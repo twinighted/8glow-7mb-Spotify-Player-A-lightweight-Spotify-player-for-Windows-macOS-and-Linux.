@@ -172,6 +172,8 @@ pub struct PlayerState {
     /// How many times as fast as it was recorded the song is played.
     pub song_pace: f32,
     pub finished_serial: u64,
+    /// Natural track completion reached the real end of the queue (auto-advance on).
+    pub queue_end_serial: u64,
     /// Manual Next reached the end without a playable continuation.
     pub empty_next_serial: u64,
     pub error_serial: u64,
@@ -223,6 +225,7 @@ impl Default for PlayerState {
             song_pace: 1.,
             volume: 0.8,
             finished_serial: 0,
+            queue_end_serial: 0,
             empty_next_serial: 0,
             error_serial: 0,
             error: None,
@@ -1366,6 +1369,8 @@ struct Engine {
     loader: Loader,
     /// The download behind the current track, if it did not come from the cache.
     active: Option<Arc<Load>>,
+    /// The single background prefetch kept alive for the next song.
+    prefetch: Option<Arc<Load>>,
     cache: AudioCache,
     queue: QueueModel,
     state: PlayerState,
@@ -1441,6 +1446,7 @@ impl Engine {
             rx,
             loader,
             active: None,
+            prefetch: None,
             levels: cache.levels(),
             levels_seen: 0,
             measured: HashSet::new(),
@@ -1732,7 +1738,28 @@ impl Engine {
         {
             return;
         }
-        self.loader.open(uri, false);
+        if self.active.as_ref().is_some_and(|a| a.uri == uri) {
+            return;
+        }
+        if let Some(old) = self.prefetch.take() {
+            if old.uri == uri && !old.is_done() {
+                self.prefetch = Some(old);
+                return;
+            }
+            self.loader.cancel(&old);
+        }
+        self.prefetch = Some(self.loader.open(uri, false));
+    }
+
+    /// Drops the background prefetch unless it is the one we still want.
+    fn cancel_prefetch_except(&mut self, keep: Option<&str>) {
+        if let Some(load) = self.prefetch.take() {
+            if keep == Some(load.uri.as_str()) && !load.is_done() {
+                self.prefetch = Some(load);
+            } else {
+                self.loader.cancel(&load);
+            }
+        }
     }
 
     /// Warm the shared in-memory/disk cache for the next queue item in the
@@ -1807,6 +1834,9 @@ impl Engine {
         let next = self.pending.as_ref().filter(|t| t.narration.is_none());
         if let Some(uri) = next.map(|t| t.uri.clone()) {
             self.start_load(&uri);
+        } else if self.stop_requested {
+            self.cancel_prefetch_except(None);
+            self.release_load(None);
         }
         if self.state.ab_repeat_available || self.state.ab_repeat != AbRepeat::Off {
             self.state.ab_repeat_available = false;
@@ -1852,6 +1882,7 @@ impl Engine {
 
     /// Starts downloading a track that is neither local nor cached.
     fn start_load(&mut self, uri: &str) {
+        self.cancel_prefetch_except(Some(uri));
         self.release_load(Some(uri));
         if self.active.is_none()
             && uri.starts_with("spotify:")
@@ -2111,6 +2142,7 @@ impl Engine {
         'load: loop {
             track = self.begin_track(track);
             self.release_load(Some(&track.uri));
+            self.cancel_prefetch_except(Some(&track.uri));
             if let Some(clip) = &track.narration {
                 match clip.decode() {
                     Ok(audio) => {
@@ -2474,6 +2506,17 @@ impl Engine {
             }
         }
         if interrupted {
+            // A new user track request or Stop supersedes the old download at once:
+            // abort it instead of letting a fast skip storm stack requests. A pause
+            // keeps the load alive so resuming starts quickly.
+            if self.pending.is_some() || self.stop_requested {
+                let keep_uri = self.pending.as_ref().map(|p| p.uri.clone());
+                self.cancel_prefetch_except(keep_uri.as_deref());
+                let keep_active = keep_uri.as_deref().filter(|uri| {
+                    self.active.as_ref().is_some_and(|a| a.uri == *uri && !a.is_done())
+                });
+                self.release_load(keep_active);
+            }
             self.publish();
         }
         interrupted
@@ -3086,6 +3129,9 @@ impl Engine {
                 };
                 let want_autoplay =
                     next.is_none() && self.can_autoplay() && self.autoplay_seed().is_some();
+                if next.is_none() && !want_autoplay && self.queue.repeat == RepeatMode::Off {
+                    self.state.queue_end_serial = self.state.queue_end_serial.wrapping_add(1);
+                }
                 self.state.ab_repeat_available = false;
                 self.state.ab_repeat.clear();
                 self.state.playing = false;

@@ -572,10 +572,7 @@ impl AuthSession {
     pub async fn token(&self) -> Result<String, SpotifyError> {
         let mut state = self.inner.state.lock().await;
         let now = now_ms();
-        if !state.access_token.is_empty()
-            && (state.expires_at_ms == u64::MAX
-                || state.expires_at_ms.saturating_sub(now) > 60_000)
-        {
+        if token_still_fresh(&state.access_token, state.expires_at_ms, now) {
             return Ok(state.access_token.clone());
         }
         if self.inner.dbrts.is_some() || !state.refresh_token.is_empty() {
@@ -599,6 +596,13 @@ impl AuthSession {
         }
         Ok(state.access_token.clone())
     }
+}
+
+/// Refreshes five minutes before expiry so long sessions never run with a token
+/// that expires between requests.
+fn token_still_fresh(access: &str, expires_at_ms: u64, now_ms: u64) -> bool {
+    !access.is_empty()
+        && (expires_at_ms == u64::MAX || expires_at_ms.saturating_sub(now_ms) > 5 * 60_000)
 }
 
 /// Whether Spotify itself refused a refresh token, as opposed to the request
