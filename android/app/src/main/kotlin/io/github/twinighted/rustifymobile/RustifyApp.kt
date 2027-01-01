@@ -39,6 +39,10 @@ class RustifyApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The bound Rich Presence service runs in the isolated :discord process.
+        // It needs no app controller, Rust core init, player or receiver setup there;
+        // the service loads only the SDK/client pieces it uses.
+        if (getProcessName() != packageName) return
         store = Store(this)
         tokenStore = TokenStore(this)
         TokenBridge.init(tokenStore)
@@ -121,7 +125,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.7.1"
-        const val VERSION_CODE = 20701
+        const val VERSION_NAME = "0.2.7.2"
+        const val VERSION_CODE = 20702
     }
 }

@@ -1,11 +1,11 @@
-# Rustify Mobile 0.2.7.1
+# Rustify Mobile 0.2.7.2
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.7.1` (versionCode `20701`)
+- Version: `0.2.7.2` (versionCode `20702`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.7.2-arm64-v8a.apk`
 
 ## What is in the app
 
@@ -43,7 +43,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 - **Playlist editing depends on Spotify**: adding, removing and reordering songs and creating a playlist use the same Spotify endpoints as the desktop client. Spotify can refuse edits to playlists the account does not own or make read-only; the app shows the returned reason and keeps the old list.
 - **HyperOS island tint is best effort**: the notification uses the standard Android colour calls plus extra fields for HyperOS/MIUI. If HyperOS changes those fields, the standard notification colour still applies.
 - **Song palette timing**: the first frames of a new song use a neutral accent until the artwork is read on the phone; the wash then moves to the real colours (or a cached palette at once).
-- **Discord Rich Presence needs the Discord app**: the bundled Social SDK native library sends a real Listening activity over local RPC once Discord is installed and signed in on the same phone. The card settings and status are real; the SDK manifest extras (microphone, Bluetooth, AuthenticationActivity, SDK ForegroundService) are removed. The optional device-flow sign-in still needs an app id with Public Client turned on (the default id returned Invalid client id on 2027-01-01). No fake status, gateway connection, polling or presence timer is used.
+- **Discord Rich Presence needs the Discord app**: the bundled Social SDK native library runs only in the isolated `:discord` process and sends a real Listening activity over local RPC once Discord is installed and signed in on the same phone. The card settings and status are real; the SDK manifest extras (microphone, Bluetooth, AuthenticationActivity, SDK ForegroundService) are removed. If the `:discord` process stops, the app stays open, Rich Presence stays off and Settings says "Discord status stopped on this device" until the user taps the switch again. The optional device-flow sign-in still needs an app id with Public Client turned on (the default id returned Invalid client id on 2027-01-01). No fake status, gateway connection, polling or presence timer is used.
 
 ## Project layout
 
@@ -67,6 +67,16 @@ scripts/verify-apk.sh         Signature, package, version, SDK, ABI, guard check
 preview/                      Rendered icon and splash check (HTML + PNG)
 .github/workflows/android.yml Android CI: Rust tests, Rust build, APK build, verify
 ```
+
+## Process isolation fix (0.2.7.2, 2026-01-01)
+
+- **Isolated `:discord` process**: the Discord Rich Presence SDK now lives in `DiscordPresenceService`, declared with `android:process=":discord"` and `android:exported="false"` in the manifest. The service is bound only, started only from the Share playing song switch in Settings, and never exists at cold start or while Rich Presence is off. It stops itself on deactivate and unbind and exits the `:discord` PID so it cannot stay cached while Rich Presence is off.
+- **All SDK work in one process**: `System.loadLibrary("discord_partner_sdk")`, `DiscordSocialSdkInit.setEngineActivity`, the native bridge calls (`Core.discordAvailable/Start/Update/Clear/Pump/Shutdown`), the 80 ms callback pump while a card is active in front, and teardown are only in `DiscordPresenceService.kt`. The main process client `DiscordRichPresence.kt` has no SDK classes and no native load; it talks to the service through a small Messenger protocol (activate with app id and public key, set track state with title/artist/position/playing plus card fields, set sign-in state, deactivate). The optional Discord OAuth device-flow sign-in stays plain HTTPS in the main process and only its state is passed to the service.
+- **Safe death handling**: if `:discord` dies (native abort in `JNI_OnLoad`, OOM, anything), the main app stays alive. The client uses `IBinder.linkToDeath`, `onServiceDisconnected` and `onBindingDied`, turns Rich Presence off, keeps the Settings switch off, persists `discord_presence=false` and shows "Discord status stopped on this device.". There is no retry loop, wake lock or restart storm; a later tap on the switch makes one manual retry.
+- **No Activity needed**: the service process has no Activity, so `DiscordPresenceService` gives the SDK an application-context shell (`EngineHostActivity` attached with `attachBaseContext`) for `DiscordSocialSdkInit.setEngineActivity`; no UI is shown and the main Activity is never passed across processes.
+- **Cold start and idle cost**: `RustifyApp.onCreate` returns early in `:discord`, never touches the SDK in the main process, and cold start still never starts `:discord`. The service uses no timers when idle, no polling, no alarms and no wake locks. `libwebrtc.jar`, the `AndroidManifest.xml` SDK queries, removed microphone/Bluetooth/AuthActivity/SDK ForegroundService entries, saved-toggle-ignored-at-cold-start behavior and honest failure message stay as in 0.2.7.1.
+- **Verification**: `scripts/verify-apk.sh` checks the manifest declares `android:process=":discord"` on `DiscordPresenceService`, the service class is in the dex, `System.loadLibrary("discord_partner_sdk")` exists only in `DiscordPresenceService.kt`, and no SDK classes or `Core.discord*` calls exist outside that file.
+- **Version**: `0.2.7.2` (versionCode `20702`). No feature changes from 0.2.7.1.
 
 ## Crash fix (0.2.7.1, 2026-01-01)
 
@@ -101,10 +111,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.2-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.2-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

@@ -1035,6 +1035,8 @@ class PlayerController(private val app: RustifyApp) {
         if (AppState.discordRuntimeOn) {
             DiscordRichPresence.clear()
             AppState.discordRuntimeOn = false
+            AppState.discordStopped = false
+            AppState.discordInitFailed = false
         }
         notifyTrackChanged()
         notifyPlaybackChanged()

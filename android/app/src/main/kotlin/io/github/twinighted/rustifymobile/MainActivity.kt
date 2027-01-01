@@ -799,12 +799,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
         if (!s.pauseOnUnplug) autoPausedByUnplug = false
-        if (AppState.discordRuntimeOn) {
-            if (!s.discordPresence) {
-                DiscordRichPresence.clear()
-                AppState.discordRuntimeOn = false
-            } else DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
-        }
+        // Turning the switch off clears synchronously in Settings before it saves; this
+        // path only refreshes the service after card settings or playback change.
+        if (AppState.discordRuntimeOn) DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
         val t = controller.state.track
         val accent = currentAccent()
         if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
@@ -1209,6 +1206,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (AppState.discordRuntimeOn) {
             DiscordRichPresence.shutdown()
             AppState.discordRuntimeOn = false
+            AppState.discordStopped = false
+            AppState.discordInitFailed = false
         }
         if (::player.isInitialized) player.release()
         super.onDestroy()

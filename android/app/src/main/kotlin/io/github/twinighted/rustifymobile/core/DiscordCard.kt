@@ -1,5 +1,7 @@
 package io.github.twinighted.rustifymobile.core
 
+import org.json.JSONObject
+
 /**
  * Builds the real Rich Presence payload from the user's "Discord card" settings
  * and the real playing song. Discord shows a Listening card as:
@@ -45,15 +47,22 @@ object DiscordCard {
     private val albumRe = Regex("\\{album\\}", RegexOption.IGNORE_CASE)
     private const val LISTENING_PREFIX = "Listening to "
 
-    fun optionsFrom(s: Settings): Options = Options(
-        lineTemplate = s.discordLineTemplate,
-        order = s.discordOrder,
-        joinWords = s.discordJoinWords,
-        showAlbum = s.discordShowAlbum,
-        showProgress = s.discordShowProgress,
-        coverArt = s.discordCoverArt,
-        idleText = s.discordIdleText
-    )
+    /** Reads the saved Discord card settings JSON (used by AppState and the isolated service). */
+    fun optionsFromJson(o: JSONObject?): Options {
+        fun clean(key: String, def: String, maxChars: Int): String {
+            val raw = o?.optString(key, def) ?: def
+            return raw.filter { !it.isISOControl() }.take(maxChars).trim()
+        }
+        return Options(
+            lineTemplate = clean("discord_line_template", "Listening to {song}", 120).ifEmpty { "Listening to {song}" },
+            order = if (o?.optString("discord_order", "song_first") == "artist_first") "artist_first" else "song_first",
+            joinWords = clean("discord_join_words", "by", 16).ifEmpty { "by" },
+            showAlbum = o?.optBoolean("discord_show_album", false) ?: false,
+            showProgress = o?.optBoolean("discord_show_progress", true) ?: true,
+            coverArt = o?.optBoolean("discord_cover_art", true) ?: true,
+            idleText = clean("discord_idle_text", "", 120)
+        )
+    }
 
     fun expand(template: String, song: String, artist: String, album: String): String =
         template

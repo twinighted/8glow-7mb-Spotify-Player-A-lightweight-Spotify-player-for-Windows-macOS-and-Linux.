@@ -61,6 +61,14 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Rich Presence host. Runs in its own :discord process so a native
+             abort or OOM in the Discord Social SDK cannot kill the main app.
+             Bound-only: created from the Settings switch and never at startup. -->
+        <service
+            android:name=".core.DiscordPresenceService"
+            android:exported="false"
+            android:process=":discord" />
+
         <!-- Rich Presence does not use the SDK's microphone service or sign-in activity.
              They are removed explicitly in case an SDK manifest is ever merged. -->
         <activity
