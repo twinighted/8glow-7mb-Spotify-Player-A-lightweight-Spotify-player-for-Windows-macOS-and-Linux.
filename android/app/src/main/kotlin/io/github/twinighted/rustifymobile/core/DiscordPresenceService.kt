@@ -15,6 +15,9 @@ import android.os.RemoteException
 import com.discord.socialsdk.DiscordSocialSdkInit
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Isolated Rich Presence host. This service runs only in the `:discord` process
@@ -24,13 +27,17 @@ import java.io.File
  * - System.loadLibrary("discord_partner_sdk")
  * - DiscordSocialSdkInit engine context
  * - DiscordCard payload building from raw track state and saved card settings
- * - Core.discordAvailable / Start / Update / Clear / Pump / Shutdown
+ * - Core.discordAvailable / Start / SetToken / Update / Clear / Pump / Shutdown
  * - the 80 ms callback pump while a card is active in front
  * - teardown on deactivate, unbind and destroy
  *
  * The service is bound-only and never started at app startup. If the native
  * SDK aborts in JNI_OnLoad or anywhere else, only this process dies; the main
  * app detects the binder death and keeps running with Rich Presence off.
+ *
+ * The optional Discord OAuth token is read from this app's private
+ * SharedPreferences only to hand to the SDK fallback path. It is never logged
+ * and never included in status or diagnostics messages.
  */
 class DiscordPresenceService : Service() {
     private data class PendingState(
@@ -41,7 +48,6 @@ class DiscordPresenceService : Service() {
         val artist: String,
         val album: String,
         val durationMs: Long,
-        val artUrl: String,
         val positionMs: Long
     )
 
@@ -72,6 +78,9 @@ class DiscordPresenceService : Service() {
     private var activated = false
     private var appId = 0L
     private var signedIn = false
+    private var knownSignedIn: Boolean? = null
+    private var authToken = ""
+    private var lastToken = ""
     private var foreground = true
     private var pendingState: PendingState? = null
 
@@ -85,15 +94,20 @@ class DiscordPresenceService : Service() {
     private var pendingLabel = ""
     private var status = DiscordPresenceProtocol.STATUS_OFF
     private var pumpPosted = false
+    private var diagnostics = DiscordPresenceProtocol.Diagnostics()
 
     private val pumpTick = object : Runnable {
         override fun run() {
             pumpPosted = false
             if (!shouldPump()) return
             val res = runCatching { Core.discordPump() }.getOrDefault(JSONObject())
+            val newDiag = buildDiagnostics(res)
+            var changed = newDiag != diagnostics
+            diagnostics = newDiag
             val eventGen = res.optInt("eventGen", 0)
             if (eventGen > 0 && eventGen == pendingGen && eventGen != ackedGen) {
                 ackedGen = eventGen
+                changed = true
                 if (res.optBoolean("eventOk", false)) {
                     presenceShown = true
                     status = "Sent to Discord: $pendingLabel"
@@ -103,8 +117,8 @@ class DiscordPresenceService : Service() {
                     // Allow a fresh attempt on the next real change or foreground return; no retry loop.
                     lastKey = ""
                 }
-                sendStatus()
             }
+            if (changed) sendStatus()
             schedulePump()
         }
     }
@@ -152,6 +166,13 @@ class DiscordPresenceService : Service() {
         super.onDestroy()
     }
 
+    private fun putDiagnostics(data: Bundle) {
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_INSTALLED, diagnostics.installed)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_CLIENT_STATE, diagnostics.clientState)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_LAST_RESULT, diagnostics.lastResult)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_LAST_ERROR, diagnostics.lastError)
+    }
+
     private fun onActivate(msg: Message) {
         replyTo = msg.replyTo
         val data = msg.data
@@ -185,6 +206,12 @@ class DiscordPresenceService : Service() {
             pendingGen = 0
             ackedGen = 0
             status = "Discord Social SDK is ready."
+            diagnostics = DiscordPresenceProtocol.Diagnostics(
+                installed = "Unknown (checking…)",
+                clientState = "Not connected",
+                lastResult = "No update sent yet.",
+                lastError = "None."
+            )
             sendActivateResult(true)
             // Wait for the client's first state message; do not emit an empty-state status here.
             if (pendingState != null) evaluateState()
@@ -201,7 +228,23 @@ class DiscordPresenceService : Service() {
     }
 
     private fun onSetSignIn(msg: Message) {
-        signedIn = msg.data.getBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, false)
+        val next = msg.data.getBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, false)
+        val stateChanged = knownSignedIn != null && knownSignedIn != next
+        knownSignedIn = next
+        signedIn = next
+        val token = if (next) msg.data.getString(DiscordPresenceProtocol.KEY_ACCESS_TOKEN).orEmpty().trim() else ""
+        val tokenChanged = token != authToken
+        authToken = token
+        if (!activated || !clientStarted) return
+        if (tokenChanged) {
+            lastToken = token
+            runCatching { Core.discordSetToken(token) }
+        }
+        // Only a real sign-in change or a fresh token can unlock the signed-in fallback path.
+        if ((stateChanged || (tokenChanged && token.isNotEmpty())) && !presenceShown && pendingState != null) {
+            lastKey = ""
+            evaluateState()
+        }
     }
 
     private fun onSetState(msg: Message) {
@@ -214,7 +257,6 @@ class DiscordPresenceService : Service() {
             artist = d.getString(DiscordPresenceProtocol.KEY_ARTIST).orEmpty(),
             album = d.getString(DiscordPresenceProtocol.KEY_ALBUM).orEmpty(),
             durationMs = d.getLong(DiscordPresenceProtocol.KEY_DURATION_MS, 0L),
-            artUrl = d.getString(DiscordPresenceProtocol.KEY_ART_URL).orEmpty(),
             positionMs = d.getLong(DiscordPresenceProtocol.KEY_POSITION_MS, 0L)
         )
         foreground = pendingState?.visible ?: true
@@ -246,7 +288,7 @@ class DiscordPresenceService : Service() {
                 artistId = "",
                 album = st.album,
                 albumId = "",
-                artUrl = st.artUrl,
+                artUrl = "",
                 durationMs = st.durationMs
             )
         } else null
@@ -271,7 +313,7 @@ class DiscordPresenceService : Service() {
             return
         }
         val key = listOf(
-            payload.name, payload.details, payload.state, payload.largeImage, payload.largeText,
+            payload.details, payload.state,
             payload.startSec.toString(), payload.endSec.toString(), payload.idle.toString()
         ).joinToString("|")
         if (key == lastKey && clientStarted && pendingGen > 0) {
@@ -280,14 +322,17 @@ class DiscordPresenceService : Service() {
             return
         }
         if (!clientStarted) {
-            val start = runCatching { Core.discordStart(appId) }.getOrDefault(JSONObject())
+            val token = if (signedIn) authToken else ""
+            val start = runCatching { Core.discordStart(appId, token) }.getOrDefault(JSONObject())
             if (!start.optBoolean("ok", false)) {
                 val err = start.optString("error", "could not start the Discord SDK client")
                 status = "Discord Social SDK could not start: $err"
+                diagnostics = diagnostics.copy(clientState = "Not started", lastError = err)
                 sendStatus()
                 return
             }
             clientStarted = true
+            lastToken = token
             presenceShown = false
         }
         generation = (generation + 1).coerceAtMost(1_000_000)
@@ -296,15 +341,13 @@ class DiscordPresenceService : Service() {
         ackedGen = 0
         pendingLabel = payload.label
         val res = runCatching {
-            Core.discordUpdate(
-                payload.name, payload.details, payload.state, payload.largeImage, payload.largeText,
-                payload.startSec, payload.endSec, gen
-            )
+            Core.discordUpdate(payload.details, payload.state, payload.startSec, payload.endSec, gen)
         }.getOrDefault(JSONObject())
         if (!res.optBoolean("ok", false)) {
             val err = res.optString("error", "update failed")
             lastKey = ""
             status = "Discord update could not be sent: $err"
+            diagnostics = diagnostics.copy(lastError = err)
             sendStatus()
             return
         }
@@ -314,12 +357,60 @@ class DiscordPresenceService : Service() {
         schedulePump()
     }
 
+    private fun buildDiagnostics(res: JSONObject): DiscordPresenceProtocol.Diagnostics {
+        val installed = when (res.optInt("installed", -1)) {
+            1 -> "Yes"
+            0 -> "No"
+            else -> "Unknown (checking…)"
+        }
+        val statusName = res.optString("statusName", "Disconnected")
+        val statusError = res.optInt("statusError", 0)
+        val statusErrorName = res.optString("statusErrorName", "None")
+        val statusDetail = res.optInt("statusDetail", 0)
+        val path = res.optString("path", "none")
+        val authState = res.optInt("authState", 0)
+        val errPart = if (statusError != 0) {
+            " — error $statusErrorName ($statusError), detail $statusDetail"
+        } else ""
+        val trail = res.optString("statusTrail", "").trim()
+        val trailPart = if (trail.isNotEmpty() && trail != statusName) " (states: $trail)" else ""
+        val clientState = when {
+            path == "local_rpc" -> "Local RPC mode — SDK WebSocket $statusName (no Connect needed)$errPart"
+            path == "signed_in" && authState == 1 -> "Disconnected — checking saved sign-in token$trailPart"
+            path == "signed_in" && authState == 2 && statusName == "Disconnected" -> "Connecting…$trailPart"
+            path == "signed_in" -> statusName + errPart + trailPart
+            statusName == "Disconnected" -> "Not connected" + errPart
+            else -> statusName + errPart + trailPart
+        }
+        val time = res.optLong("resultTime", 0L)
+        val lastResult = if (time <= 0L) {
+            "No update sent yet."
+        } else {
+            val at = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(time * 1000L))
+            if (res.optBoolean("resultOk", false)) {
+                "Success (error code 0) at $at"
+            } else {
+                val typeName = res.optString("resultTypeName", "Error")
+                val code = res.optInt("errorCode", 0)
+                val http = res.optInt("httpStatus", 0)
+                "Failed — $typeName, error code $code" + (if (http > 0) ", HTTP $http" else "") + " at $at"
+            }
+        }
+        val lastError = res.optString("lastError", "").trim().ifEmpty { "None." }.take(240)
+        return DiscordPresenceProtocol.Diagnostics(installed, clientState, lastResult, lastError)
+    }
+
     private fun shutdownClient(newStatus: String?) {
         stopPump()
+        val hadClient = clientStarted
         if (clientStarted) {
             runCatching { Core.discordShutdown() }
             clientStarted = false
         }
+        if (hadClient) {
+            diagnostics = diagnostics.copy(clientState = "Disconnected — client stopped")
+        }
+        lastToken = ""
         presenceShown = false
         lastKey = ""
         playingNow = false
@@ -345,7 +436,11 @@ class DiscordPresenceService : Service() {
         ackedGen = 0
         pendingState = null
         activated = false
+        knownSignedIn = null
+        authToken = ""
+        lastToken = ""
         replyTo = null
+        diagnostics = DiscordPresenceProtocol.Diagnostics()
     }
 
     private fun sendActivateResult(ok: Boolean) {
@@ -354,6 +449,7 @@ class DiscordPresenceService : Service() {
             putInt(DiscordPresenceProtocol.KEY_ATTEMPT_ID, attemptId)
             putBoolean(DiscordPresenceProtocol.KEY_OK, ok)
             putString(DiscordPresenceProtocol.KEY_STATUS, status)
+            putDiagnostics(this)
         }
         runCatching {
             target.send(Message.obtain(null, DiscordPresenceProtocol.MSG_ACTIVATE_RESULT).apply { this.data = data })
@@ -367,6 +463,7 @@ class DiscordPresenceService : Service() {
             putString(DiscordPresenceProtocol.KEY_STATUS, status)
             putBoolean(DiscordPresenceProtocol.KEY_TRANSPORT_READY, activated)
             putBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, signedIn)
+            putDiagnostics(this)
         }
         try {
             target.send(Message.obtain(null, DiscordPresenceProtocol.MSG_STATUS).apply { this.data = data })

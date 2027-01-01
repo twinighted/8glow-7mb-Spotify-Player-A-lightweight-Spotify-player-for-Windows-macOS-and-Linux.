@@ -46,6 +46,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var draftDiscordIdle: String? = null
     private var discordPreviewView: TextView? = null
     private var discordStatusView: TextView? = null
+    private var discordDiagView: TextView? = null
+    private var aboutDiagView: TextView? = null
+    private var aboutCrashSummary = ""
     private var discordListenerBound = false
 
     init {
@@ -56,6 +59,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         AppState.removeListener(listener)
         if (discordListenerBound) {
             DiscordRichPresence.setStatusListener(null)
+            DiscordRichPresence.setDiagnosticsListener(null)
             discordListenerBound = false
         }
         logsRequested = false
@@ -98,12 +102,19 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         // Cold start with Settings as the last tab must not touch DiscordRichPresence.
         if (AppState.discordRuntimeOn && !discordListenerBound) {
             DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
+            DiscordRichPresence.setDiagnosticsListener { d -> updateDiagnosticsViews(d) }
             discordListenerBound = true
         }
         render()
     }
 
     override fun refresh() = render()
+
+    private fun updateDiagnosticsViews(d: DiscordPresenceProtocol.Diagnostics) {
+        val text = d.text()
+        discordDiagView?.text = text
+        aboutDiagView?.text = if (aboutCrashSummary.isEmpty()) text else aboutCrashSummary + "\n\n" + text
+    }
 
     protected override fun onAccentChanged() {
         // Cards, chips and buttons keep the accent they were built with, so rebuild to follow
@@ -116,6 +127,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val s = AppState.settings
         val prevScroll = scroll.scrollY
         content.removeAllViews()
+        discordPreviewView = null
+        discordStatusView = null
+        discordDiagView = null
+        aboutDiagView = null
         content.addView(header("Settings", "Rustify Mobile ${RustifyApp.VERSION_NAME} · looks, motion, sound and storage", null, null, null))
         content.addView(spacer(4))
         content.addView(searchField())
@@ -604,6 +619,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             DiscordRichPresence.setSignInState(discordSnap.signedIn)
             if (!discordListenerBound) {
                 DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
+                DiscordRichPresence.setDiagnosticsListener { d -> updateDiagnosticsViews(d) }
                 discordListenerBound = true
             }
         } else {
@@ -619,7 +635,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         discord.addView(labelRow(
             "Discord connection",
-            "Rich Presence uses the official Discord Social SDK bundled in this app. On Android it works without sign-in: the SDK talks to the Discord app installed and signed in on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and is never logged. Rich Presence uses no token."
+            "Rich Presence uses the official Discord Social SDK bundled in this app. On Android it first tries local RPC without sign-in: the SDK talks to the Discord app installed and signed in on this phone. If local RPC fails and you are signed in below, it falls back to the signed-in SDK client using the token saved on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and Discord's SDK, and is never logged. No client secret is ever used."
         ))
         discord.addView(Ui.label(context, "Discord Application ID", 14.5f, Color.WHITE).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
@@ -766,7 +782,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             when {
                 prFailed -> DiscordPresenceProtocol.STATUS_FAILED + " The rest of the app keeps working normally."
                 prStopped -> DiscordPresenceProtocol.STATUS_STOPPED + " Tap the switch to try again."
-                prReady -> "Sends a real Listening card with the song title, artist and play/pause to Discord only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. The SDK runs in its own :discord process, so a native crash there cannot close the app."
+                prReady -> "Sends a Playing card whose details line still reads Listening to ... with the song, artist and play/pause, only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. The SDK runs in its own :discord process, so a native crash there cannot close the app."
                 prRuntime -> DiscordPresenceProtocol.STATUS_STARTING + " The Discord app must be installed and signed in on this phone."
                 else -> "Loads the Discord Social SDK in a separate :discord process only when this switch is turned on, never during app startup. If that process stops, the app stays open and the switch turns off. The Discord app must be installed and signed in on this phone. Rustify never fakes a status."
             },
@@ -797,6 +813,36 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 AppState.update(JSONObject().put("discord_presence", false))
             }
         })
+        val diagCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val v = (6f * dm).toInt()
+            setPadding(0, v, 0, v)
+        }
+        diagCol.addView(Ui.label(context, "Discord diagnostics", 15.5f, Color.WHITE))
+        val diagBody = Ui.label(
+            context,
+            DiscordPresenceProtocol.diagnosticsSnapshot().text(),
+            12.5f, Color.WHITE, 0.78f
+        ).apply {
+            maxLines = 10
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+            contentDescription = "Discord diagnostics"
+        }
+        discordDiagView = diagBody
+        diagCol.addView(diagBody)
+        diagCol.addView(Ui.label(
+            context,
+            "Read-only. Updates only when the Discord service reports a real change. Copy the same lines from the Crash log row below without adb.",
+            12f, Color.WHITE, 0.62f
+        ).apply {
+            maxLines = 5
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+        })
+        discord.addView(diagCol)
         val prStatusCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val v = (6f * dm).toInt()
@@ -828,7 +874,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val dc = card("DISCORD CARD")
         dc.addView(labelRow(
             "Discord card",
-            "Choose what the Listening card says. Song, artist and album always come from the real playing track. The preview below updates as you type."
+            "Choose what the card says. Discord shows Playing Spotify on the top line, your line text (default Listening to ...) under it, then the song and artist line. Song, artist and album always come from the real playing track. The preview below updates as you type."
         ))
         val tplValue = draftDiscordTemplate ?: s.discordLineTemplate
         val joinValue = draftDiscordJoin ?: s.discordJoinWords
@@ -844,10 +890,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 joinWords = draftDiscordJoin ?: cur.discordJoinWords,
                 showAlbum = cur.discordShowAlbum,
                 showProgress = cur.discordShowProgress,
-                coverArt = cur.discordCoverArt,
                 idleText = draftDiscordIdle ?: cur.discordIdleText
             )
-            val payload = DiscordCard.build(options, st.track, st.isPlaying, controller.positionMs())
+            val payload = DiscordCard.build(options, st.track, st.isPlaying, controller.positionMs(), appId = cur.discordAppId)
             val text = if (payload == null) {
                 if (st.track == null) "Card preview\nStart a song to see the card. Nothing is shown while stopped because Idle text is empty."
                 else "Card preview\nCleared while paused because Idle text is empty."
@@ -859,7 +904,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 if (payload.state.isNotEmpty()) lines.add(payload.state)
                 val extra = ArrayList<String>()
                 if (payload.startSec > 0L) extra.add("time bar while playing")
-                extra.add(if (payload.largeImage.isNotEmpty()) "large image: real song cover" else "large image: app icon")
+                extra.add("large image: Discord app icon (song cover link is not sent as an external asset)")
                 if (payload.idle) extra.add("idle card because playback is paused or stopped")
                 if (extra.isNotEmpty()) lines.add("(" + extra.joinToString(" · ") + ")")
                 lines.joinToString("\n")
@@ -870,7 +915,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         dc.addView(Ui.label(context, "Line text", 14.5f, Color.WHITE).apply {
             setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
         })
-        dc.addView(fieldNote("The top line of the card. Placeholders: {song}, {artist}, {album}. Default: Listening to {song}. If the line does not start with \"Listening to\", Discord adds it for a Listening card, so \"Spotify\" shows as \"Listening to Spotify\"."))
+        dc.addView(fieldNote("The details line under Playing Spotify. Placeholders: {song}, {artist}, {album}. Default: Listening to {song}, so the card keeps the wording Listening to ... while the activity type is Playing."))
         val templateInput = Ui.glassInput(context, "Listening to {song}").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             filters = arrayOf(InputFilter.LengthFilter(120))
@@ -888,7 +933,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         dc.addView(templateInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
 
         val orderCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        orderCol.addView(labelRow("Song and artist order", "Song first shows song then artist on the line under the heading. Artist first swaps them."))
+        orderCol.addView(labelRow("Song and artist order", "Song first shows song then artist on the line under the listening text. Artist first swaps them."))
         val orderRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         for ((value, label) in listOf("song_first" to "Song first", "artist_first" to "Artist first")) {
             val selected = s.discordOrder == value
@@ -935,14 +980,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("discord_show_album", on)) })
         dc.addView(switchRow(
             "Show progress",
-            "Shows the elapsed and remaining time bar while a song plays. The Discord Social SDK supports timestamps; they are sent only while playing.",
+            "Shows the song progress bar while a song plays. Start and end Unix timestamps in seconds are sent only while playing.",
             s.discordShowProgress
         ) { on -> AppState.update(JSONObject().put("discord_show_progress", on)) })
-        dc.addView(switchRow(
+        dc.addView(labelRow(
             "Card large image",
-            "On sends the real song cover as the large image when the track has a secure web cover link; otherwise the app icon is shown. Off always uses the app icon.",
-            s.discordCoverArt
-        ) { on -> AppState.update(JSONObject().put("discord_cover_art", on)) })
+            "Discord shows the app icon. Raw Spotify cover links are not sent as external assets because the Social SDK cannot resolve them, so the card is never rejected for cover art."
+        ))
 
         dc.addView(Ui.label(context, "Idle text", 14.5f, Color.WHITE).apply {
             setPadding(0, (6f * dm).toInt(), 0, (4f * dm).toInt())
@@ -1212,7 +1256,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
         about.addView(labelRow(
             "Patch notes · ${RustifyApp.VERSION_NAME}",
-            "Bug fix: the Discord Social SDK now runs in its own isolated :discord process, started only from the Share playing song switch in Settings. If that process stops or crashes, the app stays open, Rich Presence stays off, the switch turns off and a plain line says Discord status stopped on this device. The SDK is never loaded at app startup, the saved toggle is ignored on cold start, and the WebRTC helper classes stay bundled. Everything from 0.2.7.1 stays the same."
+            "0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics. Known issue: Discord card still may not appear on some phones; the diagnostics show the installed state, SDK client state, last result and last error.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
         ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
@@ -1220,18 +1264,36 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app; on Android it works without sign-in through the Discord app installed and signed in on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
+            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app. It first tries local RPC without sign-in through the Discord app installed and signed in on this phone; if that fails, it falls back to the signed-in SDK client using the saved token on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText
         requestLogs()
-        about.addView(labelRow(
-            "Crash log",
-            when {
-                crash.isNotEmpty() -> "last-crash.txt is saved in files/ and mirrored to Android/data/io.github.twinighted.rustifymobile/files/."
-                else -> "No crash recorded."
-            }
-        ))
+        val crashSummary = when {
+            crash.isNotEmpty() -> "last-crash.txt is saved in files/ and mirrored to Android/data/io.github.twinighted.rustifymobile/files/."
+            else -> "No crash recorded."
+        }
+        val crashDiagCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val v = (6f * dm).toInt()
+            setPadding(0, v, 0, v)
+        }
+        crashDiagCol.addView(Ui.label(context, "Crash log and Discord diagnostics", 15.5f, Color.WHITE))
+        val crashDiagBody = Ui.label(
+            context,
+            crashSummary + "\n\n" + DiscordPresenceProtocol.diagnosticsSnapshot().text(),
+            12.5f, Color.WHITE, 0.78f
+        ).apply {
+            maxLines = 16
+            ellipsize = null
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
+            setLineSpacing(1f * dm, 1f)
+            contentDescription = "Crash log and Discord diagnostics"
+        }
+        aboutDiagView = crashDiagBody
+        aboutCrashSummary = crashSummary
+        crashDiagCol.addView(crashDiagBody)
+        about.addView(crashDiagCol)
         if (watchdog.isNotEmpty()) {
             about.addView(labelRow("Watchdog report", "The UI thread stopped answering a heartbeat on a previous run."))
         }
@@ -1274,6 +1336,23 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             lp.leftMargin = (6f * dm).toInt()
             logRow.addView(clear, lp)
         }
+        val copyDiag = GlassButton(context).apply {
+            configure(null, "Copy Discord info", 42f, false, accent)
+            textSp = 13f
+            contentDescription = "Copy Discord diagnostics to clipboard"
+            action = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Discord diagnostics", DiscordPresenceProtocol.diagnosticsSnapshot().text()))
+                    activity.toast("Discord diagnostics copied")
+                } else {
+                    activity.toast("Clipboard is not available")
+                }
+            }
+        }
+        val lpCopyDiag = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpCopyDiag.leftMargin = (6f * dm).toInt()
+        logRow.addView(copyDiag, lpCopyDiag)
         about.addView(logRow)
         addCard(about)
         content.addView(spacer(14))

@@ -29,7 +29,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.7.2";
+const VERSION: &str = "0.2.7.3";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -2064,35 +2064,42 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
     app_id: jlong,
+    token: JString<'l>,
 ) -> jstring {
-    ffi(&mut env, |_| discord::start(app_id.max(0) as u64))
+    ffi(&mut env, |env| {
+        let token = jstring_arg(env, &token);
+        discord::start(app_id.max(0) as u64, &token)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordSetToken<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    token: JString<'l>,
+) -> jstring {
+    ffi(&mut env, |env| {
+        let token = jstring_arg(env, &token);
+        discord::set_token(&token)
+    })
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordUpdate<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
-    name: JString<'l>,
     details: JString<'l>,
     state: JString<'l>,
-    large_image: JString<'l>,
-    large_text: JString<'l>,
     start_sec: jlong,
     end_sec: jlong,
     gen: jint,
 ) -> jstring {
     ffi(&mut env, |env| {
-        let name = jstring_arg(env, &name);
         let details = jstring_arg(env, &details);
         let state = jstring_arg(env, &state);
-        let large_image = jstring_arg(env, &large_image);
-        let large_text = jstring_arg(env, &large_text);
         discord::update(
-            &name,
             &details,
             &state,
-            &large_image,
-            &large_text,
             start_sec.max(0) as u64,
             end_sec.max(0) as u64,
             gen.max(0) as u64,

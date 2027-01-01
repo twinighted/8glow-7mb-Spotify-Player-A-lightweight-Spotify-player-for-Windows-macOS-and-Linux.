@@ -4,15 +4,17 @@ import org.json.JSONObject
 
 /**
  * Builds the real Rich Presence payload from the user's "Discord card" settings
- * and the real playing song. Discord shows a Listening card as:
+ * and the real playing song. The SDK uses ActivityTypes::Playing, so Discord
+ * shows:
  *
- *   Listening to <name>      (top line; Discord adds "Listening to ")
- *   <details>                (song / artist line)
- *   <state>                  (optional album line)
+ *   Playing Spotify             (top line; the app's registered name)
+ *   <details>                   (line template, default "Listening to <song>")
+ *   <state>                     (song/artist line and optional album)
  *
- * The user's line template fills <name>. If it already starts with
- * "Listening to ", that prefix is not repeated. Song, artist and album always
- * come from the real track. Nothing here invents listening data.
+ * The visible "Listening to ..." wording lives in details so the card still
+ * reads the way the user wants. Song, artist and album always come from the
+ * real track. No raw image URL is sent as an external asset; the card uses
+ * Discord's app icon instead.
  */
 object DiscordCard {
     data class Options(
@@ -21,20 +23,17 @@ object DiscordCard {
         val joinWords: String,
         val showAlbum: Boolean,
         val showProgress: Boolean,
-        val coverArt: Boolean,
         val idleText: String
     )
 
     data class Payload(
-        /** Activity name sent to Discord (without the "Listening to " prefix Discord adds). */
-        val name: String,
+        /** Main line under "Playing Spotify"; defaults to "Listening to <song>". */
         val details: String,
+        /** Song and artist line, with optional album appended. */
         val state: String,
-        val largeImage: String,
-        val largeText: String,
         val startSec: Long,
         val endSec: Long,
-        /** Full top line as Discord shows it, for the Settings preview. */
+        /** Top line as Discord shows it, for the Settings preview. */
         val previewTop: String,
         /** True when this is the paused/stopped idle card instead of a real song. */
         val idle: Boolean,
@@ -45,8 +44,6 @@ object DiscordCard {
     private val songRe = Regex("\\{song\\}", RegexOption.IGNORE_CASE)
     private val artistRe = Regex("\\{artist\\}", RegexOption.IGNORE_CASE)
     private val albumRe = Regex("\\{album\\}", RegexOption.IGNORE_CASE)
-    private const val LISTENING_PREFIX = "Listening to "
-
     /** Reads the saved Discord card settings JSON (used by AppState and the isolated service). */
     fun optionsFromJson(o: JSONObject?): Options {
         fun clean(key: String, def: String, maxChars: Int): String {
@@ -59,7 +56,6 @@ object DiscordCard {
             joinWords = clean("discord_join_words", "by", 16).ifEmpty { "by" },
             showAlbum = o?.optBoolean("discord_show_album", false) ?: false,
             showProgress = o?.optBoolean("discord_show_progress", true) ?: true,
-            coverArt = o?.optBoolean("discord_cover_art", true) ?: true,
             idleText = clean("discord_idle_text", "", 120)
         )
     }
@@ -70,14 +66,6 @@ object DiscordCard {
             .replace(artistRe, artist)
             .replace(albumRe, album)
             .trim()
-
-    /** Discord adds "Listening to " to the activity name; keep it from being doubled. */
-    private fun stripListeningPrefix(text: String): String {
-        val t = text.trim()
-        return if (t.regionMatches(0, LISTENING_PREFIX, 0, LISTENING_PREFIX.length, ignoreCase = true)) {
-            t.substring(LISTENING_PREFIX.length).trim()
-        } else t
-    }
 
     /** Discord requires 2-128 characters for details and state; empty means "leave out". */
     private fun field(text: String): String {
@@ -110,7 +98,15 @@ object DiscordCard {
      * Builds a payload for the real track, or the idle card when paused/stopped
      * and idle text is set. Returns null when nothing should be shown (cleared).
      */
-    fun build(o: Options, track: Track?, playing: Boolean, positionMs: Long, nowMs: Long = System.currentTimeMillis()): Payload? {
+    fun build(
+        o: Options,
+        track: Track?,
+        playing: Boolean,
+        positionMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        appId: String = ""
+    ): Payload? {
+        val previewTop = if (appId == DISCORD_DEFAULT_APP_ID) "Playing Spotify" else "Playing <Discord app name>"
         val song = track?.title.orEmpty().trim()
         val artist = track?.artist.orEmpty().trim()
         val album = track?.album.orEmpty().trim()
@@ -119,30 +115,27 @@ object DiscordCard {
             if (idleTemplate.isEmpty()) return null
             val expanded = expand(idleTemplate, song, artist, album)
             if (expanded.isEmpty()) return null
-            val nm = field(stripListeningPrefix(expanded)).ifEmpty { "Spotify" }
             val detail = field(expanded)
             if (detail.isEmpty()) return null
             return Payload(
-                name = nm,
                 details = detail,
                 state = "",
-                largeImage = "",
-                largeText = "",
                 startSec = 0L,
                 endSec = 0L,
-                previewTop = LISTENING_PREFIX + nm.trim(),
+                previewTop = previewTop,
                 idle = true,
                 label = "idle card \"${expanded.take(40)}\""
             )
         }
         if (song.isEmpty()) return null
-        val expandedLine = expand(o.lineTemplate, song, artist, album)
-        val nm = field(stripListeningPrefix(expandedLine)).ifEmpty { field(song) }.ifEmpty { "Spotify" }
-        val details = field(artistLine(o, song, artist))
-        if (details.isEmpty()) return null
-        val state = if (o.showAlbum && album.isNotEmpty()) field(album) else ""
-        val cover = if (o.coverArt && track.artUrl.startsWith("https://") && track.artUrl.length <= 300) track.artUrl else ""
-        val largeText = if (cover.isNotEmpty()) field(song) else ""
+        val expandedLine = expand(o.lineTemplate, song, artist, album).ifEmpty { "Listening to $song" }
+        val detail = field(expandedLine)
+        if (detail.isEmpty()) return null
+        var stateText = artistLine(o, song, artist)
+        if (o.showAlbum && album.isNotEmpty()) {
+            stateText = if (stateText.isEmpty()) album else "$stateText · $album"
+        }
+        val state = field(stateText)
         var startSec = 0L
         var endSec = 0L
         if (o.showProgress && track.durationMs > 0L) {
@@ -153,14 +146,11 @@ object DiscordCard {
             endSec = startSec + totalSec
         }
         return Payload(
-            name = nm,
-            details = details,
+            details = detail,
             state = state,
-            largeImage = cover,
-            largeText = largeText,
             startSec = startSec,
             endSec = endSec,
-            previewTop = LISTENING_PREFIX + nm.trim(),
+            previewTop = previewTop,
             idle = false,
             label = "Listening to ${song.take(60)}" + if (artist.isNotEmpty()) " · ${artist.take(40)}" else ""
         )

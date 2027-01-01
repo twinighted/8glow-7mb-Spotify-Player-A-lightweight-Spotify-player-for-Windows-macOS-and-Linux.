@@ -118,6 +118,15 @@ object DiscordConnection {
         )
     }
 
+    /** Returns the saved access token only while it is valid; phone-local, never logged. */
+    fun currentAccessToken(): String {
+        if (!::prefs.isInitialized) return ""
+        val token = prefs.getString("access_token", "").orEmpty().trim()
+        if (token.isEmpty()) return ""
+        val expiresAt = prefs.getLong("expires_at_ms", 0L)
+        return if (expiresAt > 0L && System.currentTimeMillis() >= expiresAt) "" else token
+    }
+
     /** MainActivity calls this so device-flow polling never runs hidden or with the screen off. */
     fun setForeground(value: Boolean) {
         if (foreground == value) return

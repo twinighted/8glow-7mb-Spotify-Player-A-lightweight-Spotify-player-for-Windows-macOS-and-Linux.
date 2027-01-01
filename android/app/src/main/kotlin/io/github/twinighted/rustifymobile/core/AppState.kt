@@ -72,7 +72,6 @@ object AppState {
         discordJoinWords = discordOptions.joinWords,
         discordShowAlbum = discordOptions.showAlbum,
         discordShowProgress = discordOptions.showProgress,
-        discordCoverArt = discordOptions.coverArt,
         discordIdleText = discordOptions.idleText,
         doubleTapMiniSkip = o.optBoolean("double_tap_mini_skip", false),
         pauseOnUnplug = o.optBoolean("pause_on_unplug", true),

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.2-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.3-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -38,7 +38,7 @@ require_in() {
     *) echo "$3" >&2; exit 1 ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20702' versionName='0.2.7.2'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20703' versionName='0.2.7.3'" "Unexpected package name or version in APK"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -152,7 +152,7 @@ if [ "$SDK_LOADERS" != "$EXPECTED_LOADER" ]; then
   exit 1
 fi
 # No other source file may reference SDK classes or Core.discord* native calls.
-if grep -rnE 'com\.discord\.socialsdk|DiscordSocialSdkInit|Core\.discord(Available|Start|Update|Clear|Pump|Shutdown)' "$ROOT/android/app/src/main/kotlin" \
+if grep -rnE 'com\.discord\.socialsdk|DiscordSocialSdkInit|Core\.discord(Available|Start|SetToken|Update|Clear|Pump|Shutdown)' "$ROOT/android/app/src/main/kotlin" \
   | grep -v '/core/DiscordPresenceService.kt:' >/dev/null; then
   echo "Discord SDK or Core.discord call found outside DiscordPresenceService.kt." >&2
   exit 1

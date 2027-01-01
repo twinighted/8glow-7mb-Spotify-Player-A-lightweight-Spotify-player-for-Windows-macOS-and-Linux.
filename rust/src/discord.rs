@@ -1,50 +1,60 @@
 #![allow(non_snake_case)]
-//! Thin, safe wrapper around the real Discord Social SDK C API
+//! Thin wrapper around the real Discord Social SDK C API
 //! (`libdiscord_partner_sdk.so`, arm64) for Rich Presence.
 //!
-//! On Android the SDK native library is loaded by the official wrapper jar
+//! The SDK native library is loaded by the official wrapper jar
 //! (`com.discord.socialsdk.DiscordSocialSdkInit`). This module opens the same
-//! library with `dlopen`, looks up the exported `Discord_*` C functions, and
-//! uses the official "Rich Presence without authentication" path:
-//! `Discord_Client_SetApplicationId` + `Discord_Client_UpdateRichPresence`
-//! (Listening activity), with `Discord_RunCallbacks` pumped only while the app
-//! is in front and the feature is active. No token, socket, timer or wake lock
-//! exists here; the caller stops and drops the client when hidden or paused.
+//! library with `dlopen` and uses the official two Rich Presence paths:
+//!
+//! 1. Local RPC without authentication (Android SDK 1.10+): set the
+//!    application id, wait for `IsDiscordAppInstalled`, then call
+//!    `UpdateRichPresence` without `Connect()`. The client stays `Disconnected`
+//!    by design; this path does not need a WebSocket `Status::Ready`.
+//! 2. Signed-in SDK client fallback: `UpdateToken(Bearer, ...)`, then
+//!    `Connect()`, then wait for `Client::Status::Ready` before sending
+//!    `UpdateRichPresence`. This path never sends before `Ready`.
+//!
+//! Both paths send `ActivityTypes::Playing` (0) with `SupportedPlatforms`
+//! set to Android (16), timestamps in Unix seconds and no external image URLs.
+//! The optional Discord OAuth token is passed from the phone's private
+//! preferences into this module only for the fallback path; it is never
+//! returned to Kotlin, logged or stored in diagnostics.
 //!
 //! Host (Linux) builds have no SDK library, so every function reports that the
 //! transport is unavailable and stays side-effect free.
 
-/// JSON status for the Kotlin layer. `ok` is true only when the library and
-/// the C symbols loaded. No secret value is ever returned.
-pub fn start(app_id: u64) -> String {
+pub fn start(app_id: u64, token: &str) -> String {
     #[cfg(target_os = "android")]
     {
-        imp::start(app_id)
+        imp::start(app_id, token)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = app_id;
+        let _ = (app_id, token);
         "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
     }
 }
 
-pub fn update(
-    name: &str,
-    details: &str,
-    state: &str,
-    large_image: &str,
-    large_text: &str,
-    start_sec: u64,
-    end_sec: u64,
-    gen: u64,
-) -> String {
+pub fn set_token(token: &str) -> String {
     #[cfg(target_os = "android")]
     {
-        imp::update(name, details, state, large_image, large_text, start_sec, end_sec, gen)
+        imp::set_token(token)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (name, details, state, large_image, large_text, start_sec, end_sec, gen);
+        let _ = token;
+        "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
+    }
+}
+
+pub fn update(details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
+    #[cfg(target_os = "android")]
+    {
+        imp::update(details, state, start_sec, end_sec, gen)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (details, state, start_sec, end_sec, gen);
         "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
     }
 }
@@ -67,7 +77,7 @@ pub fn pump() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        "{\"ok\":true,\"status\":0,\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\"}".to_string()
+        "{\"ok\":true,\"status\":0,\"statusName\":\"Disconnected\",\"statusError\":0,\"statusErrorName\":\"None\",\"statusDetail\":0,\"installed\":-1,\"path\":\"none\",\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\",\"resultGen\":0,\"resultOk\":false,\"resultType\":0,\"resultTypeName\":\"None\",\"errorCode\":0,\"httpStatus\":0,\"resultTime\":0,\"lastError\":\"\",\"statusTrail\":\"\"}".to_string()
     }
 }
 
@@ -99,6 +109,7 @@ mod imp {
     use std::os::raw::{c_char, c_int, c_void};
     use std::ptr;
     use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -116,7 +127,8 @@ mod imp {
 
     type FreeFn = Option<extern "C" fn(*mut c_void)>;
     type StatusCb = extern "C" fn(i32, i32, i32, *mut c_void);
-    type PresenceCb = extern "C" fn(*mut Opaque, *mut c_void);
+    type ResultCb = extern "C" fn(*mut Opaque, *mut c_void);
+    type InstalledCb = extern "C" fn(bool, *mut c_void);
 
     #[link(name = "dl")]
     extern "C" {
@@ -125,6 +137,14 @@ mod imp {
     }
 
     const RTLD_NOW: c_int = 2;
+    const ACTIVITY_TYPE_PLAYING: c_int = 0;
+    const PLATFORM_ANDROID: c_int = 16;
+    // Existing 80 ms pump ticks while waiting for the signed-in client's Ready state.
+    // ~10 s bound with no new timer; the pending update becomes a visible failure.
+    const AUTH_WAIT_MAX_TICKS: u32 = 125;
+    const TOKEN_BEARER: c_int = 1;
+    const STATUS_DISCONNECTED: i32 = 0;
+    const STATUS_READY: i32 = 3;
 
     macro_rules! sdk_fns {
         ($( $name:ident : fn($($arg:ty),*) -> $ret:ty; )*) => {
@@ -154,45 +174,190 @@ mod imp {
         Discord_Client_Drop: fn(*mut Opaque) -> ();
         Discord_Client_SetApplicationId: fn(*mut Opaque, u64) -> ();
         Discord_Client_SetStatusChangedCallback: fn(*mut Opaque, Option<StatusCb>, FreeFn, *mut c_void) -> ();
-        Discord_Client_UpdateRichPresence: fn(*mut Opaque, *mut Opaque, Option<PresenceCb>, FreeFn, *mut c_void) -> ();
+        Discord_Client_IsDiscordAppInstalled: fn(*mut Opaque, Option<InstalledCb>, FreeFn, *mut c_void) -> ();
+        Discord_Client_UpdateRichPresence: fn(*mut Opaque, *mut Opaque, Option<ResultCb>, FreeFn, *mut c_void) -> ();
         Discord_Client_ClearRichPresence: fn(*mut Opaque) -> ();
+        Discord_Client_UpdateToken: fn(*mut Opaque, c_int, DiscordString, Option<ResultCb>, FreeFn, *mut c_void) -> ();
+        Discord_Client_Connect: fn(*mut Opaque) -> ();
         Discord_Client_Disconnect: fn(*mut Opaque) -> ();
         Discord_Client_GetStatus: fn(*mut Opaque) -> c_int;
         Discord_Activity_Init: fn(*mut Opaque) -> ();
         Discord_Activity_Drop: fn(*mut Opaque) -> ();
         Discord_Activity_SetType: fn(*mut Opaque, c_int) -> ();
-        Discord_Activity_SetName: fn(*mut Opaque, DiscordString) -> ();
         Discord_Activity_SetDetails: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetState: fn(*mut Opaque, *mut DiscordString) -> ();
-        Discord_Activity_SetAssets: fn(*mut Opaque, *mut Opaque) -> ();
-        Discord_Activity_SetTimestamps: fn(*mut Opaque, *mut Opaque) -> ();
-        Discord_ActivityAssets_Init: fn(*mut Opaque) -> ();
-        Discord_ActivityAssets_Drop: fn(*mut Opaque) -> ();
-        Discord_ActivityAssets_SetLargeImage: fn(*mut Opaque, *mut DiscordString) -> ();
-        Discord_ActivityAssets_SetLargeText: fn(*mut Opaque, *mut DiscordString) -> ();
+        Discord_Activity_SetSupportedPlatforms: fn(*mut Opaque, c_int) -> ();
         Discord_ActivityTimestamps_Init: fn(*mut Opaque) -> ();
         Discord_ActivityTimestamps_Drop: fn(*mut Opaque) -> ();
         Discord_ActivityTimestamps_SetStart: fn(*mut Opaque, u64) -> ();
         Discord_ActivityTimestamps_SetEnd: fn(*mut Opaque, u64) -> ();
+        Discord_Activity_SetTimestamps: fn(*mut Opaque, *mut Opaque) -> ();
         Discord_ClientResult_Successful: fn(*mut Opaque) -> bool;
         Discord_ClientResult_Error: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_ClientResult_ToString: fn(*mut Opaque, *mut DiscordString) -> ();
+        Discord_ClientResult_Type: fn(*mut Opaque) -> c_int;
+        Discord_ClientResult_ErrorCode: fn(*mut Opaque) -> c_int;
+        Discord_ClientResult_Status: fn(*mut Opaque) -> c_int;
+    }
+
+    #[derive(Clone)]
+    struct Request {
+        gen: u64,
+        details: String,
+        state: String,
+        start_sec: u64,
+        end_sec: u64,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        None,
+        LocalRpc,
+        SignedIn,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AuthState {
+        None,
+        TokenPending,
+        TokenOk,
+        TokenFailed,
     }
 
     struct State {
         lib: Option<Lib>,
         client: Opaque,
-        app_id: u64,
-        gen: u64,
+        inited: bool,
+        installed: i32,
         status: i32,
+        status_error: i32,
+        status_detail: i32,
+        status_trail: Vec<String>,
+        token: String,
+        mode: Mode,
+        auth_state: AuthState,
+        connect_requested: bool,
+        auth_wait_ticks: u32,
+        unauth_failed: bool,
+        auth_error: String,
+        pending: Option<Request>,
+        gen: u64,
+        sent_gen: u64,
         event_gen: u64,
         event_ok: bool,
         event_error: String,
+        result_gen: u64,
+        result_ok: bool,
+        result_type: i32,
+        error_code: i32,
+        http_status: i32,
+        result_time: u64,
         last_error: String,
-        inited: bool,
+    }
+
+    impl State {
+        fn new(lib: Option<Lib>) -> State {
+            State {
+                lib,
+                client: Opaque { opaque: ptr::null_mut() },
+                inited: false,
+                installed: -1,
+                status: 0,
+                status_error: 0,
+                status_detail: 0,
+                status_trail: Vec::new(),
+                token: String::new(),
+                mode: Mode::None,
+                auth_state: AuthState::None,
+                connect_requested: false,
+                auth_wait_ticks: 0,
+                unauth_failed: false,
+                auth_error: String::new(),
+                pending: None,
+                gen: 0,
+                sent_gen: 0,
+                event_gen: 0,
+                event_ok: false,
+                event_error: String::new(),
+                result_gen: 0,
+                result_ok: false,
+                result_type: 0,
+                error_code: 0,
+                http_status: 0,
+                result_time: 0,
+                last_error: String::new(),
+            }
+        }
+    }
+
+    enum Action {
+        None,
+        UpdateToken(String),
+        Connect,
+        Send(Request),
     }
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    fn now_sec() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+
+    fn status_name(status: i32) -> &'static str {
+        match status {
+            0 => "Disconnected",
+            1 => "Connecting",
+            2 => "Connected",
+            3 => "Ready",
+            4 => "Reconnecting",
+            5 => "Disconnecting",
+            6 => "HttpWait",
+            _ => "Unknown",
+        }
+    }
+
+    fn client_error_name(error: i32) -> &'static str {
+        match error {
+            0 => "None",
+            1 => "ConnectionFailed",
+            2 => "UnexpectedClose",
+            3 => "ConnectionCanceled",
+            _ => "Unknown",
+        }
+    }
+
+    fn result_type_name(t: i32) -> &'static str {
+        match t {
+            0 => "None",
+            1 => "NetworkError",
+            2 => "HTTPError",
+            3 => "ClientNotReady",
+            4 => "Disabled",
+            5 => "ClientDestroyed",
+            6 => "ValidationError",
+            7 => "Aborted",
+            8 => "AuthorizationFailed",
+            9 => "RPCError",
+            _ => "UnknownError",
+        }
+    }
+
+    fn path_name(mode: Mode) -> &'static str {
+        match mode {
+            Mode::LocalRpc => "local_rpc",
+            Mode::SignedIn => "signed_in",
+            Mode::None => "none",
+        }
+    }
+
+    fn auth_state_num(state: AuthState) -> i32 {
+        match state {
+            AuthState::None => 0,
+            AuthState::TokenPending => 1,
+            AuthState::TokenOk => 2,
+            AuthState::TokenFailed => 3,
+        }
+    }
 
     fn json_escape(s: &str) -> String {
         let mut out = String::with_capacity(s.len() + 8);
@@ -223,10 +388,104 @@ mod imp {
         text
     }
 
-    extern "C" fn on_status(status: i32, _error: i32, _detail: i32, _user_data: *mut c_void) {
+    fn log_transition(_st: &mut State, text: String) {
+        eprintln!("[discord] {text}");
+    }
+
+    fn set_result(st: &mut State, gen: u64, ok: bool, rtype: i32, code: i32, http: i32, msg: String) {
+        st.result_gen = gen;
+        st.result_ok = ok;
+        st.result_type = rtype;
+        st.error_code = code;
+        st.http_status = http;
+        st.result_time = now_sec();
+        if ok {
+            st.last_error.clear();
+        } else {
+            st.last_error = if msg.trim().is_empty() {
+                "Discord rejected the update.".to_string()
+            } else {
+                msg.trim().to_string()
+            };
+        }
+        if st.gen == gen && gen > 0 {
+            st.event_gen = gen;
+            st.event_ok = ok;
+            st.event_error = if ok { String::new() } else { st.last_error.clone() };
+        }
+    }
+
+    fn fail_without_update(st: &mut State, rtype: i32, msg: &str) {
+        let gen = st.gen;
+        set_result(st, gen, false, rtype, 0, 0, msg.to_string());
+    }
+
+    unsafe fn read_result(lib: &Lib, result: *mut Opaque) -> (bool, i32, i32, i32, String) {
+        if result.is_null() {
+            return (false, 6, 0, 0, "Discord returned no result.".to_string());
+        }
+        let ok = (lib.Discord_ClientResult_Successful)(result);
+        let rtype = (lib.Discord_ClientResult_Type)(result) as i32;
+        let code = (lib.Discord_ClientResult_ErrorCode)(result) as i32;
+        let http = (lib.Discord_ClientResult_Status)(result) as i32;
+        if ok {
+            return (true, rtype, code, http, String::new());
+        }
+        let mut msg = String::new();
+        let mut s = DiscordString { ptr: ptr::null_mut(), size: 0 };
+        (lib.Discord_ClientResult_Error)(result, &mut s);
+        msg.push_str(&take_sdk_string(lib, s));
+        if msg.trim().is_empty() {
+            let mut s2 = DiscordString { ptr: ptr::null_mut(), size: 0 };
+            (lib.Discord_ClientResult_ToString)(result, &mut s2);
+            msg = take_sdk_string(lib, s2);
+        }
+        (false, rtype, code, http, msg)
+    }
+
+    extern "C" fn on_status(status: i32, error: i32, detail: i32, _user_data: *mut c_void) {
         if let Ok(mut guard) = STATE.lock() {
             if let Some(st) = guard.as_mut() {
+                let changed = st.status != status || st.status_error != error || st.status_detail != detail;
                 st.status = status;
+                st.status_error = error;
+                st.status_detail = detail;
+                if changed {
+                    log_transition(
+                        st,
+                        format!(
+                            "{}: {} (error {} code {}, detail {})",
+                            now_sec(),
+                            status_name(status),
+                            client_error_name(error),
+                            error,
+                            detail
+                        ),
+                    );
+                    st.status_trail.push(status_name(status).to_string());
+                    if st.status_trail.len() > 6 {
+                        let cut = st.status_trail.len() - 6;
+                        st.status_trail.drain(0..cut);
+                    }
+                }
+                if error != 0 {
+                    st.last_error = format!(
+                        "Discord SDK client {}: {} (code {}), detail {}",
+                        status_name(status),
+                        client_error_name(error),
+                        error,
+                        detail
+                    );
+                }
+            }
+        }
+    }
+
+    extern "C" fn on_installed(installed: bool, _user_data: *mut c_void) {
+        if let Ok(mut guard) = STATE.lock() {
+            if let Some(st) = guard.as_mut() {
+                st.installed = if installed { 1 } else { 0 };
+                log_transition(st, format!("{}: Discord app installed = {}", now_sec(), if installed { "yes" } else { "no" }));
             }
         }
     }
@@ -235,29 +494,47 @@ mod imp {
         let gen = user_data as usize as u64;
         let lib_opt = STATE.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.lib));
         let Some(lib) = lib_opt else { return };
-        let (ok, err) = unsafe {
-            if result.is_null() {
-                (false, "Discord returned no result.".to_string())
-            } else if (lib.Discord_ClientResult_Successful)(result) {
-                (true, String::new())
-            } else {
-                let mut s = DiscordString { ptr: ptr::null_mut(), size: 0 };
-                (lib.Discord_ClientResult_Error)(result, &mut s);
-                let mut msg = take_sdk_string(&lib, s);
-                if msg.trim().is_empty() {
-                    let mut s2 = DiscordString { ptr: ptr::null_mut(), size: 0 };
-                    (lib.Discord_ClientResult_ToString)(result, &mut s2);
-                    msg = take_sdk_string(&lib, s2);
-                }
-                (false, if msg.trim().is_empty() { "Discord rejected the presence update.".to_string() } else { msg.trim().to_string() })
-            }
-        };
+        let (ok, rtype, code, http, msg) = unsafe { read_result(&lib, result) };
         if let Ok(mut guard) = STATE.lock() {
             if let Some(st) = guard.as_mut() {
-                if st.gen == gen {
-                    st.event_gen = gen;
-                    st.event_ok = ok;
-                    st.event_error = err;
+                if !ok {
+                    log_transition(
+                        st,
+                        format!(
+                            "{}: UpdateRichPresence failed: {} error code {} (HTTP {}) {}",
+                            now_sec(),
+                            result_type_name(rtype),
+                            code,
+                            http,
+                            msg.trim()
+                        ),
+                    );
+                }
+                set_result(st, gen, ok, rtype, code, http, msg);
+            }
+        }
+    }
+
+    extern "C" fn on_token(result: *mut Opaque, _user_data: *mut c_void) {
+        let lib_opt = STATE.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.lib));
+        let Some(lib) = lib_opt else { return };
+        let (ok, rtype, code, _http, msg) = unsafe { read_result(&lib, result) };
+        if let Ok(mut guard) = STATE.lock() {
+            if let Some(st) = guard.as_mut() {
+                if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenPending {
+                    if ok {
+                        st.auth_state = AuthState::TokenOk;
+                        log_transition(st, format!("{}: Discord token accepted; Connecting", now_sec()));
+                    } else {
+                        st.auth_state = AuthState::TokenFailed;
+                        let detail = format!("{} error code {}", result_type_name(rtype), code);
+                        st.auth_error = if msg.trim().is_empty() {
+                            format!("Discord rejected the saved sign-in token ({detail}).")
+                        } else {
+                            format!("Discord rejected the saved sign-in token: {} ({detail})", msg.trim())
+                        };
+                        log_transition(st, format!("{}: token update failed: {}", now_sec(), st.auth_error));
+                    }
                 }
             }
         }
@@ -282,28 +559,16 @@ mod imp {
                 return true;
             }
         }
-        let lib = unsafe { open_lib() };
-        match lib {
+        match unsafe { open_lib() } {
             Some(l) => {
-                *guard = Some(State {
-                    lib: Some(l),
-                    client: Opaque { opaque: ptr::null_mut() },
-                    app_id: 0,
-                    gen: 0,
-                    status: 0,
-                    event_gen: 0,
-                    event_ok: false,
-                    event_error: String::new(),
-                    last_error: String::new(),
-                    inited: false,
-                });
+                *guard = Some(State::new(Some(l)));
                 true
             }
             None => false,
         }
     }
 
-    pub fn start(app_id: u64) -> String {
+    pub fn start(app_id: u64, token: &str) -> String {
         if app_id == 0 {
             return "{\"ok\":false,\"error\":\"Enter a Discord Application ID first.\"}".to_string();
         }
@@ -313,67 +578,73 @@ mod imp {
         };
         if guard.is_none() {
             match unsafe { open_lib() } {
-                Some(l) => {
-                    *guard = Some(State {
-                        lib: Some(l),
-                        client: Opaque { opaque: ptr::null_mut() },
-                        app_id: 0,
-                        gen: 0,
-                        status: 0,
-                        event_gen: 0,
-                        event_ok: false,
-                        event_error: String::new(),
-                        last_error: String::new(),
-                        inited: false,
-                    });
-                }
+                Some(l) => *guard = Some(State::new(Some(l))),
                 None => {
                     return "{\"ok\":false,\"error\":\"libdiscord_partner_sdk.so did not load on this phone.\"}".to_string();
                 }
             }
         }
-        let st = guard.as_mut().unwrap();
-        let Some(lib) = st.lib else {
-            return "{\"ok\":false,\"error\":\"Discord Social SDK is not loaded.\"}".to_string();
-        };
-        unsafe {
-            if st.inited {
-                if !st.client.opaque.is_null() {
-                    (lib.Discord_Client_Disconnect)(&mut st.client);
-                    (lib.Discord_Client_Drop)(&mut st.client);
-                }
-                st.inited = false;
-                st.client = Opaque { opaque: ptr::null_mut() };
+        let (lib, mut client, old_client) = {
+            let st = guard.as_mut().unwrap();
+            let Some(lib) = st.lib else {
+                return "{\"ok\":false,\"error\":\"Discord Social SDK is not loaded.\"}".to_string();
+            };
+            let old_client = if st.inited && !st.client.opaque.is_null() {
+                Some(st.client)
+            } else {
+                None
+            };
+            *st = State::new(Some(lib));
+            if !token.trim().is_empty() {
+                st.token = token.trim().to_string();
             }
-            (lib.Discord_Client_Init)(&mut st.client);
-            if st.client.opaque.is_null() {
+            let mut client = Opaque { opaque: ptr::null_mut() };
+            unsafe { (lib.Discord_Client_Init)(&mut client); }
+            if client.opaque.is_null() {
                 return "{\"ok\":false,\"error\":\"Discord SDK client could not start.\"}".to_string();
             }
+            st.client = client;
             st.inited = true;
-            st.app_id = app_id;
-            st.status = 0;
-            st.gen = 0;
-            st.event_gen = 0;
-            st.event_ok = false;
-            st.event_error.clear();
-            st.last_error.clear();
-            (lib.Discord_Client_SetApplicationId)(&mut st.client, app_id);
-            (lib.Discord_Client_SetStatusChangedCallback)(&mut st.client, Some(on_status), None, ptr::null_mut());
+            (lib, client, old_client)
+        };
+        // Release the state lock before SDK calls so a synchronous callback cannot deadlock.
+        drop(guard);
+        unsafe {
+            if let Some(mut old) = old_client {
+                (lib.Discord_Client_Disconnect)(&mut old);
+                (lib.Discord_Client_Drop)(&mut old);
+            }
+            (lib.Discord_Client_SetApplicationId)(&mut client, app_id);
+            (lib.Discord_Client_SetStatusChangedCallback)(&mut client, Some(on_status), None, ptr::null_mut());
+            (lib.Discord_Client_IsDiscordAppInstalled)(&mut client, Some(on_installed), None, ptr::null_mut());
         }
         "{\"ok\":true}".to_string()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        name: &str,
-        details: &str,
-        state: &str,
-        large_image: &str,
-        large_text: &str,
-        start_sec: u64,
-        end_sec: u64,
-        gen: u64,
-    ) -> String {
+    pub fn set_token(token: &str) -> String {
+        let mut guard = match STATE.lock() {
+            Ok(g) => g,
+            Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
+        };
+        let Some(st) = guard.as_mut() else {
+            return "{\"ok\":true}".to_string();
+        };
+        let next = token.trim().to_string();
+        if st.token != next {
+            st.token = next;
+            if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenFailed && !st.token.is_empty() {
+                st.auth_state = AuthState::None;
+                st.connect_requested = false;
+                st.auth_wait_ticks = 0;
+                st.sent_gen = 0;
+                st.event_gen = 0;
+                st.event_error.clear();
+            }
+        }
+        "{\"ok\":true}".to_string()
+    }
+
+    pub fn update(details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
         let mut guard = match STATE.lock() {
             Ok(g) => g,
             Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
@@ -381,138 +652,314 @@ mod imp {
         let Some(st) = guard.as_mut() else {
             return "{\"ok\":false,\"error\":\"Discord Social SDK is not started.\"}".to_string();
         };
-        let Some(lib) = st.lib else {
-            return "{\"ok\":false,\"error\":\"Discord Social SDK is not loaded.\"}".to_string();
-        };
         if !st.inited || st.client.opaque.is_null() {
             return "{\"ok\":false,\"error\":\"Discord Social SDK is not started.\"}".to_string();
         }
         st.gen = gen;
-        // event_gen stays 0 until the SDK result callback confirms success or failure.
+        st.sent_gen = 0;
         st.event_gen = 0;
         st.event_ok = false;
         st.event_error.clear();
-        let mut client = st.client;
-        let mut activity = Opaque { opaque: ptr::null_mut() };
-        unsafe {
-            (lib.Discord_Activity_Init)(&mut activity);
-            if activity.opaque.is_null() {
-                return "{\"ok\":false,\"error\":\"Discord activity could not be created.\"}".to_string();
-            }
-            // 2 = Discord_ActivityTypes_Listening
-            (lib.Discord_Activity_SetType)(&mut activity, 2);
-            if !name.is_empty() {
-                (lib.Discord_Activity_SetName)(&mut activity, dstring(name));
-            }
-            if !details.is_empty() {
-                let mut s = dstring(details);
-                (lib.Discord_Activity_SetDetails)(&mut activity, &mut s);
-            }
-            if !state.is_empty() {
-                let mut s = dstring(state);
-                (lib.Discord_Activity_SetState)(&mut activity, &mut s);
-            }
-            if !large_image.is_empty() || !large_text.is_empty() {
-                let mut assets = Opaque { opaque: ptr::null_mut() };
-                (lib.Discord_ActivityAssets_Init)(&mut assets);
-                if !assets.opaque.is_null() {
-                    if !large_image.is_empty() {
-                        let mut s = dstring(large_image);
-                        (lib.Discord_ActivityAssets_SetLargeImage)(&mut assets, &mut s);
-                    }
-                    if !large_text.is_empty() {
-                        let mut s = dstring(large_text);
-                        (lib.Discord_ActivityAssets_SetLargeText)(&mut assets, &mut s);
-                    }
-                    (lib.Discord_Activity_SetAssets)(&mut activity, &mut assets);
-                    (lib.Discord_ActivityAssets_Drop)(&mut assets);
-                }
-            }
-            if start_sec > 0 || end_sec > 0 {
-                let mut ts = Opaque { opaque: ptr::null_mut() };
-                (lib.Discord_ActivityTimestamps_Init)(&mut ts);
-                if !ts.opaque.is_null() {
-                    if start_sec > 0 {
-                        (lib.Discord_ActivityTimestamps_SetStart)(&mut ts, start_sec);
-                    }
-                    if end_sec > 0 {
-                        (lib.Discord_ActivityTimestamps_SetEnd)(&mut ts, end_sec);
-                    }
-                    (lib.Discord_Activity_SetTimestamps)(&mut activity, &mut ts);
-                    (lib.Discord_ActivityTimestamps_Drop)(&mut ts);
-                }
-            }
-        }
-        // Release the lock before the SDK call so a synchronous callback cannot deadlock.
-        drop(guard);
-        unsafe {
-            (lib.Discord_Client_UpdateRichPresence)(
-                &mut client,
-                &mut activity,
-                Some(on_presence),
-                None,
-                gen as usize as *mut c_void,
-            );
-            (lib.Discord_Activity_Drop)(&mut activity);
-        }
+        st.pending = Some(Request {
+            gen,
+            details: details.chars().take(128).collect(),
+            state: state.chars().take(128).collect(),
+            start_sec,
+            end_sec,
+        });
         "{\"ok\":true}".to_string()
     }
 
-    pub fn clear() -> String {
-        let (lib, client) = match STATE.lock() {
+    fn prepare_action() -> Action {
+        let mut guard = match STATE.lock() {
+            Ok(g) => g,
+            Err(_) => return Action::None,
+        };
+        let Some(st) = guard.as_mut() else { return Action::None };
+        if !st.inited || st.client.opaque.is_null() {
+            return Action::None;
+        }
+        let Some(req) = st.pending.clone() else { return Action::None };
+        // This generation already has a final result or failure; never resend until a real change.
+        if st.gen > 0 && st.event_gen == st.gen {
+            return Action::None;
+        }
+        if st.installed < 0 && st.mode == Mode::None {
+            // Wait for IsDiscordAppInstalled before choosing the path.
+            return Action::None;
+        }
+        if st.mode == Mode::None {
+            if !st.unauth_failed && st.installed == 1 {
+                st.mode = Mode::LocalRpc;
+                st.sent_gen = req.gen;
+                log_transition(st, format!("{}: trying local RPC without sign-in", now_sec()));
+                return Action::Send(req);
+            }
+            if !st.token.is_empty() {
+                st.mode = Mode::SignedIn;
+                st.auth_state = AuthState::TokenPending;
+                st.connect_requested = false;
+                st.auth_wait_ticks = 0;
+                st.auth_error.clear();
+                log_transition(st, format!("{}: trying signed-in SDK client fallback", now_sec()));
+                return Action::UpdateToken(st.token.clone());
+            }
+            let msg = if st.installed == 1 && st.unauth_failed {
+                "Discord local RPC did not accept the card. Sign in with Discord to use the signed-in SDK client path."
+            } else {
+                "Discord app is not installed on this phone. Install and sign in to Discord, or sign in to Discord in Rustify."
+            };
+            fail_without_update(st, 3, msg);
+            return Action::None;
+        }
+        if st.mode == Mode::LocalRpc {
+            if st.sent_gen != req.gen {
+                st.sent_gen = req.gen;
+                return Action::Send(req);
+            }
+            return Action::None;
+        }
+        // Signed-in client path: never send before Client::Status::Ready.
+        match st.auth_state {
+            AuthState::None => {
+                if st.token.is_empty() {
+                    fail_without_update(st, 8, "No saved Discord sign-in token for the signed-in client path.");
+                    Action::None
+                } else {
+                    st.auth_state = AuthState::TokenPending;
+                    st.connect_requested = false;
+                    Action::UpdateToken(st.token.clone())
+                }
+            }
+            AuthState::TokenPending => Action::None,
+            AuthState::TokenOk => {
+                if !st.connect_requested {
+                    st.connect_requested = true;
+                    st.auth_wait_ticks = 0;
+                    Action::Connect
+                } else if st.status_error != 0 {
+                    let msg = format!(
+                        "Discord SDK client {}: {} (code {}), detail {}",
+                        status_name(st.status),
+                        client_error_name(st.status_error),
+                        st.status_error,
+                        st.status_detail
+                    );
+                    set_result(st, st.gen, false, 1, st.status_error, 0, msg);
+                    Action::None
+                } else if st.status == STATUS_READY && st.sent_gen != req.gen {
+                    st.sent_gen = req.gen;
+                    log_transition(st, format!("{}: client Ready; sending update", now_sec()));
+                    Action::Send(req)
+                } else {
+                    st.auth_wait_ticks = st.auth_wait_ticks.saturating_add(1);
+                    if st.auth_wait_ticks >= AUTH_WAIT_MAX_TICKS {
+                        let msg = format!(
+                            "Discord SDK client stayed at {} for 10 s (error {} code {}, detail {}).",
+                            status_name(st.status),
+                            client_error_name(st.status_error),
+                            st.status_error,
+                            st.status_detail
+                        );
+                        log_transition(st, format!("{}: {}", now_sec(), msg));
+                        set_result(st, st.gen, false, 1, st.status_error, 0, msg);
+                    }
+                    Action::None
+                }
+            }
+            AuthState::TokenFailed => Action::None,
+        }
+    }
+
+    fn post_process() {
+        if let Ok(mut guard) = STATE.lock() {
+            if let Some(st) = guard.as_mut() {
+                // If local RPC failed and a token exists, fall back to the signed-in
+                // client before reporting the failure to Settings.
+                if st.mode == Mode::LocalRpc
+                    && st.gen > 0
+                    && st.result_gen == st.gen
+                    && !st.result_ok
+                    && st.event_gen == st.gen
+                {
+                    if !st.token.is_empty() {
+                        st.unauth_failed = true;
+                        st.mode = Mode::SignedIn;
+                        st.auth_state = AuthState::None;
+                        st.connect_requested = false;
+                        st.auth_wait_ticks = 0;
+                        st.sent_gen = 0;
+                        st.event_gen = 0;
+                        st.event_ok = false;
+                        st.event_error.clear();
+                        log_transition(st, format!("{}: local RPC failed; falling back to signed-in SDK client", now_sec()));
+                    }
+                }
+                if st.mode == Mode::SignedIn && st.auth_state == AuthState::TokenFailed && st.event_gen != st.gen {
+                    let msg = if st.auth_error.trim().is_empty() {
+                        "Discord rejected the saved sign-in token.".to_string()
+                    } else {
+                        st.auth_error.clone()
+                    };
+                    set_result(st, st.gen, false, 8, 0, 0, msg);
+                }
+            }
+        }
+    }
+
+    unsafe fn send_activity(lib: &Lib, client: &mut Opaque, req: &Request) -> bool {
+        let mut activity = Opaque { opaque: ptr::null_mut() };
+        (lib.Discord_Activity_Init)(&mut activity);
+        if activity.opaque.is_null() {
+            return false;
+        }
+        // Only ActivityTypes::Playing is supported by the SDK.
+        (lib.Discord_Activity_SetType)(&mut activity, ACTIVITY_TYPE_PLAYING);
+        (lib.Discord_Activity_SetSupportedPlatforms)(&mut activity, PLATFORM_ANDROID);
+        if !req.details.is_empty() {
+            let mut s = dstring(&req.details);
+            (lib.Discord_Activity_SetDetails)(&mut activity, &mut s);
+        }
+        if !req.state.is_empty() {
+            let mut s = dstring(&req.state);
+            (lib.Discord_Activity_SetState)(&mut activity, &mut s);
+        }
+        if req.start_sec > 0 || req.end_sec > 0 {
+            let mut ts = Opaque { opaque: ptr::null_mut() };
+            (lib.Discord_ActivityTimestamps_Init)(&mut ts);
+            if !ts.opaque.is_null() {
+                if req.start_sec > 0 {
+                    (lib.Discord_ActivityTimestamps_SetStart)(&mut ts, req.start_sec);
+                }
+                if req.end_sec > 0 {
+                    (lib.Discord_ActivityTimestamps_SetEnd)(&mut ts, req.end_sec);
+                }
+                (lib.Discord_Activity_SetTimestamps)(&mut activity, &mut ts);
+                (lib.Discord_ActivityTimestamps_Drop)(&mut ts);
+            }
+        }
+        // No assets are set: Discord's app icon is used and raw Spotify cover
+        // URLs are never sent as external assets.
+        (lib.Discord_Client_UpdateRichPresence)(
+            client,
+            &mut activity,
+            Some(on_presence),
+            None,
+            req.gen as usize as *mut c_void,
+        );
+        (lib.Discord_Activity_Drop)(&mut activity);
+        true
+    }
+
+    fn diagnostics_json(st: &State, live_status: i32) -> String {
+        format!(
+            "{{\"ok\":true,\"status\":{},\"statusName\":\"{}\",\"statusError\":{},\"statusErrorName\":\"{}\",\"statusDetail\":{},\"installed\":{},\"path\":\"{}\",\"authState\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\",\"resultGen\":{},\"resultOk\":{},\"resultType\":{},\"resultTypeName\":\"{}\",\"errorCode\":{},\"httpStatus\":{},\"resultTime\":{},\"lastError\":\"{}\",\"statusTrail\":\"{}\"}}",
+            live_status,
+            status_name(live_status),
+            st.status_error,
+            client_error_name(st.status_error),
+            st.status_detail,
+            st.installed,
+            path_name(st.mode),
+            auth_state_num(st.auth_state),
+            st.event_gen,
+            if st.event_ok { "true" } else { "false" },
+            json_escape(&st.event_error),
+            st.result_gen,
+            if st.result_ok { "true" } else { "false" },
+            st.result_type,
+            result_type_name(st.result_type),
+            st.error_code,
+            st.http_status,
+            st.result_time,
+            json_escape(&st.last_error),
+            json_escape(&st.status_trail.join(" → "))
+        )
+    }
+
+    pub fn pump() -> String {
+        let action = prepare_action();
+        let (lib, mut client) = match STATE.lock() {
             Ok(g) => match g.as_ref() {
                 Some(st) if st.inited && !st.client.opaque.is_null() => (st.lib, st.client),
                 _ => (None, Opaque { opaque: ptr::null_mut() }),
             },
-            Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
+            Err(_) => return "{\"ok\":false}".to_string(),
         };
-        if let Some(l) = lib {
-            if !client.opaque.is_null() {
-                let mut c = client;
-                unsafe { (l.Discord_Client_ClearRichPresence)(&mut c); }
+        let Some(lib) = lib else {
+            return diagnostics_json(&State::new(None), 0);
+        };
+        unsafe {
+            match action {
+                Action::None => {}
+                Action::UpdateToken(token) => {
+                    (lib.Discord_Client_UpdateToken)(
+                        &mut client,
+                        TOKEN_BEARER,
+                        dstring(&token),
+                        Some(on_token),
+                        None,
+                        ptr::null_mut(),
+                    );
+                }
+                Action::Connect => {
+                    (lib.Discord_Client_Connect)(&mut client);
+                }
+                Action::Send(req) => {
+                    if !send_activity(&lib, &mut client, &req) {
+                        if let Ok(mut guard) = STATE.lock() {
+                            if let Some(st) = guard.as_mut() {
+                                st.sent_gen = 0;
+                                set_result(st, req.gen, false, 6, 0, 0, "Discord activity could not be created.".to_string());
+                            }
+                        }
+                    }
+                }
             }
         }
-        "{\"ok\":true}".to_string()
-    }
-
-    pub fn pump() -> String {
-        // Copy the raw pointer/function table, release the lock, then run callbacks so a
-        // callback on this same thread can take the lock without deadlocking.
-        let (lib, do_pump) = match STATE.lock() {
-            Ok(g) => match g.as_ref() {
-                Some(st) => (st.lib, st.inited && !st.client.opaque.is_null()),
-                None => (None, false),
-            },
-            Err(_) => (None, false),
-        };
-        if do_pump {
-            if let Some(l) = lib {
-                unsafe { (l.Discord_RunCallbacks)(); }
-            }
-        }
+        unsafe { (lib.Discord_RunCallbacks)(); }
+        post_process();
         let guard = match STATE.lock() {
             Ok(g) => g,
             Err(_) => return "{\"ok\":false}".to_string(),
         };
         let Some(st) = guard.as_ref() else {
-            return "{\"ok\":true,\"status\":0,\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\"}".to_string();
+            return diagnostics_json(&State::new(None), 0);
         };
-        let status = if st.inited && !st.client.opaque.is_null() {
-            if let Some(lib) = st.lib {
-                unsafe { (lib.Discord_Client_GetStatus)(&mut Opaque { opaque: st.client.opaque }) }
-            } else {
-                0
-            }
+        let live_status = if st.inited && !st.client.opaque.is_null() {
+            let mut c = st.client;
+            unsafe { (lib.Discord_Client_GetStatus)(&mut c) as i32 }
         } else {
-            0
+            STATUS_DISCONNECTED
         };
-        format!(
-            "{{\"ok\":true,\"status\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\"}}",
-            status,
-            st.event_gen,
-            if st.event_ok { "true" } else { "false" },
-            json_escape(&st.event_error)
-        )
+        diagnostics_json(st, live_status)
+    }
+
+    pub fn clear() -> String {
+        let (lib, client) = match STATE.lock() {
+            Ok(mut g) => match g.as_mut() {
+                Some(st) => {
+                    st.pending = None;
+                    st.gen = 0;
+                    st.sent_gen = 0;
+                    st.event_gen = 0;
+                    st.event_ok = false;
+                    st.event_error.clear();
+                    if st.inited && !st.client.opaque.is_null() {
+                        (st.lib, Some(st.client))
+                    } else {
+                        (None, None)
+                    }
+                }
+                None => (None, None),
+            },
+            Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
+        };
+        if let (Some(l), Some(c)) = (lib, client) {
+            let mut c = c;
+            unsafe { (l.Discord_Client_ClearRichPresence)(&mut c); }
+        }
+        "{\"ok\":true}".to_string()
     }
 
     pub fn shutdown() -> String {
@@ -526,29 +973,36 @@ mod imp {
                 let active = st.inited && !client.opaque.is_null();
                 st.inited = false;
                 st.client = Opaque { opaque: ptr::null_mut() };
+                st.pending = None;
                 st.gen = 0;
+                st.sent_gen = 0;
                 st.event_gen = 0;
                 st.event_ok = false;
                 st.event_error.clear();
-                st.status = 0;
-                if active { (lib, client) } else { (None, client) }
+                st.mode = Mode::None;
+                st.auth_state = AuthState::None;
+                st.connect_requested = false;
+                st.auth_wait_ticks = 0;
+                st.unauth_failed = false;
+                st.auth_error.clear();
+                st.token.clear();
+                st.installed = -1;
+                st.status = STATUS_DISCONNECTED;
+                st.status_error = 0;
+                st.status_detail = 0;
+                st.status_trail.clear();
+                if active { (lib, Some(client)) } else { (None, None) }
             }
             Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
         };
-        if let Some(l) = lib {
-            if !client.opaque.is_null() {
-                let mut c = client;
-                unsafe {
-                    (l.Discord_Client_ClearRichPresence)(&mut c);
-                    (l.Discord_Client_Disconnect)(&mut c);
-                    (l.Discord_Client_Drop)(&mut c);
-                }
+        if let (Some(l), Some(c)) = (lib, client) {
+            let mut c = c;
+            unsafe {
+                (l.Discord_Client_ClearRichPresence)(&mut c);
+                (l.Discord_Client_Disconnect)(&mut c);
+                (l.Discord_Client_Drop)(&mut c);
             }
         }
         "{\"ok\":true}".to_string()
     }
-
-    // Keep the Mutex symbol referenced on all targets (the module uses it only on Android).
-    #[allow(dead_code)]
-    fn _uses_mutex(_m: &Mutex<()>) {}
 }

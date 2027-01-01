@@ -5,8 +5,9 @@ package io.github.twinighted.rustifymobile.core
  * :discord process. No SDK classes are referenced here.
  *
  * Calls: activate (app id, public key), set state (raw track state: title,
- * artist, album, duration, art URL, position, playing/paused, visible),
- * set sign-in state, deactivate. Replies: activation result and status.
+ * artist, album, duration, position, playing/paused, visible),
+ * set sign-in state, deactivate. Replies: activation result and status,
+ * including the plain-English diagnostics lines.
  */
 object DiscordPresenceProtocol {
     const val SERVICE_CLASS = "io.github.twinighted.rustifymobile.core.DiscordPresenceService"
@@ -28,6 +29,8 @@ object DiscordPresenceProtocol {
     const val KEY_STATUS = "status"
     const val KEY_TRANSPORT_READY = "transportReady"
     const val KEY_SIGNED_IN = "signedIn"
+    /** Phone-local only: handed to the :discord service for the SDK fallback. Never logged or returned. */
+    const val KEY_ACCESS_TOKEN = "accessToken"
 
     const val KEY_VISIBLE = "visible"
     const val KEY_HAS_TRACK = "hasTrack"
@@ -36,8 +39,37 @@ object DiscordPresenceProtocol {
     const val KEY_ARTIST = "artist"
     const val KEY_ALBUM = "album"
     const val KEY_DURATION_MS = "durationMs"
-    const val KEY_ART_URL = "artUrl"
     const val KEY_POSITION_MS = "positionMs"
+
+    // Diagnostics lines shown under the Discord switch and in the crash/log row.
+    const val KEY_DIAG_INSTALLED = "diagInstalled"
+    const val KEY_DIAG_CLIENT_STATE = "diagClientState"
+    const val KEY_DIAG_LAST_RESULT = "diagLastResult"
+    const val KEY_DIAG_LAST_ERROR = "diagLastError"
+
+    /** Plain-English diagnostics; read-only and updated only when the service reports a change. */
+    data class Diagnostics(
+        val installed: String = "Unknown",
+        val clientState: String = "Off",
+        val lastResult: String = "No update sent yet.",
+        val lastError: String = "None."
+    ) {
+        fun text(): String =
+            "Discord app installed: $installed\n" +
+                "SDK client state: $clientState\n" +
+                "Last update result: $lastResult\n" +
+                "Last error message: $lastError"
+    }
+
+    @Volatile
+    private var diagnostics = Diagnostics()
+
+    /** Read-only diagnostics kept outside DiscordRichPresence so cold-start Settings stays SDK-free. */
+    fun diagnosticsSnapshot(): Diagnostics = diagnostics
+
+    fun storeDiagnostics(next: Diagnostics) {
+        diagnostics = next
+    }
 
     const val STATUS_OFF = "Discord status is off. Turn on Share playing song to connect."
     const val STATUS_SHARING_OFF = "Sharing is off. Turn on Share playing song to show your music on Discord."

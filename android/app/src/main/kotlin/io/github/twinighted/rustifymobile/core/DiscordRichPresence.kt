@@ -20,7 +20,8 @@ import org.json.JSONObject
  * card building. It binds the isolated Rich Presence service in the `:discord`
  * process only when the user turns on Share playing song in Settings, sends
  * the small Messenger protocol (activate, raw track state, sign-in state,
- * deactivate) and shows the status the service reports.
+ * deactivate) and shows the status and plain-English diagnostics the service
+ * reports.
  *
  * If the :discord process dies (native abort in JNI_OnLoad, OOM, anything),
  * Android delivers binder death here. The main app stays alive, Rich Presence
@@ -44,7 +45,6 @@ object DiscordRichPresence {
         val artist: String,
         val album: String,
         val durationMs: Long,
-        val artUrl: String,
         val positionMs: Long
     )
 
@@ -70,8 +70,10 @@ object DiscordRichPresence {
     private var foreground = false
     private var status = DiscordPresenceProtocol.STATUS_OFF
     private var statusListener: ((String) -> Unit)? = null
+    private var diagnosticsListener: ((DiscordPresenceProtocol.Diagnostics) -> Unit)? = null
     private var currentState: OutgoingState? = null
     private var lastSignIn = false
+    private var lastToken = ""
 
     private fun newConnection(attempt: Int): ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -121,6 +123,11 @@ object DiscordRichPresence {
         statusListener = listener
     }
 
+    /** Settings registers this while the page is visible so the diagnostics block updates live. */
+    fun setDiagnosticsListener(listener: ((DiscordPresenceProtocol.Diagnostics) -> Unit)?) {
+        diagnosticsListener = listener
+    }
+
     /**
      * Binds the isolated :discord service and asks it to activate the SDK.
      * Called ONLY from the Settings switch. Returns immediately; the switch is
@@ -143,7 +150,16 @@ object DiscordRichPresence {
         initFailed = false
         foreground = true
         lastSignIn = runCatching { DiscordConnection.snapshot().signedIn }.getOrDefault(lastSignIn)
+        lastToken = if (lastSignIn) runCatching { DiscordConnection.currentAccessToken() }.getOrDefault("") else ""
         setStatus(DiscordPresenceProtocol.STATUS_STARTING)
+        applyDiagnostics(
+            DiscordPresenceProtocol.Diagnostics(
+                installed = "Unknown (checking…)",
+                clientState = "Starting…",
+                lastResult = "No update sent yet.",
+                lastError = "None."
+            )
+        )
         val intent = Intent().setClassName(ctx.packageName, DiscordPresenceProtocol.SERVICE_CLASS)
         val ok = runCatching { ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
         if (!ok && attempt == currentAttempt) {
@@ -153,6 +169,14 @@ object DiscordRichPresence {
             transportReady = false
             initFailed = true
             setStatus(DiscordPresenceProtocol.STATUS_FAILED)
+            applyDiagnostics(
+                DiscordPresenceProtocol.Diagnostics(
+                    installed = "Unknown",
+                    clientState = "Not available",
+                    lastResult = "No update sent yet.",
+                    lastError = DiscordPresenceProtocol.STATUS_FAILED
+                )
+            )
             AppState.discordRuntimeOn = false
             AppState.discordInitFailed = true
             AppState.discordStopped = false
@@ -179,17 +203,19 @@ object DiscordRichPresence {
             artist = track?.artist.orEmpty(),
             album = track?.album.orEmpty(),
             durationMs = track?.durationMs ?: 0L,
-            artUrl = track?.artUrl.orEmpty(),
             positionMs = state.progressMs
         )
         pushCurrentState()
     }
 
-    /** Sends the current Discord OAuth sign-in state to the service. */
+    /** Sends the Discord OAuth sign-in state and phone-local token only when either changes. */
     fun setSignInState(signedIn: Boolean) {
+        val token = if (signedIn) runCatching { DiscordConnection.currentAccessToken() }.getOrDefault("") else ""
+        if (signedIn == lastSignIn && token == lastToken) return
         lastSignIn = signedIn
+        lastToken = token
         val messenger = service ?: return
-        if (runtimeOn) sendSignInMessage(messenger, signedIn, currentAttempt)
+        if (runtimeOn) sendSignInMessage(messenger, signedIn, token, currentAttempt)
     }
 
     /** Clears any presence, asks the service to stop, unbinds it and resets runtime state. */
@@ -203,11 +229,13 @@ object DiscordRichPresence {
         initFailed = false
         currentState = null
         setStatus(DiscordPresenceProtocol.STATUS_SHARING_OFF)
+        applyDiagnostics(DiscordPresenceProtocol.Diagnostics())
     }
 
     /** MainActivity onDestroy: stops everything and unbinds the isolated service. */
     fun shutdown() {
         statusListener = null
+        diagnosticsListener = null
         sendDeactivate()
         currentAttempt = 0
         cleanupConnection()
@@ -216,6 +244,7 @@ object DiscordRichPresence {
         foreground = false
         initFailed = false
         currentState = null
+        DiscordPresenceProtocol.storeDiagnostics(DiscordPresenceProtocol.Diagnostics())
     }
 
     fun snapshot(): Snapshot = Snapshot(
@@ -230,6 +259,23 @@ object DiscordRichPresence {
         status = text
         val l = statusListener ?: return
         if (Looper.myLooper() == Looper.getMainLooper()) l(text) else main.post { l(text) }
+    }
+
+    private fun applyDiagnostics(next: DiscordPresenceProtocol.Diagnostics) {
+        if (DiscordPresenceProtocol.diagnosticsSnapshot() == next) return
+        DiscordPresenceProtocol.storeDiagnostics(next)
+        val l = diagnosticsListener ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) l(next) else main.post { l(next) }
+    }
+
+    private fun diagnosticsFromBundle(data: Bundle): DiscordPresenceProtocol.Diagnostics? {
+        if (!data.containsKey(DiscordPresenceProtocol.KEY_DIAG_INSTALLED)) return null
+        return DiscordPresenceProtocol.Diagnostics(
+            installed = data.getString(DiscordPresenceProtocol.KEY_DIAG_INSTALLED).orEmpty().ifEmpty { "Unknown" },
+            clientState = data.getString(DiscordPresenceProtocol.KEY_DIAG_CLIENT_STATE).orEmpty().ifEmpty { "Unknown" },
+            lastResult = data.getString(DiscordPresenceProtocol.KEY_DIAG_LAST_RESULT).orEmpty().ifEmpty { "No update sent yet." },
+            lastError = data.getString(DiscordPresenceProtocol.KEY_DIAG_LAST_ERROR).orEmpty().ifEmpty { "None." }
+        )
     }
 
     private fun sendActivate(messenger: Messenger, attempt: Int) {
@@ -247,14 +293,17 @@ object DiscordRichPresence {
     }
 
     private fun sendSignIn(messenger: Messenger, attempt: Int) {
-        sendSignInMessage(messenger, lastSignIn, attempt)
+        sendSignInMessage(messenger, lastSignIn, lastToken, attempt)
     }
 
-    private fun sendSignInMessage(messenger: Messenger, signedIn: Boolean, attempt: Int): Boolean =
+    private fun sendSignInMessage(messenger: Messenger, signedIn: Boolean, token: String, attempt: Int): Boolean =
         sendMessage(
             messenger,
             Message.obtain(null, DiscordPresenceProtocol.MSG_SET_SIGN_IN).apply {
-                data = Bundle().apply { putBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, signedIn) }
+                data = Bundle().apply {
+                    putBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, signedIn)
+                    putString(DiscordPresenceProtocol.KEY_ACCESS_TOKEN, token)
+                }
             },
             attempt
         )
@@ -282,7 +331,6 @@ object DiscordRichPresence {
             putString(DiscordPresenceProtocol.KEY_ARTIST, st.artist.take(300))
             putString(DiscordPresenceProtocol.KEY_ALBUM, st.album.take(300))
             putLong(DiscordPresenceProtocol.KEY_DURATION_MS, st.durationMs.coerceAtLeast(0L))
-            putString(DiscordPresenceProtocol.KEY_ART_URL, st.artUrl.take(500))
             putLong(DiscordPresenceProtocol.KEY_POSITION_MS, st.positionMs.coerceAtLeast(0L))
         }
         sendMessage(
@@ -310,6 +358,7 @@ object DiscordRichPresence {
         if (attempt == 0 || attempt != currentAttempt) return
         when (msg.what) {
             DiscordPresenceProtocol.MSG_ACTIVATE_RESULT -> {
+                diagnosticsFromBundle(msg.data)?.let { applyDiagnostics(it) }
                 val ok = msg.data.getBoolean(DiscordPresenceProtocol.KEY_OK, false)
                 val text = msg.data.getString(DiscordPresenceProtocol.KEY_STATUS).orEmpty()
                 if (ok) {
@@ -334,11 +383,15 @@ object DiscordRichPresence {
             }
             DiscordPresenceProtocol.MSG_STATUS -> {
                 if (!runtimeOn) return
+                diagnosticsFromBundle(msg.data)?.let { applyDiagnostics(it) }
                 val text = msg.data.getString(DiscordPresenceProtocol.KEY_STATUS).orEmpty()
                 val newReady = msg.data.getBoolean(DiscordPresenceProtocol.KEY_TRANSPORT_READY, transportReady)
                 val readyChanged = newReady && !transportReady
                 if (newReady) transportReady = true
                 lastSignIn = msg.data.getBoolean(DiscordPresenceProtocol.KEY_SIGNED_IN, lastSignIn)
+                if (msg.data.containsKey(DiscordPresenceProtocol.KEY_ACCESS_TOKEN)) {
+                    lastToken = msg.data.getString(DiscordPresenceProtocol.KEY_ACCESS_TOKEN).orEmpty()
+                }
                 if (text.isNotEmpty()) setStatus(text)
                 if (readyChanged) AppState.notifyChanged()
             }
@@ -359,6 +412,12 @@ object DiscordRichPresence {
         initFailed = false
         cleanupConnection()
         setStatus(DiscordPresenceProtocol.STATUS_STOPPED)
+        applyDiagnostics(
+            DiscordPresenceProtocol.diagnosticsSnapshot().copy(
+                clientState = "Stopped — the :discord process died",
+                lastError = DiscordPresenceProtocol.STATUS_STOPPED
+            )
+        )
         AppState.discordRuntimeOn = false
         AppState.discordInitFailed = false
         AppState.discordStopped = true
@@ -379,6 +438,12 @@ object DiscordRichPresence {
         initFailed = true
         cleanupConnection()
         setStatus(text)
+        applyDiagnostics(
+            DiscordPresenceProtocol.diagnosticsSnapshot().copy(
+                clientState = "Not available",
+                lastError = text
+            )
+        )
         AppState.discordRuntimeOn = false
         AppState.discordInitFailed = true
         AppState.discordStopped = false

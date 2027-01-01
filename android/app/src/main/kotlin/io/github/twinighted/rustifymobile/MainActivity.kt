@@ -801,7 +801,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (!s.pauseOnUnplug) autoPausedByUnplug = false
         // Turning the switch off clears synchronously in Settings before it saves; this
         // path only refreshes the service after card settings or playback change.
-        if (AppState.discordRuntimeOn) DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        if (AppState.discordRuntimeOn) {
+            DiscordRichPresence.setSignInState(DiscordConnection.snapshot().signedIn)
+            DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        }
         val t = controller.state.track
         val accent = currentAccent()
         if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
@@ -1138,6 +1141,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         DiscordConnection.setForeground(true)
         DiscordConnection.refreshIfNeeded()
         if (AppState.discordRuntimeOn) {
+            DiscordRichPresence.setSignInState(DiscordConnection.snapshot().signedIn)
             DiscordRichPresence.setForeground(true)
             // Re-send the current song to a real Discord transport after returning to the front.
             DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
