@@ -24,13 +24,16 @@ import javax.net.ssl.HttpsURLConnection
  * Optional Discord sign-in with the OAuth2 authorization-code flow and PKCE.
  *
  * Public client only: no client secret is ever embedded or sent. The app opens
- * Discord's authorization page in the phone browser with scopes `openid identify`
- * and redirect URI `rustifymobile://authorize/callback`. After Discord redirects
- * back, the one-time code is exchanged for an access token and a refresh token
- * on a background worker. That redirect URI must be registered in the Discord
+ * Discord's authorization page in the phone browser with scopes
+ * `openid sdk.social_layer_presence` and redirect URI
+ * `rustifymobile://authorize/callback`. That scope set is Discord's documented
+ * minimum for Rich Presence and includes `identify` and `gateway.connect`, which
+ * the gateway accepts with a `Bearer ` token. After Discord redirects back, the
+ * one-time code is exchanged for an access token and a refresh token on a
+ * background worker. That redirect URI must be registered in the Discord
  * Developer Portal under OAuth2 -> Redirects for the Application ID in use.
- * A legacy token that lacks the `identify` scope is removed at startup so the
- * user can sign in again and Diagnostics shows token stored No.
+ * A legacy token that lacks the gateway presence scope is removed at startup so
+ * the user can sign in again and Diagnostics shows token stored No.
  *
  * Tokens live only in this app's private SharedPreferences on this phone, are
  * sent only to discord.com endpoints and the Discord gateway, and are never
@@ -43,7 +46,7 @@ object DiscordConnection {
     private const val TOKEN_ENDPOINT = "https://discord.com/api/oauth2/token"
     private const val REVOKE_ENDPOINT = "https://discord.com/api/oauth2/token/revoke"
     private const val PREFS = "rustify_discord"
-    private const val SCOPE = "openid identify"
+    private const val SCOPE = "openid sdk.social_layer_presence"
     private const val REFRESH_MARGIN_MS = 5 * 60_000L
     private const val REFRESH_COOLDOWN_MS = 30_000L
     private const val PENDING_TTL_MS = 10 * 60_000L
@@ -110,21 +113,25 @@ object DiscordConnection {
             val ctx = context.applicationContext
             appContext = ctx
             prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            discardLegacyTokenWithoutIdentify()
+            discardLegacyTokenWithoutGatewayScope()
         }
     }
 
     /**
-     * Older builds saved a device-flow token without the identify scope.
-     * That token can never authenticate the gateway and blocks the Sign in button, so remove
-     * it once at startup. A token without a recorded scope is also treated as legacy.
+     * Older builds saved tokens without Discord's gateway presence scope (for example a
+     * device-flow token or an identify-only token). Those tokens cannot authenticate the
+     * gateway and block the Sign in button, so remove one once at startup. A token without
+     * a recorded scope is also treated as legacy.
      */
-    private fun discardLegacyTokenWithoutIdentify() {
+    private fun discardLegacyTokenWithoutGatewayScope() {
         val token = prefs.getString("access_token", "").orEmpty().trim()
         if (token.isEmpty()) return
         val scopes = prefs.getString("scopes", "").orEmpty()
         val list = scopes.split(' ', ',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
-        if (list.contains("identify")) return
+        val hasGatewayScope = list.any {
+            it == "sdk.social_layer_presence" || it == "sdk.social_layer" || it == "gateway.connect"
+        }
+        if (hasGatewayScope) return
         prefs.edit()
             .remove("access_token")
             .remove("refresh_token")
@@ -135,7 +142,7 @@ object DiscordConnection {
             .remove("redirect_uri")
             .remove("client_id")
             .commit()
-        recordAttempt("old token without identify scope removed; sign in again")
+        recordAttempt("old token without gateway presence scope removed; sign in again")
     }
 
     /** Saves a plain-language stage for the last Discord sign-in attempt. Never includes a token. */

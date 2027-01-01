@@ -51,6 +51,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         fun onPresenceResult(session: Long, result: String, activity: String)
         fun onPresenceCleared(session: Long, result: String)
         fun onError(session: Long, message: String)
+        fun onRestCheck(session: Long, result: String)
+        fun onIdentifyInfo(session: Long, info: String)
         fun onAuthFailure(session: Long, closeCode: Int, message: String)
         fun onReconnectScheduled(session: Long, delayMs: Long)
     }
@@ -108,6 +110,14 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private var reconnectFuture: ScheduledFuture<*>? = null
     private var lastAck = true
     private var backoffMs = INITIAL_BACKOFF_MS
+    private var lastRestCheck = "Not checked yet."
+    private var lastIdentifyInfo = "No IDENTIFY sent yet."
+
+    /** Last plain-language REST token check result. Never contains token text. */
+    fun restCheckInfo(): String = synchronized(lock) { lastRestCheck }
+
+    /** Last plain-language IDENTIFY summary (op, token length, fields, URL). Never contains token text. */
+    fun identifyInfo(): String = synchronized(lock) { lastIdentifyInfo }
 
     /** Updates only the saved OAuth token for the next connect or send. No network call. */
     fun updateToken(newToken: String) {
@@ -274,6 +284,18 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             }
             listener.onSocketState(gen, "Connecting…")
             listener.onStep(gen, "Opening TLS connection to $HOST:$PORT")
+
+            // Check the token against REST first so Diagnostics separates a token problem
+            // from an IDENTIFY or WebSocket problem. Runs on the reader thread; never blocks UI.
+            val restResult = checkTokenRest(cfg.token)
+            if (!isCurrent(gen)) {
+                closeQuietly(s)
+                return
+            }
+            synchronized(lock) {
+                if (gen == generation) lastRestCheck = restResult
+            }
+            listener.onRestCheck(gen, restResult)
 
             val context = SSLContext.getInstance("TLS")
             context.init(null, null, null)
@@ -487,21 +509,60 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             if (gen != generation) throw IOException("Connection stopped")
             cfg = Config(token, appId)
         }
+        // Discord accepts an OAuth2 user token on the gateway only as a Bearer token,
+        // and Rich Presence needs no intents or capabilities, so send explicit zeros.
+        val tokenField = if (cfg.token.startsWith("Bearer ", ignoreCase = true)) {
+            cfg.token
+        } else {
+            "Bearer ${cfg.token}"
+        }
         val properties = JSONObject()
             .put("os", "Android")
             .put("browser", "Rustify Mobile")
             .put("device", "Rustify Mobile")
+            .put("browser_user_agent", "Rustify Mobile")
             .put("browser_version", CLIENT_VERSION)
-            .put("os_version", "Android")
+            .put("client_version", CLIENT_VERSION)
+            .put("client_build_number", 20708)
+            .put("native_build_number", 20708)
+            .put("release_channel", "unknown")
         val data = JSONObject()
-            .put("token", cfg.token)
-            .put("capabilities", CAPABILITIES)
-            .put("intents", INTENTS)
+            .put("token", tokenField)
+            .put("intents", 0)
+            .put("capabilities", 0)
             .put("properties", properties)
         val msg = JSONObject().put("op", OP_IDENTIFY).put("d", data)
         writeJson(gen, out, msg)
-        listener.onStep(gen, "IDENTIFY sent")
+        val info = "op 2, token length ${cfg.token.length}, Bearer prefix yes, " +
+            "capabilities 0, intents 0, url wss://$HOST$PATH"
+        synchronized(lock) {
+            if (gen == generation) lastIdentifyInfo = info
+        }
+        listener.onIdentifyInfo(gen, info)
+        listener.onStep(gen, "IDENTIFY sent with Bearer token (length ${cfg.token.length})")
     }
+
+    /** Plain-language result of GET /users/@me with the same Bearer token. Never logs the token. */
+    private fun checkTokenRest(rawToken: String): String =
+        runCatching {
+            val conn = URL("https://discord.com/api/v10/users/@me").openConnection() as HttpsURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 5_000
+            conn.setRequestProperty("Authorization", "Bearer $rawToken")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/$CLIENT_VERSION")
+            try {
+                val code = conn.responseCode
+                if (code == 200) {
+                    "users/@me HTTP 200 (token accepted by REST)"
+                } else {
+                    "users/@me HTTP $code (token rejected by REST)"
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { t -> "users/@me check failed: ${safeMessage(t)}" }
 
     private fun startHeartbeat(gen: Long, intervalMs: Long) {
         synchronized(lock) {
@@ -1062,9 +1123,6 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val OP_CLOSE = 8
         const val OP_PING = 9
         const val OP_PONG = 10
-
-        const val CAPABILITIES = 69680L
-        const val INTENTS = 952897536L
 
         // 4004, 4009 and 4014 can follow a stale token: one refresh and retry is allowed in the facade.
         val FATAL_CLOSE_CODES = setOf(4004, 4009, 4010, 4011, 4012, 4013, 4014)

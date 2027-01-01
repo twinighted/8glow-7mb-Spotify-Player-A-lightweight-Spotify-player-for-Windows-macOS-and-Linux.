@@ -19,6 +19,8 @@ object DiscordGatewayDiagnostics {
         val tokenScopes: String = "None recorded.",
         val tokenRefreshedAt: String = "Never",
         val signInAttempt: String = "No sign-in attempt recorded yet.",
+        val restCheck: String = "Not checked yet.",
+        val identifyInfo: String = "No IDENTIFY sent yet.",
         val socketState: String = "Off",
         val sessionState: String = "Not connected",
         val lastPresenceResult: String = "No presence sent yet.",
@@ -34,6 +36,8 @@ object DiscordGatewayDiagnostics {
                 "Discord token scopes: $tokenScopes\n" +
                 "Last Discord token refresh: $tokenRefreshedAt\n" +
                 "Last Discord sign-in attempt: $signInAttempt\n" +
+                "Discord token REST check: $restCheck\n" +
+                "Last gateway IDENTIFY: $identifyInfo\n" +
                 "Last presence send result: $lastPresenceResult\n" +
                 "Activity fields sent: $lastActivity\n" +
                 "Last error: $lastError\n" +

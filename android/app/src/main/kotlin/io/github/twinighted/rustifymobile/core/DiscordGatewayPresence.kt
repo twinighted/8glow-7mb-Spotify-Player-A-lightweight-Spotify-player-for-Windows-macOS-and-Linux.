@@ -125,6 +125,20 @@ object DiscordGatewayPresence {
             }
         }
 
+        override fun onRestCheck(session: Long, result: String) {
+            main.post {
+                if (!isCurrentSession(session)) return@post
+                updateDiagnostics { it.withToken().copy(restCheck = result) }
+            }
+        }
+
+        override fun onIdentifyInfo(session: Long, info: String) {
+            main.post {
+                if (!isCurrentSession(session)) return@post
+                updateDiagnostics { it.withToken().copy(identifyInfo = info) }
+            }
+        }
+
         override fun onAuthFailure(session: Long, closeCode: Int, message: String) {
             main.post {
                 if (!runtimeOn || !isCurrentSession(session)) return@post
@@ -537,6 +551,8 @@ object DiscordGatewayPresence {
                 },
                 socketState = if (tokenRejected) "Stopped (authentication failed)" else "Stopped (gateway closed)",
                 sessionState = "Not connected",
+                restCheck = client.restCheckInfo(),
+                identifyInfo = client.identifyInfo(),
                 lastError = message
             )
         }
@@ -571,7 +587,7 @@ object DiscordGatewayPresence {
         val scopes = when {
             snap == null -> "Unknown"
             snap.scopes.isNotBlank() -> snap.scopes
-            snap.hasToken -> "openid identify (not recorded)"
+            snap.hasToken -> "openid sdk.social_layer_presence (not recorded)"
             else -> "None recorded."
         }
         val refreshed = when {

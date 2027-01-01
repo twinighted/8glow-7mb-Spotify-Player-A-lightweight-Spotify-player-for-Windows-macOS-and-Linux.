@@ -124,7 +124,8 @@ for need in \
   'https://discord.com/oauth2/authorize' \
   'https://discord.com/api/oauth2/token' \
   'rustifymobile://authorize/callback' \
-  'openid identify' \
+  'openid sdk.social_layer_presence' \
+  'Bearer ' \
   'code_challenge_method' \
   'external-assets'
 do
@@ -133,7 +134,7 @@ do
     exit 1
   fi
 done
-if printf '%s\n' "$DEXDUMP" | grep -aE 'discord\.com[^[:space:]]*oauth2/device|sdk\.social_layer_presence' >/dev/null; then
+if printf '%s\n' "$DEXDUMP" | grep -aE 'discord\.com[^[:space:]]*oauth2/device' >/dev/null; then
   echo "Old Discord device-flow strings are still in APK dex" >&2
   exit 1
 fi
@@ -155,10 +156,10 @@ do
   fi
 done
 SOURCE_PATHS=("$ROOT/android/app/src/main/kotlin" "$ROOT/android/app/src/main/AndroidManifest.xml" "$ROOT/rust/src" "$ROOT/android/app/build.gradle.kts" "$ROOT/android/app/proguard-rules.pro")
-if grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|discord_partner_sdk|libdiscord_partner_sdk|DiscordSocialSdkInit|com\.discord\.socialsdk|nativeDiscord|discord\.com[^[:space:]"]*oauth2/device|sdk\.social_layer_presence' \
+if grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|discord_partner_sdk|libdiscord_partner_sdk|DiscordSocialSdkInit|com\.discord\.socialsdk|nativeDiscord|discord\.com[^[:space:]"]*oauth2/device' \
   "${SOURCE_PATHS[@]}" >/dev/null; then
   echo "Old Discord SDK or device-flow reference still exists in active source:" >&2
-  grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|discord_partner_sdk|libdiscord_partner_sdk|DiscordSocialSdkInit|com\.discord\.socialsdk|nativeDiscord|discord\.com[^[:space:]"]*oauth2/device|sdk\.social_layer_presence' \
+  grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|discord_partner_sdk|libdiscord_partner_sdk|DiscordSocialSdkInit|com\.discord\.socialsdk|nativeDiscord|discord\.com[^[:space:]"]*oauth2/device' \
     "${SOURCE_PATHS[@]}" >&2 || true
   exit 1
 fi
