@@ -167,6 +167,7 @@ object Native {
         state: String,
         startSec: Long,
         endSec: Long,
+        largeImage: String,
         gen: Int
     ): String
 
@@ -326,8 +327,9 @@ object Core {
         state: String,
         startSec: Long,
         endSec: Long,
+        largeImage: String,
         gen: Int
-    ): JSONObject = call { Native.nativeDiscordUpdate(name, details, state, startSec, endSec, gen) }
+    ): JSONObject = call { Native.nativeDiscordUpdate(name, details, state, startSec, endSec, largeImage, gen) }
 
     fun discordClear(): JSONObject = call { Native.nativeDiscordClear() }
 

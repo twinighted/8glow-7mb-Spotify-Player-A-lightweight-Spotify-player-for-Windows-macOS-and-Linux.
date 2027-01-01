@@ -20,9 +20,10 @@
 //!
 //! Both paths send `ActivityTypes::Playing` (0) with `SupportedPlatforms`
 //! set to Android (16), valid details/state (2..128 chars), optional name from
-//! the Discord app, Unix-second timestamps that are not in the future and no
-//! external image URLs. Invalid fields are dropped instead of failing the
-//! card. The optional Discord OAuth token is passed from the phone's private
+//! the Discord app, Unix-second timestamps that are not in the future and an
+//! optional large image: `ActivityAssets` accepts a registered asset key or an
+//! external HTTPS image URL of 1..300 characters. Invalid fields are dropped
+//! instead of failing the card. The optional Discord OAuth token is passed from the phone's private
 //! preferences into this module only for the signed-in path; it is never
 //! returned to Kotlin, logged or stored in diagnostics.
 //!
@@ -53,14 +54,14 @@ pub fn set_token(token: &str) -> String {
     }
 }
 
-pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
+pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, large_image: &str, gen: u64) -> String {
     #[cfg(target_os = "android")]
     {
-        imp::update(name, details, state, start_sec, end_sec, gen)
+        imp::update(name, details, state, start_sec, end_sec, large_image, gen)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (name, details, state, start_sec, end_sec, gen);
+        let _ = (name, details, state, start_sec, end_sec, large_image, gen);
         "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
     }
 }
@@ -199,6 +200,10 @@ mod imp {
         Discord_ActivityTimestamps_SetStart: fn(*mut Opaque, u64) -> ();
         Discord_ActivityTimestamps_SetEnd: fn(*mut Opaque, u64) -> ();
         Discord_Activity_SetTimestamps: fn(*mut Opaque, *mut Opaque) -> ();
+        Discord_ActivityAssets_Init: fn(*mut Opaque) -> ();
+        Discord_ActivityAssets_Drop: fn(*mut Opaque) -> ();
+        Discord_ActivityAssets_SetLargeImage: fn(*mut Opaque, *mut DiscordString) -> ();
+        Discord_Activity_SetAssets: fn(*mut Opaque, *mut Opaque) -> ();
         Discord_ClientResult_Successful: fn(*mut Opaque) -> bool;
         Discord_ClientResult_Error: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_ClientResult_ToString: fn(*mut Opaque, *mut DiscordString) -> ();
@@ -215,6 +220,7 @@ mod imp {
         state: String,
         start_sec: u64,
         end_sec: u64,
+        large_image: String,
     }
 
     struct PreparedActivity {
@@ -224,6 +230,7 @@ mod imp {
         state: Option<String>,
         start: Option<u64>,
         end: Option<u64>,
+        large_image: Option<String>,
         summary: String,
     }
 
@@ -729,7 +736,7 @@ mod imp {
         "{\"ok\":true}".to_string()
     }
 
-    pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, gen: u64) -> String {
+    pub fn update(name: &str, details: &str, state: &str, start_sec: u64, end_sec: u64, large_image: &str, gen: u64) -> String {
         let mut guard = match STATE.lock() {
             Ok(g) => g,
             Err(_) => return "{\"ok\":false,\"error\":\"Discord state is busy.\"}".to_string(),
@@ -752,6 +759,7 @@ mod imp {
             state: state.chars().take(256).collect(),
             start_sec,
             end_sec,
+            large_image: large_image.chars().take(400).collect(),
         });
         "{\"ok\":true}".to_string()
     }
@@ -946,6 +954,19 @@ mod imp {
         } else {
             None
         };
+        // ActivityAssets large image: registered asset key or external URL, 1..300 chars.
+        // Only HTTPS URLs are sent so a plain link is never rejected by Discord.
+        let raw_image = req.large_image.trim();
+        let large_image = if raw_image.is_empty() {
+            None
+        } else if raw_image.chars().count() <= 300
+            && raw_image.starts_with("https://")
+            && !raw_image.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')
+        {
+            Some(raw_image.to_string())
+        } else {
+            None
+        };
         let mut dropped: Vec<&str> = Vec::new();
         if name.is_none() && !req.name.trim().is_empty() {
             dropped.push("name");
@@ -962,16 +983,20 @@ mod imp {
         if end.is_none() && req.end_sec > 0 {
             dropped.push("end(not in future)");
         }
+        if large_image.is_none() && !raw_image.is_empty() {
+            dropped.push("largeImage(not HTTPS or over 300 chars)");
+        }
         let summary = format!(
-            "type=Playing(0); supportedPlatforms=Android(16); name={}; details={}; state={}; start={}; end={}; assets=omitted; dropped={}",
+            "type=Playing(0); supportedPlatforms=Android(16); name={}; details={}; state={}; start={}; end={}; assets={}; dropped={}",
             name.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "SDK default (Discord app name)".to_string()),
             details.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "omitted".to_string()),
             state.as_deref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "omitted".to_string()),
             start.map(|v| v.to_string()).unwrap_or_else(|| "omitted".to_string()),
             end.map(|v| v.to_string()).unwrap_or_else(|| "omitted".to_string()),
+            large_image.as_deref().map(|v| format!("largeImage(\"{v}\")")).unwrap_or_else(|| "omitted".to_string()),
             if dropped.is_empty() { "none".to_string() } else { dropped.join(",") }
         );
-        PreparedActivity { gen: req.gen, name, details, state, start, end, summary }
+        PreparedActivity { gen: req.gen, name, details, state, start, end, large_image, summary }
     }
 
     unsafe fn send_activity(lib: &Lib, client: &mut Opaque, prepared: &PreparedActivity) -> bool {
@@ -1011,8 +1036,19 @@ mod imp {
                 (lib.Discord_ActivityTimestamps_Drop)(&mut ts);
             }
         }
-        // No assets are set: Discord's app icon is used and raw Spotify cover
-        // URLs are never sent as external assets.
+        // Optional large image: Discord Social SDK ActivityAssets accepts a registered
+        // asset key or an external HTTPS image URL (1..300 chars, checked in prepare_activity).
+        // SetLargeImage takes a pointer to Discord_String, like SetDetails/SetState.
+        if let Some(url) = prepared.large_image.as_deref() {
+            let mut assets = Opaque { opaque: ptr::null_mut() };
+            (lib.Discord_ActivityAssets_Init)(&mut assets);
+            if !assets.opaque.is_null() {
+                let mut s = dstring(url);
+                (lib.Discord_ActivityAssets_SetLargeImage)(&mut assets, &mut s);
+                (lib.Discord_Activity_SetAssets)(&mut activity, &mut assets);
+                (lib.Discord_ActivityAssets_Drop)(&mut assets);
+            }
+        }
         (lib.Discord_Client_UpdateRichPresence)(
             client,
             &mut activity,

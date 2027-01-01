@@ -8,7 +8,7 @@ import java.io.File
  * :discord process. No SDK classes are referenced here.
  *
  * Calls: activate (app id, public key), set state (raw track state: title,
- * artist, album, duration, position, playing/paused, visible),
+ * artist, album, cover URL, duration, position, playing/paused),
  * set sign-in state, deactivate. Replies: activation result and status,
  * including the plain-English diagnostics lines.
  */
@@ -28,9 +28,6 @@ object DiscordPresenceProtocol {
     const val KEY_ATTEMPT_ID = "attemptId"
     const val KEY_APP_ID = "appId"
     const val KEY_PUBLIC_KEY = "publicKey"
-    /** 0 = real host Activity that finishes at once; 1 = one-time retry that keeps the host Activity alive. */
-    const val KEY_STRATEGY = "strategy"
-    const val KEY_HOST_KEEP = "hostKeepAlive"
     const val KEY_OK = "ok"
     const val KEY_STATUS = "status"
     const val KEY_TRANSPORT_READY = "transportReady"
@@ -38,12 +35,12 @@ object DiscordPresenceProtocol {
     /** Phone-local only: handed to the :discord service for the SDK fallback. Never logged or returned. */
     const val KEY_ACCESS_TOKEN = "accessToken"
 
-    const val KEY_VISIBLE = "visible"
     const val KEY_HAS_TRACK = "hasTrack"
     const val KEY_PLAYING = "playing"
     const val KEY_TITLE = "title"
     const val KEY_ARTIST = "artist"
     const val KEY_ALBUM = "album"
+    const val KEY_ART_URL = "artUrl"
     const val KEY_DURATION_MS = "durationMs"
     const val KEY_POSITION_MS = "positionMs"
 

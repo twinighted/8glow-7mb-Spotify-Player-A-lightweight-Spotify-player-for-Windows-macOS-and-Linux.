@@ -156,6 +156,8 @@ data class Settings(
     val discordJoinWords: String = "by",
     val discordShowAlbum: Boolean = false,
     val discordShowProgress: Boolean = true,
+    /** Use the real song cover URL as the Discord large image when valid HTTPS and 300 chars or less. */
+    val discordCoverArt: Boolean = true,
     val discordIdleText: String = "",
     /** Double tap the mini pill to skip to the next song (off by default). */
     val doubleTapMiniSkip: Boolean = false,

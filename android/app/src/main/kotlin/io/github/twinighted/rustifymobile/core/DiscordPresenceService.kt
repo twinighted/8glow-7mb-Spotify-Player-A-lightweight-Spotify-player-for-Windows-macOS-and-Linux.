@@ -26,7 +26,7 @@ import java.util.Locale
  * - engine activity context (set in DiscordHostActivity)
  * - DiscordCard payload building from raw track state and saved card settings
  * - Core.discordAvailable / Start / SetToken / Update / Clear / Pump / Shutdown
- * - the 80 ms callback pump while a card is active in front
+ * - the 80 ms callback pump while a card is active or a send result is pending
  * - teardown on deactivate, unbind and destroy
  *
  * The service is bound-only and never started at app startup. If the native
@@ -39,12 +39,12 @@ import java.util.Locale
  */
 class DiscordPresenceService : Service() {
     private data class PendingState(
-        val visible: Boolean,
         val hasTrack: Boolean,
         val playing: Boolean,
         val title: String,
         val artist: String,
         val album: String,
+        val artUrl: String,
         val durationMs: Long,
         val positionMs: Long
     )
@@ -72,7 +72,6 @@ class DiscordPresenceService : Service() {
     private var knownSignedIn: Boolean? = null
     private var authToken = ""
     private var lastToken = ""
-    private var foreground = true
     private var pendingState: PendingState? = null
 
     private var clientStarted = false
@@ -87,7 +86,6 @@ class DiscordPresenceService : Service() {
     private var pumpPosted = false
     private var diagnostics = DiscordPresenceProtocol.Diagnostics()
     private var hostStarting = false
-    private var strategy = 0
     private var currentStep = ""
     private val hostTimeout = Runnable {
         if (hostStarting && !activated) {
@@ -119,7 +117,7 @@ class DiscordPresenceService : Service() {
                 } else {
                     val err = res.optString("eventError", "").trim().ifEmpty { "Discord did not accept the update." }
                     status = "Discord did not accept the card: $err"
-                    // Allow a fresh attempt on the next real change or foreground return; no retry loop.
+                    // Allow a fresh attempt on the next real change; no retry loop.
                     lastKey = ""
                 }
             }
@@ -129,7 +127,7 @@ class DiscordPresenceService : Service() {
     }
 
     private fun shouldPump(): Boolean =
-        activated && clientStarted && foreground &&
+        activated && clientStarted &&
             (playingNow || (pendingGen > 0 && pendingGen != ackedGen))
 
     private fun schedulePump() {
@@ -209,7 +207,6 @@ class DiscordPresenceService : Service() {
             failActivation("Discord public key is not valid.")
             return
         }
-        strategy = data.getInt(DiscordPresenceProtocol.KEY_STRATEGY, 0)
         hostStarting = true
         // The SDK needs a real Activity in this process. Start the transparent host first;
         // it loads the SDK class, loads the native library once and calls setEngineActivity
@@ -218,7 +215,6 @@ class DiscordPresenceService : Service() {
         DiscordHostActivity.onFailed = { err -> handler.post { failActivation(err) } }
         val intent = Intent(this, DiscordHostActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(DiscordPresenceProtocol.KEY_HOST_KEEP, strategy == 1)
         val ok = runCatching { startActivity(intent) }.isSuccess
         if (!ok) {
             failActivation("Could not start the Discord host activity on this phone.")
@@ -310,16 +306,15 @@ class DiscordPresenceService : Service() {
     private fun onSetState(msg: Message) {
         val d = msg.data
         pendingState = PendingState(
-            visible = d.getBoolean(DiscordPresenceProtocol.KEY_VISIBLE, true),
             hasTrack = d.getBoolean(DiscordPresenceProtocol.KEY_HAS_TRACK, false),
             playing = d.getBoolean(DiscordPresenceProtocol.KEY_PLAYING, false),
             title = d.getString(DiscordPresenceProtocol.KEY_TITLE).orEmpty(),
             artist = d.getString(DiscordPresenceProtocol.KEY_ARTIST).orEmpty(),
             album = d.getString(DiscordPresenceProtocol.KEY_ALBUM).orEmpty(),
+            artUrl = d.getString(DiscordPresenceProtocol.KEY_ART_URL).orEmpty(),
             durationMs = d.getLong(DiscordPresenceProtocol.KEY_DURATION_MS, 0L),
             positionMs = d.getLong(DiscordPresenceProtocol.KEY_POSITION_MS, 0L)
         )
-        foreground = pendingState?.visible ?: true
         evaluateState()
     }
 
@@ -334,11 +329,9 @@ class DiscordPresenceService : Service() {
     private fun evaluateState() {
         if (!activated) return
         val st = pendingState
-        if (!foreground) {
-            shutdownClient("Not sent: app is in the background.")
-            sendStatus()
-            return
-        }
+        // Background playback is a first-class state: never clear or stop the client because
+        // the main Activity paused, stopped or was destroyed. Only a real state change below
+        // (switch off, pause/stop, sign-out reset or a new track replacing the old card) acts.
         val track = if (st != null && st.hasTrack) {
             Track(
                 id = "",
@@ -348,7 +341,7 @@ class DiscordPresenceService : Service() {
                 artistId = "",
                 album = st.album,
                 albumId = "",
-                artUrl = "",
+                artUrl = st.artUrl,
                 durationMs = st.durationMs
             )
         } else null
@@ -362,7 +355,7 @@ class DiscordPresenceService : Service() {
                     runCatching { Core.discordClear() }
                     runCatching { Core.discordPump() }
                 }
-                shutdownClient(null)
+                shutdownClient()
             }
             status = when {
                 st == null || !st.hasTrack || st.title.isEmpty() -> "Not sent: nothing is playing."
@@ -373,7 +366,7 @@ class DiscordPresenceService : Service() {
             return
         }
         val key = listOf(
-            payload.details, payload.state,
+            payload.details, payload.state, payload.largeImage,
             payload.startSec.toString(), payload.endSec.toString(), payload.idle.toString()
         ).joinToString("|")
         if (key == lastKey && clientStarted && pendingGen > 0) {
@@ -408,6 +401,7 @@ class DiscordPresenceService : Service() {
                 payload.state,
                 payload.startSec,
                 payload.endSec,
+                payload.largeImage,
                 gen
             )
         }.getOrDefault(JSONObject())
@@ -499,7 +493,7 @@ class DiscordPresenceService : Service() {
         )
     }
 
-    private fun shutdownClient(newStatus: String?) {
+    private fun shutdownClient() {
         stopPump()
         val hadClient = clientStarted
         if (clientStarted) {
@@ -516,7 +510,6 @@ class DiscordPresenceService : Service() {
         generation = 0
         pendingGen = 0
         ackedGen = 0
-        if (newStatus != null) status = newStatus
     }
 
     private fun teardown() {

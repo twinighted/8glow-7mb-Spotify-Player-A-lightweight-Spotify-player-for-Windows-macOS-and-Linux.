@@ -769,6 +769,7 @@ class PlayerController(private val app: RustifyApp) {
         notifyPlaybackChanged()
         pushSystemState(force = true)
         updateWidgetSnapshot()
+        pushDiscordPlayback()
         if (!pause) startTicker() else stopTicker()
         saveResumeState()
         Repo.playerSetPaused(pause) { res ->
@@ -778,6 +779,7 @@ class PlayerController(private val app: RustifyApp) {
                     notifyPlaybackChanged()
                     pushSystemState(force = true)
                     updateWidgetSnapshot()
+                    pushDiscordPlayback()
                     error(it.message ?: if (pause) "Couldn't pause." else "Couldn't play.")
                 }
         }
@@ -792,6 +794,7 @@ class PlayerController(private val app: RustifyApp) {
         notifyPlaybackChanged()
         pushSystemState(force = true)
         updateWidgetSnapshot()
+        pushDiscordPlayback()
         if (visible) startTicker()
         saveResumeState()
         Repo.playerSetPaused(false) { res ->
@@ -801,6 +804,7 @@ class PlayerController(private val app: RustifyApp) {
                     notifyPlaybackChanged()
                     pushSystemState(force = true)
                     updateWidgetSnapshot()
+                    pushDiscordPlayback()
                 }
         }
     }
@@ -814,6 +818,7 @@ class PlayerController(private val app: RustifyApp) {
         notifyPlaybackChanged()
         pushSystemState(force = true)
         updateWidgetSnapshot()
+        pushDiscordPlayback()
         stopTicker()
         saveResumeState()
         Repo.playerSetPaused(true) { res ->
@@ -991,12 +996,18 @@ class PlayerController(private val app: RustifyApp) {
         }
         notifyPlaybackChanged()
         notifyProgress()
+        pushDiscordPlayback()
         // Sleep timer stops playback and removes the media card. Keep the service off
         // until the user presses play again.
         stopService()
         serviceSuppressed = true
         saveResumeState()
         updateWidgetSnapshot()
+    }
+
+    /** Pushes the real play/pause state to Discord immediately; background updates stay active. */
+    private fun pushDiscordPlayback() {
+        if (AppState.discordRuntimeOn) DiscordRichPresence.onPlaybackChanged(state, AppState.signedIn)
     }
 
     fun resetForSession() {

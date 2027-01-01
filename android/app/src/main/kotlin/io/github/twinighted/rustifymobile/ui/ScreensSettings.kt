@@ -782,7 +782,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             when {
                 prFailed -> DiscordPresenceProtocol.STATUS_FAILED + " The rest of the app keeps working normally."
                 prStopped -> DiscordPresenceProtocol.STATUS_STOPPED + " Tap the switch to try again."
-                prReady -> "Sends a Playing card whose details line still reads Listening to ... with the song, artist and play/pause, only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. The SDK runs in its own :discord process, so a native crash there cannot close the app."
+                prReady -> "Sends a Playing card whose details line still reads Listening to ... with the song, artist, cover and play/pause, and updates on track change, pause and resume. The card stays on Discord while Rustify is in the background or the screen is off. Clears only on switch off, pause/stop when Idle text is empty, sign out, or when a new song replaces the old card. The Discord app must be installed and signed in on this phone. The SDK runs in its own :discord process, so a native crash there cannot close the app."
                 prRuntime -> DiscordPresenceProtocol.STATUS_STARTING + " The Discord app must be installed and signed in on this phone."
                 else -> "Loads the Discord Social SDK in a separate :discord process only when this switch is turned on, never during app startup. If that process stops, the app stays open and the switch turns off. The Discord app must be installed and signed in on this phone. Rustify never fakes a status."
             },
@@ -859,7 +859,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         prStatusCol.addView(prStatusBody)
         prStatusCol.addView(Ui.label(
             context,
-            "This status changes only from the SDK's own result callback. The SDK runs only in the isolated :discord process and stops when this switch is off. While playing in front it keeps the card in sync. On pause with no idle text, on hide, on screen off and in onDestroy it clears and disconnects. With Idle text set, pausing pushes that idle card once and stops the callback pump; the client stays connected only to keep the idle card visible. If the :discord process stops, Rich Presence stays off and nothing retries on its own. No polling or wake lock stays alive.",
+            "This status changes only from the SDK's own result callback. The SDK runs only in the isolated :discord process and stops when this switch is off. While a song plays it keeps the card in sync even when Rustify is in the background or the screen is off. On pause with no idle text, on real playback stop, on switch off or on sign out it clears and disconnects; a new song replaces the old card directly. With Idle text set, pausing pushes that idle card once and stops the callback pump; the client stays connected only to keep the idle card visible. If the :discord process stops, Rich Presence stays off after the one automatic retry and nothing retries on its own. No polling or wake lock stays alive.",
             12f, Color.WHITE, 0.62f
         ).apply {
             maxLines = 8
@@ -890,6 +890,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 joinWords = draftDiscordJoin ?: cur.discordJoinWords,
                 showAlbum = cur.discordShowAlbum,
                 showProgress = cur.discordShowProgress,
+                showCoverArt = cur.discordCoverArt,
                 idleText = draftDiscordIdle ?: cur.discordIdleText
             )
             val payload = DiscordCard.build(options, st.track, st.isPlaying, controller.positionMs(), appId = cur.discordAppId)
@@ -904,7 +905,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 if (payload.state.isNotEmpty()) lines.add(payload.state)
                 val extra = ArrayList<String>()
                 if (payload.startSec > 0L) extra.add("time bar while playing")
-                extra.add("large image: Discord app icon (song cover link is not sent as an external asset)")
+                extra.add(if (payload.largeImage.isNotEmpty()) "large image: song cover" else "large image: Discord app icon")
                 if (payload.idle) extra.add("idle card because playback is paused or stopped")
                 if (extra.isNotEmpty()) lines.add("(" + extra.joinToString(" · ") + ")")
                 lines.joinToString("\n")
@@ -983,10 +984,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Shows the song progress bar while a song plays. Start and end Unix timestamps in seconds are sent only while playing.",
             s.discordShowProgress
         ) { on -> AppState.update(JSONObject().put("discord_show_progress", on)) })
-        dc.addView(labelRow(
-            "Card large image",
-            "Discord shows the app icon. Raw Spotify cover links are not sent as external assets because the Social SDK cannot resolve them, so the card is never rejected for cover art."
-        ))
+        dc.addView(switchRow(
+            "Show song cover",
+            "Sends the song cover as the large image when it is an HTTPS link of 300 characters or fewer (Discord Social SDK large image supports an asset key or external URL). Otherwise, or when off, Discord shows the app icon.",
+            s.discordCoverArt
+        ) { on ->
+            AppState.update(JSONObject().put("discord_cover_art", on))
+            post { refreshDiscordPreview() }
+        })
 
         dc.addView(Ui.label(context, "Idle text", 14.5f, Color.WHITE).apply {
             setPadding(0, (6f * dm).toInt(), 0, (4f * dm).toInt())
@@ -1256,7 +1261,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
         about.addView(labelRow(
             "Patch notes · ${RustifyApp.VERSION_NAME}",
-            "0.2.7.5: Fixed the native :discord process death from 0.2.7.4. The Discord Activity name was passed with the wrong C ABI, so the SDK aborted before the card was sent; it now passes the string correctly. Added a small saved last-step marker (service created, SDK class loaded, host activity attached, native library loaded, SDK constructed, UpdateToken, Connect, Ready, send) shown in diagnostics and Copy Discord info on the next start. A transparent host Activity now runs inside :discord, the SDK native library loads once, and a single automatic retry runs with a different strategy; never a loop.\n\n0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Known issue: Discord card still may not appear on some phones; the diagnostics now show which path sent and the exact fields and client state.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
+            "0.2.7.6: Fixed the Discord card vanishing when Rustify leaves the foreground. MainActivity onPause and onStop sent foreground=false, which made the :discord service see a background state and call ClearRichPresence, Disconnect and Drop; onDestroy also deactivated and unbound the service. Rich Presence now binds from the application context, never clears or unbinds on Activity pause, stop or destroy (only Settings listeners detach), and the transparent host Activity stays alive and touch-through. The card stays on Discord while music plays in the background or with the screen off, and updates on track change, pause and resume. Cover art is sent as the large image when the song has an HTTPS cover link of 300 characters or fewer (Discord SDK ActivityAssets supports an asset key or external URL); otherwise Discord shows the app icon. Clears only on switch off, pause/stop (unless Idle text is set), sign out, or when a new song replaces the old card.\n\n0.2.7.5: Fixed the native :discord process death from 0.2.7.4. The Discord Activity name was passed with the wrong C ABI in Discord_Activity_SetName, so the SDK aborted before the card was sent; it now passes the string correctly. Added a small saved last-step marker (service created, SDK class loaded, host activity attached, native library loaded, SDK constructed, UpdateToken, Connect, Ready, send) shown in diagnostics and Copy Discord info on the next start. A transparent host Activity now runs inside :discord, the SDK native library loads once, and a single automatic retry runs; never a loop.\n\n0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Cause of the card not appearing in 0.2.7.4 was fixed in 0.2.7.5: the wrong Discord_Activity_SetName call.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
         ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
@@ -1264,7 +1269,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app inside its own :discord process, with a transparent host Activity that runs only while the switch is on. It first tries the signed-in SDK client with the saved token on this phone: UpdateToken, then Connect, then waits for Status::Ready before sending. If that fails, it falls back to local RPC without sign-in through the Discord app installed and signed in on this phone; local RPC success is marked unconfirmed. If the :discord process dies, the app retries once with a different strategy, then stays off if it dies again. A small saved step marker shows the last step reached. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
+            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app inside its own :discord process, with a transparent host Activity that runs only while the switch is on. It first tries the signed-in SDK client with the saved token on this phone: UpdateToken, then Connect, then waits for Status::Ready before sending. If that fails, it falls back to local RPC without sign-in through the Discord app installed and signed in on this phone; local RPC success is marked unconfirmed. If the :discord process dies, the app retries once automatically (the transparent host Activity stays alive), then stays off if it dies again. A small saved step marker shows the last step reached. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText

@@ -9,8 +9,8 @@ import com.discord.socialsdk.DiscordSocialSdkInit
  * Tiny transparent Activity that exists only in the :discord process while Rich Presence is on.
  * The SDK requires a real Activity in its own process to resolve the Discord app. It loads the
  * SDK native library once through DiscordSocialSdkInit's static initializer and attaches this
- * Activity on the main thread inside onCreate. It finishes at once, unless the one-time retry
- * strategy asks it to stay until the service stops.
+ * Activity on the main thread inside onCreate. It stays alive, transparent and touch-through,
+ * for the whole time Rich Presence is on; only the service teardown finishes it.
  */
 class DiscordHostActivity : Activity() {
     companion object {
@@ -39,11 +39,8 @@ class DiscordHostActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         alive = this
-        val keepAlive = intent?.getBooleanExtra(DiscordPresenceProtocol.KEY_HOST_KEEP, false) ?: false
-        if (keepAlive) {
-            // The one-time retry keeps this transparent Activity alive. Never intercept touches.
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        }
+        // Stay transparent and never intercept touches or focus while Rich Presence is on.
+        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         var error: String? = null
         try {
             // Load the class first without running its static initializer: no native library
@@ -68,7 +65,8 @@ class DiscordHostActivity : Activity() {
         } else {
             failed?.invoke(error)
         }
-        if (!keepAlive) finish()
+        // Do not finish here: switching to another app or locking the screen must not tear down
+        // the SDK engine Activity. DiscordPresenceService calls finishIfAlive() on teardown.
     }
 
     override fun onDestroy() {

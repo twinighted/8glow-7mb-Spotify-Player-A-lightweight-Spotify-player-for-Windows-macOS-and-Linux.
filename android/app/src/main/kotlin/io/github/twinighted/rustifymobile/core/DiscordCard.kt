@@ -13,8 +13,10 @@ import org.json.JSONObject
  *
  * The visible "Listening to ..." wording lives in details so the card still
  * reads the way the user wants. Song, artist and album always come from the
- * real track. No raw image URL is sent as an external asset; the card uses
- * Discord's app icon instead.
+ * real track. When the cover setting is on and the track has a valid HTTPS
+ * cover URL of 1..300 characters, it is sent as ActivityAssets large image
+ * (Discord Social SDK 1.11 allows a registered asset key or external URL);
+ * otherwise Discord shows the app icon.
  */
 object DiscordCard {
     data class Options(
@@ -23,6 +25,7 @@ object DiscordCard {
         val joinWords: String,
         val showAlbum: Boolean,
         val showProgress: Boolean,
+        val showCoverArt: Boolean,
         val idleText: String
     )
 
@@ -33,6 +36,8 @@ object DiscordCard {
         val state: String,
         val startSec: Long,
         val endSec: Long,
+        /** External HTTPS cover URL for ActivityAssets large image, or empty for the app icon. */
+        val largeImage: String,
         /** Top line as Discord shows it, for the Settings preview. */
         val previewTop: String,
         /** True when this is the paused/stopped idle card instead of a real song. */
@@ -56,8 +61,17 @@ object DiscordCard {
             joinWords = clean("discord_join_words", "by", 16).ifEmpty { "by" },
             showAlbum = o?.optBoolean("discord_show_album", false) ?: false,
             showProgress = o?.optBoolean("discord_show_progress", true) ?: true,
+            showCoverArt = o?.optBoolean("discord_cover_art", true) ?: true,
             idleText = clean("discord_idle_text", "", 120)
         )
+    }
+
+    /** ActivityAssets large image accepts an asset key or external URL of 1..300 chars; only HTTPS is sent. */
+    fun usableCoverUrl(raw: String): String {
+        val url = raw.trim()
+        if (url.length !in 1..300 || !url.startsWith("https://")) return ""
+        if (url.any { it.isISOControl() || it.isWhitespace() || it == '"' || it == '\\' }) return ""
+        return url
     }
 
     fun expand(template: String, song: String, artist: String, album: String): String =
@@ -125,6 +139,7 @@ object DiscordCard {
                 state = "",
                 startSec = 0L,
                 endSec = 0L,
+                largeImage = "",
                 previewTop = previewTop,
                 idle = true,
                 label = "idle card \"${expanded.take(40)}\""
@@ -153,6 +168,7 @@ object DiscordCard {
             state = state,
             startSec = startSec,
             endSec = endSec,
+            largeImage = if (o.showCoverArt) usableCoverUrl(track.artUrl) else "",
             previewTop = previewTop,
             idle = false,
             label = "Listening to ${song.take(60)}" + if (artist.isNotEmpty()) " · ${artist.take(40)}" else ""

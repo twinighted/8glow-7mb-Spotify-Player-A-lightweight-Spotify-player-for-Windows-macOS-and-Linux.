@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.5-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.6-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -38,7 +38,7 @@ require_in() {
     *) echo "$3" >&2; exit 1 ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20705' versionName='0.2.7.5'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20706' versionName='0.2.7.6'" "Unexpected package name or version in APK"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -204,6 +204,23 @@ fi
 # The main-process client must never reference the service class (keeps the main process free of SDK types).
 if grep -nE 'DiscordPresenceService' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordRichPresence.kt" >/dev/null; then
   echo "DiscordRichPresence must reach the service only through the protocol and class name, not the service class." >&2
+  exit 1
+fi
+# Rich Presence must stay alive when the main Activity leaves the foreground.
+if grep -nE 'DiscordRichPresence\.(setForeground|shutdown)' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/MainActivity.kt" >/dev/null; then
+  echo "MainActivity must not clear, deactivate or unbind Discord Rich Presence on pause/stop/destroy." >&2
+  exit 1
+fi
+if grep -nE 'foreground|KEY_VISIBLE|KEY_HOST_KEEP' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordPresenceService.kt" >/dev/null; then
+  echo "DiscordPresenceService must not gate or clear presence on the main Activity foreground state." >&2
+  exit 1
+fi
+if grep -nE 'if \(!keepAlive\) finish\(\)|keepAlive' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordHostActivity.kt" >/dev/null; then
+  echo "DiscordHostActivity must stay alive until service teardown, not finish in onCreate." >&2
+  exit 1
+fi
+if ! grep -q 'android:finishOnTaskLaunch="false"' "$ROOT/android/app/src/main/AndroidManifest.xml"; then
+  echo "DiscordHostActivity must set finishOnTaskLaunch=false so switching apps does not finish it." >&2
   exit 1
 fi
 

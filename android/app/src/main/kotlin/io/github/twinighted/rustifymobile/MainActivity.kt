@@ -1142,8 +1142,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         DiscordConnection.refreshIfNeeded()
         if (AppState.discordRuntimeOn) {
             DiscordRichPresence.setSignInState(DiscordConnection.snapshot().signedIn)
-            DiscordRichPresence.setForeground(true)
-            // Re-send the current song to a real Discord transport after returning to the front.
+            // Re-send the current song while returning to the front; background state stays untouched.
             DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
         }
         if (AppState.signedIn) main.removeCallbacks(resumeTick)
@@ -1173,7 +1172,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
         DiscordConnection.setForeground(false)
-        if (AppState.discordRuntimeOn) DiscordRichPresence.setForeground(false)
         Core.setForeground(false)
         super.onPause()
     }
@@ -1182,7 +1180,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.setVisible(false)
         controller.flushResume()
         DiscordConnection.setForeground(false)
-        if (AppState.discordRuntimeOn) DiscordRichPresence.setForeground(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         BeatHaptic.cancel()
@@ -1207,12 +1204,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         runCatching { unregisterReceiver(headsetReceiver) }
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
-        if (AppState.discordRuntimeOn) {
-            DiscordRichPresence.shutdown()
-            AppState.discordRuntimeOn = false
-            AppState.discordStopped = false
-            AppState.discordInitFailed = false
-        }
+        // Keep Rich Presence alive when the Activity closes: detach only the Settings listeners.
+        // Never clear, deactivate or unbind the :discord service here; switch off, real playback
+        // stop, sign-out reset or the app process ending handles teardown.
+        DiscordRichPresence.detachUi()
         if (::player.isInitialized) player.release()
         super.onDestroy()
     }

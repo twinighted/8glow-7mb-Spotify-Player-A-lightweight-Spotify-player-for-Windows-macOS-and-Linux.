@@ -70,14 +70,15 @@
             android:process=":discord" />
 
         <!-- Transparent host Activity in the isolated :discord process. The SDK needs a real
-             Activity in its own process for Connect. It exists only on switch activation and
-             finishes at once (or at service stop for the one-time retry), so idle cost is zero. -->
+             Activity in its own process for Connect. It stays transparent and touch-through
+             while Rich Presence is on, keeps running when the user switches apps or locks the
+             screen, and finishes only on service teardown (switch off, pause/stop, sign out). -->
         <activity
             android:name=".core.DiscordHostActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:finishOnTaskLaunch="true"
+            android:finishOnTaskLaunch="false"
             android:launchMode="singleInstance"
             android:process=":discord"
             android:taskAffinity=""

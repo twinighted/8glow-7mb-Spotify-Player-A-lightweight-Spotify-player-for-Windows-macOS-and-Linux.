@@ -25,7 +25,7 @@ import org.json.JSONObject
  *
  * If the :discord process dies (native abort in JNI_OnLoad, OOM, anything),
  * Android delivers binder death here. The main app stays alive and retries
- * exactly once with a different host strategy, so a single native death gets
+ * exactly once with the same live host Activity, so a single native death gets
  * one second chance. If the retry also dies, Rich Presence stays off, the
  * saved switch is turned off and Settings shows "Discord status stopped on
  * this device." with the last recorded Discord step. There is no loop; only a
@@ -46,6 +46,7 @@ object DiscordRichPresence {
         val title: String,
         val artist: String,
         val album: String,
+        val artUrl: String,
         val durationMs: Long,
         val positionMs: Long
     )
@@ -69,14 +70,12 @@ object DiscordRichPresence {
     private var runtimeOn = false
     private var transportReady = false
     private var initFailed = false
-    private var foreground = false
     private var status = DiscordPresenceProtocol.STATUS_OFF
     private var statusListener: ((String) -> Unit)? = null
     private var diagnosticsListener: ((DiscordPresenceProtocol.Diagnostics) -> Unit)? = null
     private var currentState: OutgoingState? = null
     private var lastSignIn = false
     private var lastToken = ""
-    private var strategy = 0
     private var autoRetryUsed = false
 
     private fun newConnection(attempt: Int): ServiceConnection = object : ServiceConnection {
@@ -145,7 +144,7 @@ object DiscordRichPresence {
         return startRuntime(context, 0)
     }
 
-    /** strategy 0: real host Activity that finishes at once. strategy 1: one-time retry keeps it alive. */
+    /** nextStrategy 0: first activation. 1: one-time automatic retry after a :discord death. */
     private fun startRuntime(context: Context, nextStrategy: Int): Snapshot {
         if (runtimeOn && (bound || binding)) return snapshot()
         if (initFailed) return snapshot()
@@ -154,7 +153,6 @@ object DiscordRichPresence {
         currentAttempt = attempt
         val ctx = context.applicationContext ?: context
         appContext = ctx
-        strategy = nextStrategy
         val previousStep = DiscordPresenceProtocol.readLastStep(ctx).ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().lastStep }
         val connection = newConnection(attempt)
         activeConnection = connection
@@ -162,7 +160,6 @@ object DiscordRichPresence {
         runtimeOn = true
         transportReady = false
         initFailed = false
-        foreground = true
         lastSignIn = runCatching { DiscordConnection.snapshot().signedIn }.getOrDefault(lastSignIn)
         lastToken = if (lastSignIn) runCatching { DiscordConnection.currentAccessToken() }.getOrDefault("") else ""
         setStatus(DiscordPresenceProtocol.STATUS_STARTING)
@@ -200,15 +197,10 @@ object DiscordRichPresence {
         return snapshot()
     }
 
-    /** MainActivity calls this on resume/pause/stop so no work runs hidden or with the screen off. */
-    fun setForeground(on: Boolean) {
-        if (foreground == on) return
-        foreground = on
-        if (!runtimeOn) return
-        pushCurrentState()
-    }
-
-    /** Called by PlayerController on real song or play/pause changes, and by MainActivity on resume/settings change. */
+    /**
+     * Called by PlayerController on real song or play/pause changes, and by MainActivity on resume/settings change.
+     * Rich Presence stays alive in the background, so Activity pause/stop never changes this state.
+     */
     fun onPlaybackChanged(state: PlaybackState, spotifySignedIn: Boolean) {
         if (!runtimeOn) return
         val track = state.track
@@ -218,6 +210,7 @@ object DiscordRichPresence {
             title = track?.title.orEmpty(),
             artist = track?.artist.orEmpty(),
             album = track?.album.orEmpty(),
+            artUrl = track?.artUrl.orEmpty(),
             durationMs = track?.durationMs ?: 0L,
             positionMs = state.progressMs
         )
@@ -237,34 +230,25 @@ object DiscordRichPresence {
     /** Clears any presence, asks the service to stop, unbinds it and resets runtime state. */
     fun clear() {
         autoRetryUsed = false
-        strategy = 0
         sendDeactivate()
         currentAttempt = 0
         cleanupConnection()
         runtimeOn = false
         transportReady = false
-        foreground = false
         initFailed = false
         currentState = null
         setStatus(DiscordPresenceProtocol.STATUS_SHARING_OFF)
         applyDiagnostics(DiscordPresenceProtocol.Diagnostics())
     }
 
-    /** MainActivity onDestroy: stops everything and unbinds the isolated service. */
-    fun shutdown() {
-        autoRetryUsed = false
-        strategy = 0
+    /**
+     * MainActivity onDestroy: detach only the Settings UI listeners. The bound :discord service,
+     * signed-in SDK client and transparent host Activity stay alive while the switch is on and
+     * playback is active. Presence is not cleared and the service is not unbound here.
+     */
+    fun detachUi() {
         statusListener = null
         diagnosticsListener = null
-        sendDeactivate()
-        currentAttempt = 0
-        cleanupConnection()
-        runtimeOn = false
-        transportReady = false
-        foreground = false
-        initFailed = false
-        currentState = null
-        DiscordPresenceProtocol.storeDiagnostics(DiscordPresenceProtocol.Diagnostics())
     }
 
     fun snapshot(): Snapshot = Snapshot(
@@ -309,7 +293,6 @@ object DiscordRichPresence {
             putInt(DiscordPresenceProtocol.KEY_ATTEMPT_ID, attempt)
             putLong(DiscordPresenceProtocol.KEY_APP_ID, settings.discordAppId.toLongOrNull() ?: 0L)
             putString(DiscordPresenceProtocol.KEY_PUBLIC_KEY, settings.discordPublicKey)
-            putInt(DiscordPresenceProtocol.KEY_STRATEGY, strategy)
         }
         val msg = Message.obtain(null, DiscordPresenceProtocol.MSG_ACTIVATE).apply {
             this.data = data
@@ -350,12 +333,12 @@ object DiscordRichPresence {
         // playback snapshot; otherwise the service briefly says nothing is playing.
         val st = currentState ?: return
         val data = Bundle().apply {
-            putBoolean(DiscordPresenceProtocol.KEY_VISIBLE, foreground)
             putBoolean(DiscordPresenceProtocol.KEY_HAS_TRACK, st.hasTrack)
             putBoolean(DiscordPresenceProtocol.KEY_PLAYING, st.playing)
             putString(DiscordPresenceProtocol.KEY_TITLE, st.title.take(300))
             putString(DiscordPresenceProtocol.KEY_ARTIST, st.artist.take(300))
             putString(DiscordPresenceProtocol.KEY_ALBUM, st.album.take(300))
+            putString(DiscordPresenceProtocol.KEY_ART_URL, st.artUrl.take(400))
             putLong(DiscordPresenceProtocol.KEY_DURATION_MS, st.durationMs.coerceAtLeast(0L))
             putLong(DiscordPresenceProtocol.KEY_POSITION_MS, st.positionMs.coerceAtLeast(0L))
         }
@@ -439,7 +422,6 @@ object DiscordRichPresence {
         currentAttempt = 0
         runtimeOn = false
         transportReady = false
-        foreground = false
         initFailed = false
         cleanupConnection()
         if (canRetry && ctx != null) {
@@ -456,7 +438,7 @@ object DiscordRichPresence {
             AppState.discordInitFailed = false
             AppState.discordStopped = false
             AppState.notifyChanged()
-            // One automatic retry only, with a different host strategy (keep host Activity alive).
+            // One automatic retry only; the host Activity stays alive for both activations.
             startRuntime(ctx, 1)
             return
         }
@@ -484,7 +466,6 @@ object DiscordRichPresence {
         currentAttempt = 0
         runtimeOn = false
         transportReady = false
-        foreground = false
         initFailed = true
         cleanupConnection()
         setStatus(text)

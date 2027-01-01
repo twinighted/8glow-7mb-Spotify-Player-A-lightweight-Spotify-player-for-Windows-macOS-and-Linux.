@@ -29,7 +29,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.7.5";
+const VERSION: &str = "0.2.7.6";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -2095,18 +2095,21 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
     state: JString<'l>,
     start_sec: jlong,
     end_sec: jlong,
+    large_image: JString<'l>,
     gen: jint,
 ) -> jstring {
     ffi(&mut env, |env| {
         let name = jstring_arg(env, &name);
         let details = jstring_arg(env, &details);
         let state = jstring_arg(env, &state);
+        let large_image = jstring_arg(env, &large_image);
         discord::update(
             &name,
             &details,
             &state,
             start_sec.max(0) as u64,
             end_sec.max(0) as u64,
+            &large_image,
             gen.max(0) as u64,
         )
     })
