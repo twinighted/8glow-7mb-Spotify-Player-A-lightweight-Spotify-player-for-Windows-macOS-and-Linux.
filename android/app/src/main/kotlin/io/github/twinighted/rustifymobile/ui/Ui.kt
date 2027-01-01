@@ -21,6 +21,18 @@ object Ui {
 
     private var cachedFont: Typeface? = null
 
+    /** Text size choice for Settings and list labels: 0.9 (small), 1.0 (normal), 1.12 (large). */
+    @Volatile
+    var textScale: Float = 1f
+
+    fun applyTextScale(size: String) {
+        textScale = when (size) {
+            "small" -> 0.90f
+            "large" -> 1.12f
+            else -> 1f
+        }
+    }
+
     fun font(context: Context): Typeface {
         cachedFont?.let { return it }
         val tf = context.applicationContext.resources.getFont(io.github.twinighted.rustifymobile.R.font.fredoka_one)
@@ -79,6 +91,23 @@ object Ui {
         PulseTextView(context).apply {
             this.text = text
             typeface = font(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp * textScale)
+            setTextColor(withAlpha(color, alpha))
+            includeFontPadding = false
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            reservePulseRoom = true
+        }
+
+    /**
+     * Label with the original sizing and no pulse-room inset. Used only for the
+     * lyrics status note so the lyrics sheet stays exactly as it was.
+     */
+    fun plainLabel(context: Context, text: CharSequence, sizeSp: Float, color: Int, alpha: Float = 1f): TextView =
+        PulseTextView(context).apply {
+            this.text = text
+            typeface = font(context)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
             setTextColor(withAlpha(color, alpha))
             includeFontPadding = false
@@ -91,7 +120,7 @@ object Ui {
     fun glassInput(context: Context, hint: String): android.widget.EditText =
         android.widget.EditText(context).apply {
             typeface = font(context)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textScale)
             setTextColor(WHITE)
             setHintTextColor(withAlpha(WHITE, 0.5f))
             this.hint = hint
@@ -113,22 +142,67 @@ object Ui {
             setPadding(px, py, px, py)
         }
 
-    /** Plain TextView that also pulses with the beat when All-text pulse is on. */
-    fun pulseableText(context: Context): TextView = PulseTextView(context)
+    /**
+     * Plain TextView that also pulses with the beat when All-text pulse is on.
+     * `guard` adds pulse room on the left and right so a pulsing label never
+     * gets clipped by its parent. Lyrics call this without `guard` so their
+     * layout stays exactly the same.
+     */
+    fun pulseableText(context: Context, guard: Boolean = false): TextView = PulseTextView(context).apply {
+        reservePulseRoom = guard
+    }
 
     /**
      * Text label that pulses gently on the beat when Settings > Animations > All-text
      * pulse is on. It registers with the shared beat clock in a separate low-priority
      * set, so no extra redraws happen while the setting is off.
+     *
+     * With `reservePulseRoom` on, the label keeps a small left/right inset. Scaling
+     * happens around the label centre and the largest pulse stays inside the label
+     * bounds, so glyphs never clip at the left or right edge.
      */
     private class PulseTextView(context: Context) : TextView(context) {
+        var reservePulseRoom: Boolean = false
+            set(value) {
+                if (field == value) return
+                field = value
+                applyPulseRoom()
+            }
+
+        private val pulseRoomPx: Int
+            get() = (6f * resources.displayMetrics.density + 0.5f).toInt()
+
+        init {
+            applyPulseRoom()
+        }
+
+        private fun applyPulseRoom() {
+            if (!reservePulseRoom) return
+            val room = pulseRoomPx
+            val l = maxOf(paddingLeft, room)
+            val r = maxOf(paddingRight, room)
+            if (l != paddingLeft || r != paddingRight) {
+                super.setPadding(l, paddingTop, r, paddingBottom)
+            }
+        }
+
+        override fun setPadding(left: Int, top: Int, right: Int, bottom: Int) {
+            if (reservePulseRoom) {
+                val room = pulseRoomPx
+                super.setPadding(maxOf(left, room), top, maxOf(right, room), bottom)
+            } else {
+                super.setPadding(left, top, right, bottom)
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             val s = AppState.settings
             if (s.animations && s.bpmPulse && s.pulseAllText) {
                 val p = BpmPulse.value
                 if (p > 0.01f) {
                     val save = canvas.save()
-                    val k = 1f + 0.035f * p
+                    // 2.8% growth keeps the text inside the 6 dp pulse room on both sides.
+                    val k = 1f + 0.028f * p.coerceIn(0f, 1f)
                     canvas.scale(k, k, width / 2f, height / 2f)
                     super.onDraw(canvas)
                     canvas.restoreToCount(save)
@@ -258,7 +332,8 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
         val beat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
         if (beat > 0.01f) {
             val saveText = canvas.save()
-            val k = 1f + 0.035f * beat
+            // The pill already has 14 dp side padding, so this stays inside the pill.
+            val k = 1f + 0.028f * beat.coerceIn(0f, 1f)
             canvas.scale(k, k, w / 2f, h / 2f)
             super.onDraw(canvas)
             canvas.restoreToCount(saveText)

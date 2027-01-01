@@ -331,8 +331,10 @@ class MiniPlayerBar(context: Context) : View(context) {
             artistPaint.color = Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f * textBeat), 0.68f + 0.22f * textBeat)
             val saveText = if (textBeat > 0.01f) {
                 canvas.save().also {
-                    val k = 1f + 0.035f * textBeat
-                    canvas.scale(k, k, textLeft, pill.centerY())
+                    // Scale around the centre of the text column with the same small 2.8%
+                    // pulse as other labels, so glyphs stay clear of the thumb and controls.
+                    val k = 1f + 0.028f * textBeat
+                    canvas.scale(k, k, textLeft + maxW / 2f, pill.centerY())
                 }
             } else 0
             canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
@@ -430,7 +432,7 @@ class MiniPlayerBar(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this)
+        BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail }
         EffectSurfaces.register(this)
     }
 

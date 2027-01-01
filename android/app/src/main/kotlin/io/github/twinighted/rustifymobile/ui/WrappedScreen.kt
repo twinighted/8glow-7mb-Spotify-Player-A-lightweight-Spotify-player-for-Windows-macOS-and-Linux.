@@ -470,7 +470,7 @@ private class WrappedGraphView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this)
+        BpmPulse.register(this) { AppState.settings.pulseAllText }
     }
 
     override fun onDetachedFromWindow() {

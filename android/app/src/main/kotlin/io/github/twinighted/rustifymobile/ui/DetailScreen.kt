@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.MainActivity
+import io.github.twinighted.rustifymobile.core.BulkDownloadState
 import io.github.twinighted.rustifymobile.core.DetailData
 import io.github.twinighted.rustifymobile.core.Playlist
 import io.github.twinighted.rustifymobile.core.Repo
@@ -34,6 +35,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
     private var addSearchSeq = 0
     private var addPanel: LinearLayout? = null
     private var addPanelMessage: TextView? = null
+    private var bulkInfo: TextView? = null
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
@@ -94,6 +96,38 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         }
     }
 
+    /** Short status line under the Download all button. */
+    private fun bulkInfoText(d: DetailData, pageKey: String, missingCount: Int, estBytes: Long, state: BulkDownloadState, otherRunning: Boolean): String {
+        val mine = state.key == pageKey
+        return when {
+            state.running && mine -> "Skipping songs already on this phone. ${state.done} of ${state.total} done · total about ${formatSize(state.bytes)}."
+            otherRunning -> "Another page is downloading its songs. This button unlocks when it finishes."
+            mine && state.total > 0 && state.saved + state.failed > 0 -> "Downloaded ${state.saved} of ${state.total} songs" + (if (state.failed > 0) ", ${state.failed} failed" else "") + " · about ${formatSize(state.bytes)}."
+            missingCount > 0 -> "$missingCount of ${d.tracks.size} songs not downloaded yet · about ${formatSize(estBytes)} at 160 kbps. Songs already on this phone are skipped."
+            else -> "Every song here is already saved on this phone."
+        }
+    }
+
+    /** Updates only the status line during a Download all job (no full page rebuild). */
+    private fun updateBulkInfo(d: DetailData, pageKey: String, estBytes: Long, state: BulkDownloadState) {
+        val view = bulkInfo ?: return
+        val missingCount = d.tracks.count { it.id !in Repo.app.store.downloadIds }
+        view.text = bulkInfoText(d, pageKey, missingCount, estBytes, state, otherRunning = false)
+    }
+
+    /** Re-renders an open detail page when the Settings text size changes. */
+    fun refreshTextSize() {
+        if (visibility == View.VISIBLE) lastData?.let { render(it) }
+    }
+
+    /** Compact size label for the estimated download total (160 kbps Ogg). */
+    private fun formatSize(bytes: Long): String = when {
+        bytes >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
+        bytes >= 1_000_000L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1_000_000.0)
+        bytes >= 1_000L -> "${(bytes + 500L) / 1_000L} KB"
+        else -> "$bytes B"
+    }
+
     /** Re-renders an open detail page when the playing song's colour changes. */
     fun applyLookAccent(color: Int) {
         if (accent == color) return
@@ -118,7 +152,7 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
         lpArt.topMargin = (6f * dm).toInt()
         content.addView(artBox, lpArt)
 
-        val title = Ui.pulseableText(context).apply {
+        val title = Ui.pulseableText(context, guard = true).apply {
             text = d.title
             typeface = Ui.font(context)
             textSize = 24f
@@ -180,6 +214,64 @@ class DetailScreen(context: Context, private val activity: MainActivity) : Frame
             val lpRow = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lpRow.topMargin = (8f * dm).toInt()
             content.addView(btnRow, lpRow)
+
+            if (d.kind == "playlist" || d.kind == "album") {
+                val pageKey = "${d.kind}:${d.id}"
+                val downloadedIds = Repo.app.store.downloadIds
+                val missing = d.tracks.filter { it.id !in downloadedIds }
+                // 160 kbps Ogg is about 20 bytes per millisecond of audio.
+                val estBytes = missing.sumOf { it.durationMs.coerceAtLeast(0L) * 20L }
+                val repoState = Repo.bulkDownloadState()
+                val state = if (repoState.key == pageKey) repoState else BulkDownloadState(key = pageKey)
+                val runningMine = state.running && state.key == pageKey
+                val otherRunning = repoState.running && repoState.key != pageKey
+                val dlAll = GlassButton(context).apply {
+                    val label = when {
+                        runningMine -> "Downloading ${state.done} of ${state.total}…"
+                        otherRunning -> "Download in progress on another page"
+                        missing.isEmpty() && d.tracks.isNotEmpty() -> "All songs downloaded"
+                        else -> "Download all · ${formatSize(estBytes)} est."
+                    }
+                    configure("download", label, 46f, runningMine, accent, 18f)
+                    textSp = 13.5f
+                    isEnabled = !repoState.running && missing.isNotEmpty()
+                    alpha = if (repoState.running || missing.isNotEmpty()) 1f else 0.6f
+                    contentDescription = if (missing.isEmpty()) "All songs on ${d.title} are downloaded" else "Download ${missing.size} missing songs on ${d.title}, about ${formatSize(estBytes)}"
+                    action = {
+                        if (!repoState.running && missing.isNotEmpty()) {
+                            val started = Repo.startBulkDownload(pageKey, d.tracks, estBytes, onUpdate = { st ->
+                                if (lastKind == d.kind && lastData?.id == d.id) updateBulkInfo(d, pageKey, estBytes, st)
+                            }, onDone = { st ->
+                                if (isAttachedToWindow) {
+                                    if (lastKind == d.kind && lastData?.id == d.id) {
+                                        val msg = when {
+                                            st.failed > 0 -> "Downloaded ${st.saved} songs, ${st.failed} failed"
+                                            st.saved > 0 -> "Downloaded ${st.saved} songs"
+                                            else -> "All songs were already downloaded"
+                                        }
+                                        activity.toast(msg)
+                                    }
+                                    // Always rebuild the open page so a job that ran while the user
+                                    // moved to another playlist/album unlocks that page's button too.
+                                    lastData?.let { render(it) }
+                                }
+                            })
+                            if (started) render(d)
+                        }
+                    }
+                }
+                val lpAll = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lpAll.topMargin = (8f * dm).toInt()
+                content.addView(dlAll, lpAll)
+                val infoView = Ui.label(context, bulkInfoText(d, pageKey, missing.size, estBytes, state, otherRunning), 12.5f, Color.WHITE, 0.66f).apply {
+                    maxLines = 3
+                    ellipsize = null
+                    val p = (6f * dm).toInt()
+                    setPadding(p, (5f * dm).toInt(), p, 0)
+                }
+                bulkInfo = infoView
+                content.addView(infoView)
+            }
 
             if (d.kind == "playlist" && addPanelOpen) {
                 content.addView(buildAddPanel(d))

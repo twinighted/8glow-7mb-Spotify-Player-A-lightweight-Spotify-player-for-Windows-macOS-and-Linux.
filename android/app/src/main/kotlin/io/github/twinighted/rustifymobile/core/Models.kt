@@ -129,6 +129,20 @@ data class Settings(
     val customColor: String = "#FF5FA2",
     /** Brightness of button and card outlines (0..1). */
     val outlineOpacity: Float = 0.55f,
+    /** Dark veil over the player cover backdrop and page wash (0..1, 0.5 = default). */
+    val backdropDim: Float = 0.5f,
+    /** Hide the glass bubble behind the selected bottom tab. */
+    val tabBubbleTransparent: Boolean = false,
+    /** Restore the last song, queue and position on app open. */
+    val resumeLast: Boolean = false,
+    /** Double tap the player cover's left or right side to seek. */
+    val doubleTapSeek: Boolean = false,
+    /** Seconds jumped by a double tap: 5, 10, 15 or 30. */
+    val doubleTapSeekSeconds: Int = 10,
+    /** Text size for Settings and list text: "small", "normal" or "large". */
+    val textSize: String = "normal",
+    /** Share the playing song through the optional Discord Social SDK transport. */
+    val discordPresence: Boolean = false,
     val pulseLyrics: Boolean = true,
     val pulseAllText: Boolean = false,
     val pulseThumbnail: Boolean = true,

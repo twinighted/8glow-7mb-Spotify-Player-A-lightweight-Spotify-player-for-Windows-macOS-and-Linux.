@@ -40,8 +40,18 @@ object ImageLoader {
         prefs = context.applicationContext.getSharedPreferences("rustify_palettes", Context.MODE_PRIVATE)
     }
 
-    fun clearMemory() {
-        memory.evictAll()
+    /**
+     * Evicts cached artwork when Android reports memory pressure. The LRU only
+     * holds bitmaps that are not needed right now, and eviction never recycles a
+     * bitmap that a visible view might still draw (the GC frees it safely).
+     */
+    @Suppress("DEPRECATION")
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            memory.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            memory.trimToSize(memory.size() / 2)
+        }
     }
 
     /** Clears all in-memory and on-disk artwork plus the saved song palettes. Returns freed bytes. */

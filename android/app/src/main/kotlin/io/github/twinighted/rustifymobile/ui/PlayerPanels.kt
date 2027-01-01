@@ -335,7 +335,7 @@ class LyricsPanel(
             val p = (14f * dm).toInt()
             setPadding(p, p, p, p)
         }
-        col.addView(Ui.label(context, message, 15f, Color.WHITE, 0.75f).apply {
+        col.addView(Ui.plainLabel(context, message, 15f, Color.WHITE, 0.75f).apply {
             gravity = Gravity.CENTER
             maxLines = 3
         })
@@ -381,7 +381,7 @@ class LyricsPanel(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this)
+        BpmPulse.register(this) { AppState.settings.pulseLyrics }
     }
 
     override fun onDetachedFromWindow() {
@@ -605,14 +605,38 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
         column.setPadding(pad, pad, pad, pad)
         column.addView(sectionLabel("NOW PLAYING"))
         column.addView(PanelUi.trackRow(context, current, accent) { controller.togglePlay() })
-        column.addView(sectionLabel(if (upcoming.isEmpty()) "NEXT UP · EMPTY" else "NEXT UP · ${upcoming.size} SONGS"))
+        val totalLeftMs = upcoming.sumOf { it.durationMs.coerceAtLeast(0L) }
+        val nextTitle = if (upcoming.isEmpty()) "NEXT UP · EMPTY"
+            else "NEXT UP · ${upcoming.size} ${if (upcoming.size == 1) "SONG" else "SONGS"} · ${formatLeft(totalLeftMs)} LEFT"
         if (upcoming.isEmpty()) {
+            column.addView(sectionLabel(nextTitle))
             val hint = Ui.label(context, "Start a DJ mix or play a playlist to add more songs.", 13f, Color.WHITE, 0.62f).apply {
                 setPadding(pad, pad, pad, pad)
                 maxLines = 2
             }
             column.addView(hint)
         } else {
+            val headerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val nextLabel = Ui.label(context, nextTitle, 11f, Color.WHITE, 0.6f).apply {
+                letterSpacing = 0.08f
+                maxLines = 2
+                ellipsize = null
+                val p = (8f * dm).toInt()
+                setPadding(p, (10f * dm).toInt(), p, (4f * dm).toInt())
+            }
+            headerRow.addView(nextLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val clearBtn = GlassButton(context).apply {
+                configure("close", null, 34f, false, accent, 14f)
+                contentDescription = "Clear up next without stopping the current song"
+                action = { controller.clearUpcoming() }
+            }
+            val lpClear = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lpClear.rightMargin = (4f * dm).toInt()
+            headerRow.addView(clearBtn, lpClear)
+            column.addView(headerRow)
             val list = ArrayList(upcoming)
             for ((i, t) in list.withIndex()) {
                 val row = LinearLayout(context).apply {
@@ -647,6 +671,16 @@ class QueuePanel(context: Context, private val controller: PlayerController) : S
                 column.addView(row)
             }
         }
+    }
+
+    /** Total time left in the queue as a short label such as "12 min" or "1 h 05 min". */
+    private fun formatLeft(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val totalMin = (totalSec + 30L) / 60L
+        if (totalMin <= 0L) return "<1 min"
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        return if (h > 0L) "$h h ${m.toString().padStart(2, '0')} min" else "$totalMin min"
     }
 
     /** Rows can swap only inside the same source group (user queue, context or autoplay) and never with a pinned row. */

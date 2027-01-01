@@ -230,6 +230,16 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
         return hscroll
     }
 
+    /** Chip row that wraps onto more lines so no chip is ever cut off at the right edge. */
+    protected fun wrapChipRow(chips: List<GlassButton>): View {
+        val flow = ChipFlowLayout(context).apply {
+            val v = (4f * dm).toInt()
+            setPadding(0, v, 0, v)
+        }
+        for (c in chips) flow.addView(c)
+        return flow
+    }
+
     protected fun spacer(heightDp: Int): View = View(context).apply {
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (heightDp * dm).toInt())
     }
@@ -294,6 +304,76 @@ private class SpotifyBrandView(context: Context, accentColor: Int) : android.vie
         BpmPulse.unregister(this)
         super.onDetachedFromWindow()
     }
+}
+
+/**
+ * Small wrapping chip container: places chips left to right and starts a new
+ * line when the next chip would pass the right edge. Chips keep their measured
+ * size, so every label stays fully inside the card and the screen.
+ */
+internal class ChipFlowLayout(context: Context) : android.view.ViewGroup(context) {
+    private val gapPx = (6f * context.resources.displayMetrics.density + 0.5f).toInt()
+    private val rowGapPx = (4f * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+        val maxWidth = if (widthMode == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        val childWidthSpec = MeasureSpec.makeMeasureSpec(maxWidth.coerceAtLeast(0), MeasureSpec.AT_MOST)
+        val childHeightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        var x = 0
+        var rowHeight = 0
+        var totalHeight = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == View.GONE) continue
+            child.measure(childWidthSpec, childHeightSpec)
+            val cw = child.measuredWidth
+            val ch = child.measuredHeight
+            if (x > 0 && x + cw > maxWidth) {
+                totalHeight += rowHeight + rowGapPx
+                x = 0
+                rowHeight = 0
+            }
+            if (cw > maxWidth) {
+                // Very wide chip: constrain it to the row and let it ellipsize inside its own space.
+                child.measure(MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.EXACTLY), childHeightSpec)
+            }
+            x += child.measuredWidth + gapPx
+            rowHeight = maxOf(rowHeight, child.measuredHeight)
+        }
+        totalHeight += rowHeight
+        val w = if (widthMode == MeasureSpec.UNSPECIFIED) {
+            (x - if (childCount > 0) gapPx else 0).coerceAtLeast(0)
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec)
+        }
+        setMeasuredDimension(w, totalHeight + paddingTop + paddingBottom)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val contentLeft = paddingLeft
+        val contentRight = r - l - paddingRight
+        var x = contentLeft
+        var y = paddingTop
+        var rowHeight = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == View.GONE) continue
+            val cw = child.measuredWidth
+            val ch = child.measuredHeight
+            if (x > contentLeft && x + cw > contentRight) {
+                x = contentLeft
+                y += rowHeight + rowGapPx
+                rowHeight = 0
+            }
+            child.layout(x, y, x + cw, y + ch)
+            x += cw + gapPx
+            rowHeight = maxOf(rowHeight, ch)
+        }
+    }
+
+    override fun generateDefaultLayoutParams(): LayoutParams =
+        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 }
 
 internal fun messageCardView(

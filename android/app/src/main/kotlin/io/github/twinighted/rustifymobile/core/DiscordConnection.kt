@@ -96,6 +96,18 @@ object DiscordConnection {
         }
     }
 
+    /**
+     * In-process access token for a real Social SDK transport adapter only.
+     * The value stays in this app's private prefs; never log, copy or send it anywhere.
+     */
+    internal fun transportAccessToken(): String {
+        if (!::prefs.isInitialized) return ""
+        val token = prefs.getString("access_token", "").orEmpty()
+        val expiresAt = prefs.getLong("expires_at_ms", 0L)
+        if (token.isEmpty() || (expiresAt > 0L && System.currentTimeMillis() >= expiresAt)) return ""
+        return token
+    }
+
     fun snapshot(): Snapshot {
         if (!::prefs.isInitialized) {
             return Snapshot(false, false, false, false, false, false, "", "", lastError)
@@ -520,12 +532,12 @@ object DiscordConnection {
         val code = json?.optInt("code", 0) ?: 0
         return when {
             reply.code == 401 || err == "invalid_client" || code == 50023 || msg.contains("Invalid client id", ignoreCase = true) ->
-                "Discord rejected this Application ID (invalid client). Use a valid Discord app id with Social SDK enabled and Public Client turned on in the Discord Developer Portal."
+                "Discord rejected this Application ID (Invalid client id). In the Discord Developer Portal open your app, then: 1) OAuth2 → turn on Public Client. 2) Discord Social SDK → Getting Started → submit the form and wait until it is enabled. 3) General Information → copy the Application ID into the box above."
             err == "invalid_scope" ->
-                "Discord rejected the device sign-in scopes for this app. Enable the Social SDK and Public Client on your Discord app, or check the Application ID."
+                "Discord rejected the sign-in scopes. In the Discord Developer Portal open your app, then: 1) Discord Social SDK → Getting Started → submit the form and wait until it is enabled. 2) OAuth2 → turn on Public Client. Then tap Sign in again."
             desc.isNotEmpty() -> "Discord sign-in failed: $desc"
             msg.isNotEmpty() -> "Discord sign-in failed: $msg"
-            else -> "Discord sign-in failed (HTTP ${reply.code}). Check the Application ID, Social SDK and Public Client setting."
+            else -> "Discord sign-in failed (HTTP ${reply.code}). In the Discord Developer Portal check: Discord Social SDK → Getting Started form submitted, OAuth2 → Public Client on, and the Application ID copied from General Information."
         }
     }
 

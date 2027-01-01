@@ -162,7 +162,7 @@ class ArtView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this)
+        BpmPulse.register(this) { AppState.settings.pulseThumbnail }
     }
 
     override fun onDetachedFromWindow() {

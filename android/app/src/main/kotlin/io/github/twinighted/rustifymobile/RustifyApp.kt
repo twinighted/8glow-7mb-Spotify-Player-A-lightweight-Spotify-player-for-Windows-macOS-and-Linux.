@@ -3,8 +3,10 @@ package io.github.twinighted.rustifymobile
 import android.app.Application
 import android.os.Build
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DiscordConnection
+import io.github.twinighted.rustifymobile.core.DiscordRichPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.PlayerController
@@ -54,6 +56,8 @@ class RustifyApp : Application() {
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
+        DiscordRichPresence.init(this)
+        BeatHaptic.init(this)
         WrappedStats.init(this)
 
         if (nativeReady) {

@@ -57,6 +57,16 @@ class Store(context: Context) {
         get() = prefs.getString("recent_searches", "")?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
         set(value) = prefs.edit().putString("recent_searches", value.take(8).joinToString("\n")).apply()
 
+    /** True after Clear listening history, until a new song starts playing. */
+    var historyCleared: Boolean
+        get() = prefs.getBoolean("history_cleared", false)
+        set(value) = prefs.edit().putBoolean("history_cleared", value).apply()
+
+    /** Saved last-session playback for "Resume where you left off", as compact JSON. */
+    var resumeState: String
+        get() = prefs.getString("resume_state", "") ?: ""
+        set(value) = prefs.edit().putString("resume_state", value.take(160_000)).apply()
+
     fun addRecentSearch(q: String) {
         val query = q.trim()
         if (query.isEmpty()) return

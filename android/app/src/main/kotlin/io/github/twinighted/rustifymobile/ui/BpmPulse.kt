@@ -17,7 +17,8 @@ import java.util.WeakHashMap
  * other beat so it stays one soft tick per actual pulse.
  */
 object BpmPulse {
-    private val targets = WeakHashMap<View, Boolean>()
+    private val targets = WeakHashMap<View, () -> Boolean>()
+    private val alwaysOn: () -> Boolean = { true }
     private val textTargets = WeakHashMap<View, Boolean>()
     private val visibleRects = android.graphics.Rect()
     private var active = false
@@ -48,22 +49,31 @@ object BpmPulse {
             if (lastPulseNs == 0L || frameTimeNanos - lastPulseNs >= PULSE_INTERVAL_NS) {
                 lastPulseNs = frameTimeNanos
                 val position = provider?.invoke() ?: 0L
-                val next = pulseAt(bpm, position)
-                val old = value
-                val now = if (old == 0f && next < 0.01f) 0f else if (old > 0f && next < 0.01f) 0f else next
-                fireBeatIfNeeded(position)
-                if (now != old) {
-                    value = now
+                // Visual pulse work runs only when the visual pulse switches are on.
+                // With only Haptic pulse on, the clock still ticks but no view is redrawn.
+                val visual = AppState.settings.animations && AppState.settings.bpmPulse
+                if (visual) {
+                    val next = pulseAt(bpm, position)
+                    val old = value
+                    val now = if (old == 0f && next < 0.01f) 0f else if (old > 0f && next < 0.01f) 0f else next
+                    if (now != old) {
+                        value = now
+                        invalidateTargets()
+                    }
+                } else if (value != 0f) {
+                    value = 0f
                     invalidateTargets()
                 }
+                fireBeatIfNeeded(position)
             }
             choreographer.postFrameCallback(this)
         }
     }
 
-    /** Fires the optional haptic tick only on a real new beat while playing. */
+    /** Fires the optional haptic tick only on a real new beat while playing and enabled. */
     private fun fireBeatIfNeeded(positionMs: Long) {
         if (!active || !AppState.settings.pulseHaptic) return
+        if (!io.github.twinighted.rustifymobile.core.BeatHaptic.available()) return
         val beatMs = 60_000.0 / bpm.toDouble()
         val index = Math.floor(positionMs.coerceAtLeast(0L).toDouble() / beatMs).toLong()
         if (index == lastBeatIndex) return
@@ -79,8 +89,9 @@ object BpmPulse {
         runCatching { onBeat?.invoke() }
     }
 
-    fun register(view: View) {
-        synchronized(targets) { targets[view] = true }
+    /** Registers a view; `gate` lets a view skip redraws while its own pulse switch is off. */
+    fun register(view: View, gate: (() -> Boolean)? = null) {
+        synchronized(targets) { targets[view] = gate ?: alwaysOn }
     }
 
     fun unregister(view: View) {
@@ -128,6 +139,7 @@ object BpmPulse {
     /** Stops all callbacks and clears the glow on every attached glass view. */
     fun stop() {
         if (!active && !posted && value == 0f) return
+        runCatching { io.github.twinighted.rustifymobile.core.BeatHaptic.cancel() }
         active = false
         lastPulseNs = 0L
         lastBeatIndex = -1L
@@ -137,14 +149,15 @@ object BpmPulse {
             posted = false
             choreographer.removeFrameCallback(frame)
         }
-        invalidateTargets()
+        invalidateTargets(forceAll = true)
     }
 
-    private fun invalidateTargets() {
+    private fun invalidateTargets(forceAll: Boolean = false) {
         // Skip views that are detached, hidden or scrolled off-screen so no button or
         // label keeps drawing frames outside the visible window.
         synchronized(targets) {
-            for (v in targets.keys) {
+            for ((v, gate) in targets) {
+                if (!forceAll && !gate()) continue
                 if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
             }
         }

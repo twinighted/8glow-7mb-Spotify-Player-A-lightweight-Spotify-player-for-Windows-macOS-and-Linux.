@@ -3,11 +3,48 @@
 Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles login, playback, downloads, lyrics, settings, the Spotify catalog and playback events, and a small Kotlin shell draws the UI with Android platform views only (no Java, no WebView, no AndroidX, no third-party libraries).
 
 - APK: `android-out/rustify-mobile-0.2.6-arm64-v8a.apk`
-- Size: 22,807,950 bytes
-- SHA-256: `d2d6181c81b4415a48ac9a52974aa5d376e056f9c4d9f77794d590b662cf2311`
+- Size: 22,866,594 bytes
+- SHA-256: `c5b1f7cbfd4baeab898195b385103b323f899b0cb91636988b36742b4364af28`
 - Package: `io.github.twinighted.rustifymobile`, version `0.2.6` (20600)
 - Android 13+ (minSdk 33), target SDK 36, arm64-v8a
 - Signing certificate SHA-256: `5879b963ddd328482c7ee9d14d55cf2d72ba007df8fc6ccbd871f60960a5d5c5` (CN=Rustify Mobile, O=twinighted, C=IN)
+
+## Bug fix, QoL and optimisation round (2026-01-01)
+
+### Bug fixes
+- **Haptic pulse (A1)**: the manifest now declares `VIBRATE`. `BeatHaptic` gets the vibrator through `VibratorManager` on Android 12+ (Android 16 included) with an older-release fallback, and plays one short `VibrationEffect` one-shot tick (16 ms, amplitude 110 when the motor supports amplitude control, otherwise the system default amplitude). The shared beat clock starts when Haptic pulse is on even with visual pulses off, the tick runs on the main thread from that clock, and it is cancelled and the clock stopped on pause, hide, screen off and when the toggle is off. Off by default. The Settings row says plainly when the phone reports no usable vibrator and the disabled switch ignores taps.
+- **Text clipping (A2)**: pulse-able labels now reserve 6 dp on the left and right and scale around the label centre by at most 2.8%, so glyphs stay inside their own bounds with text pulse on or off. Glass buttons use the same 2.8% text scale, and the detail title and setup guide labels use the guarded text view. Lyrics keep their own text view untouched.
+- **Bottom dock glass circle (A3)**: `GlassTabBar` now has one source of truth for the bubble position. It places the bubble under the active tab on first layout (including the width-0 pass), on size or configuration changes, when tabs are hidden or renamed, in RTL and with Hide tab labels on. Taps slide from the current position (the old code pre-mutated the selection, which made the host snap the bubble), the idle drift no longer resets it to x 0, and the accessibility click path slides too. The bubble is clamped to the bar and snaps to its target whenever no animation is running.
+- **Weather & Effects chips (A4)**: the effect chips use a wrapping `ChipFlowLayout`, so Off, Sakura, Rain, Stars, Wind, Snow and Fireflies flow onto extra lines and the last chip is always fully visible.
+
+### New setting
+- **Tab glass circle (B)**: Bottom bar now has a Glass / Transparent choice row with a short explanation, saved as `tab_bubble_transparent`. Transparent hides the bubble (and its glow, sheen and rim) in every tab state; the active icon and label are drawn at full opacity in a lighter mix of the accent colour with a soft glow circle, so the selected tab stays readable with the same tap area.
+
+### Discord connectivity (C)
+- Verified that Discord's Social SDK binaries are **not** available for anonymous download: the Android SDK ships as `discord_partner_sdk.aar` (containing `libdiscord_partner_sdk.so` for arm64-v8a) from **Discord Developer Portal → your app → Discord Social SDK → Getting Started** (submit the form) **→ Downloads**. The Social SDK Terms forbid redistributing it and there is no public Maven artifact. No public REST or OAuth endpoint can set a user's Listening status (`activities.write` is "not currently available for apps"; `rpc.activities.write` is approved partners only). The default app id `1588358877445882008` returns `{"message": "Invalid client id", "code": 50023}` from Discord's device-authorize endpoint (tested live), so sign-in needs your own enabled app id.
+- Both paste boxes (Application ID and Public Key) stay. Error text now names the exact Developer Portal clicks: OAuth2 → Public Client on, Discord Social SDK → Getting Started form submitted, General Information → copy the Application ID.
+- Prepared behind the SDK: `DiscordConnection` already performs the real device flow with `openid sdk.social_layer_presence`, keeps tokens only in this phone's private storage, uses HTTPS only, never logs tokens, stops all polling hidden/screen off, and has an internal `transportAccessToken()` accessor for an in-app adapter. `DiscordRichPresence` is initialised at app start, detects `com.discord.socialsdk.DiscordSocialSdkInit` plus `libdiscord_partner_sdk.so` at runtime, registers the Activity with the SDK engine when present, and calls a `Transport` only on song change or play/pause change (never on a timer, never hidden). Settings has a "Share playing song (Rich Presence)" switch that stays disabled and honest until a transport is compiled in, plus a status row that never shows a fake status. `docs/DISCORD-RICH-PRESENCE.md` lists the exact portal steps, the C/JNI bridge calls and the two-line AAR drop-in.
+
+### QoL settings and features (D)
+1. **Settings search**: a field at the top filters Settings rows by row name and explanation (card titles match whole cards); a short "No settings match" line appears when nothing matches.
+2. **Resume where you left off** (off): saves the song, up to 100 queue songs and position on real playback changes, seek, pause and app hide (only while the toggle is on). On app open it restores the queue and position, paused, once per process, with a verified toast.
+3. **Double tap to seek** (off): double tap the left or right half of the full-player cover to jump back/forward 5, 10, 15 or 30 s; a small pill shows "−N s" or "+N s" on the tapped side.
+4. **Queue info**: the queue panel header shows the song count and total time left, and a small X clears "up next" without stopping the current song. Native `ClearUpcoming` clears the user queue, later context songs and autoplay tail, cancels pending autoplay/Mix and turns repeat-all off so up next really stays empty; Previous history is kept.
+5. **Download all**: playlist and album pages have a "Download all" button that queues every song not on disk yet, shows progress and total estimated size (160 kbps ≈ 20 bytes/ms), skips songs already downloaded and states when all are saved. One job runs at a time, owned by `Repo`, so moving pages cannot start a second job or corrupt progress.
+6. **Backdrop dim**: Appearance slider (50% = the original look) applied to the full-player cover backdrop veil and bitmap plus the song colour wash.
+7. **Clear listening history**: Settings row with a short confirm clears local recently played (hidden until a new song plays) and recent searches; downloads and Wrapped are untouched; the row says Spotify's own account history is not deleted.
+8. **Text size**: Small / Normal / Large choice (0.90 / 1.00 / 1.12) applied to Settings, list rows, detail pages, setup guide, player labels and inputs; lyrics and tab-bar drawing sizes stay unchanged; screens rebuild on change and at cold start.
+
+### Optimisations (E)
+- Beat pulse clock only invalidates registered visible views (pulse text targets only while All-text pulse is on), does no visual work when the pulse switches are off, and stops completely when paused, hidden, screen off or no tempo.
+- Weather/effects update and draw at about 30 fps while Android battery saver is on (checked at most once a second) and still stop fully when paused/hidden.
+- Wrapped stats accrue playing time in memory on ticks; disk writes happen only on a new play (song change), pause/stop and app hide.
+- Cover art is decoded only at the size the view shows (RGB_565 with `inSampleSize`), the blurred backdrop keeps its cached 96 px bitmap, and the in-memory LRU halves on `TRIM_MEMORY_RUNNING_LOW` and clears on `TRIM_MEMORY_COMPLETE` without recycling bitmaps that visible views may still draw.
+- Removed an unused colour resource, a duplicate low-memory trim path and a dead Wrapped write-timer field; nothing starts periodic jobs, alarms or network calls while idle (all existing idle rules unchanged).
+
+### Build and limits
+- Rust host tests: 24 passed (`cargo test --no-default-features`). Kotlin release compile: BUILD SUCCESSFUL.
+- Not runtime-tested here: no phone/emulator, Spotify account or Discord app is available in this cloud build. Haptic, tab slide, text clipping, Settings search, resume, double-tap seek, queue clear, download all, backdrop dim, history clear, text size, battery saver weather, Wrapped batching and all 0% CPU states need a real phone check.
 
 ## Follow-up round
 

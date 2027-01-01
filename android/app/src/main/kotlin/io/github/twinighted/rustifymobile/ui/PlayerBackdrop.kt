@@ -16,6 +16,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.SongPalette
 import io.github.twinighted.rustifymobile.core.Track
+import kotlin.math.roundToInt
 
 /**
  * Full-screen player backdrop: the playing song's own cover art stretched edge
@@ -38,6 +39,7 @@ class PlayerBackdropView(context: Context) : View(context) {
     private var cachedSec = 0
     private var cachedBase = 0
     private var cachedGlass = -1f
+    private var cachedDim = -1f
     private var base: LinearGradient? = null
     private var mist: LinearGradient? = null
     private var glowTop: RadialGradient? = null
@@ -173,7 +175,12 @@ class PlayerBackdropView(context: Context) : View(context) {
     }
 
     private fun buildShaders(w: Int, h: Int) {
-        val glass = AppState.settings.glassOpacity.coerceIn(0f, 0.8f)
+        val settings = AppState.settings
+        val glass = settings.glassOpacity.coerceIn(0f, 0.8f)
+        val dim = settings.backdropDim.coerceIn(0f, 1f)
+        // 50% is the original look; lower keeps the backdrop brighter, higher darker.
+        val dimK = 0.42f + dim * 1.16f
+        fun dimmed(alpha: Float): Float = (alpha * dimK).coerceIn(0f, 1f)
         val strength = (0.42f + glass * 0.62f).coerceIn(0.38f, 0.92f)
         val dom = wash.dom
         val sec = wash.sec
@@ -182,11 +189,11 @@ class PlayerBackdropView(context: Context) : View(context) {
         base = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
             intArrayOf(
-                Ui.withAlpha(Ui.mix(b, dom, 0.20f), (0.14f + 0.10f * strength).coerceIn(0.14f, 0.24f)),
-                Ui.withAlpha(b, (0.32f + 0.16f * strength).coerceIn(0.32f, 0.46f)),
-                Ui.withAlpha(Ui.darken(b, 0.45f), (0.62f + 0.10f * strength).coerceIn(0.62f, 0.72f)),
-                Ui.withAlpha(Ui.darken(b, 0.72f), 0.88f),
-                Ui.withAlpha(Color.BLACK, 0.96f)
+                Ui.withAlpha(Ui.mix(b, dom, 0.20f), dimmed((0.14f + 0.10f * strength).coerceIn(0.14f, 0.24f))),
+                Ui.withAlpha(b, dimmed((0.32f + 0.16f * strength).coerceIn(0.32f, 0.46f))),
+                Ui.withAlpha(Ui.darken(b, 0.45f), dimmed((0.62f + 0.10f * strength).coerceIn(0.62f, 0.72f))),
+                Ui.withAlpha(Ui.darken(b, 0.72f), dimmed(0.88f)),
+                Ui.withAlpha(Color.BLACK, dimmed(0.96f))
             ),
             floatArrayOf(0f, 0.28f, 0.56f, 0.80f, 1f), Shader.TileMode.CLAMP
         )
@@ -223,14 +230,14 @@ class PlayerBackdropView(context: Context) : View(context) {
             0f, 0f, 0f, h.toFloat(),
             intArrayOf(
                 Color.TRANSPARENT,
-                Ui.withAlpha(Color.BLACK, 0.06f),
-                Ui.withAlpha(Color.BLACK, (0.22f + 0.10f * strength).coerceIn(0.22f, 0.30f)),
-                Ui.withAlpha(Color.BLACK, (0.44f + 0.14f * strength).coerceIn(0.44f, 0.55f)),
-                Ui.withAlpha(Color.BLACK, 0.84f)
+                Ui.withAlpha(Color.BLACK, dimmed(0.06f)),
+                Ui.withAlpha(Color.BLACK, dimmed((0.22f + 0.10f * strength).coerceIn(0.22f, 0.30f))),
+                Ui.withAlpha(Color.BLACK, dimmed((0.44f + 0.14f * strength).coerceIn(0.44f, 0.55f))),
+                Ui.withAlpha(Color.BLACK, dimmed(0.84f))
             ),
             floatArrayOf(0f, 0.42f, 0.66f, 0.84f, 1f), Shader.TileMode.CLAMP
         )
-        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass
+        cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass; cachedDim = dim
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -238,7 +245,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         val h = height
         if (w <= 0 || h <= 0) return
         val glass = AppState.settings.glassOpacity
-        if (base == null || cachedW != w || cachedH != h || cachedDom != wash.dom || cachedSec != wash.sec || cachedBase != wash.base || cachedGlass != glass) {
+        val dim = AppState.settings.backdropDim.coerceIn(0f, 1f)
+        if (base == null || cachedW != w || cachedH != h || cachedDom != wash.dom || cachedSec != wash.sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim) {
             buildShaders(w, h)
         }
         canvas.drawColor(Color.BLACK)
@@ -251,7 +259,7 @@ class PlayerBackdropView(context: Context) : View(context) {
             val dw = bmp.width * scale
             val dh = bmp.height * scale
             dst.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
-            bitmapPaint.alpha = 218
+            bitmapPaint.alpha = ((218f * (0.42f + dim * 1.16f)).coerceIn(40f, 255f)).roundToInt()
             canvas.drawBitmap(bmp, null, dst, bitmapPaint)
             bitmapPaint.alpha = 255
         }

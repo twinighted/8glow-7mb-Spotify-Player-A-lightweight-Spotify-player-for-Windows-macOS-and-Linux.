@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -22,8 +21,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DiscordConnection
+import io.github.twinighted.rustifymobile.core.DiscordRichPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Native
@@ -79,6 +80,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var imeBottom = 0
     private var chromeVisible = true
     private var resumed = false
+    private val resumeTick = Runnable { maybeRestoreResume() }
     private var splash: SplashView? = null
     private var overlay: FrameLayout? = null
     private var snackbar: TextView? = null
@@ -110,6 +112,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onCreate(savedInstanceState)
         app = application as RustifyApp
         Repo.app = app
+        DiscordRichPresence.attachActivity(this)
         setupWindow()
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
         AppState.addListener(settingsListener)
@@ -286,9 +289,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         root.addView(wrapped, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         BpmPulse.onBeat = {
-            if (resumed && AppState.settings.pulseHaptic) {
-                runCatching { root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-            }
+            // Direct Vibrator tick on the main thread; no view haptic feedback is used,
+            // so it works even when touch feedback is off on the phone.
+            if (resumed && AppState.settings.pulseHaptic) BeatHaptic.tick()
         }
         root.viewTreeObserver.addOnScrollChangedListener { onScrollActivity() }
 
@@ -430,6 +433,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         showSnack("Signed in · music plays on this phone")
         // The starter guide opens once after the first sign-in and never changes settings.
         if (!AppState.settings.setupGuideDone) main.post { showSetupGuide() }
+        main.removeCallbacks(resumeTick)
+        main.postDelayed(resumeTick, 400L)
     }
 
     fun openDetail(kind: String, id: String) {
@@ -606,6 +611,78 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         updateWeather()
     }
 
+    /**
+     * Restores the last playing song, queue and position, paused, once per app
+     * process when "Resume where you left off" is on. No network call of its own
+     * beyond the normal playback start. The process-wide flag keeps an Activity
+     * recreation (rotation) from restoring twice.
+     */
+    private fun maybeRestoreResume() {
+        if (!resumed) return
+        if (resumeAttempted) return
+        if (!AppState.signedIn || !app.nativeReady) return
+        // Wait for the splash and login screen to finish, and never replace playback
+        // that the user already started (or that survived in this process).
+        if (splash != null || login.visibility == View.VISIBLE) return
+        if (controller.state.track != null) {
+            resumeAttempted = true
+            return
+        }
+        resumeAttempted = true
+        if (!AppState.settings.resumeLast) return
+        val raw = app.store.resumeState
+        if (raw.isBlank()) return
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val arr = root.optJSONArray("tracks") ?: return
+        val tracks = ArrayList<Track>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val uri = o.optString("uri")
+            val title = o.optString("title")
+            if (uri.isEmpty() || title.isEmpty()) continue
+            tracks.add(
+                Track(
+                    id = o.optString("id"),
+                    uri = uri,
+                    title = title,
+                    artist = o.optString("artist"),
+                    artistId = o.optString("artistId"),
+                    album = o.optString("album"),
+                    albumId = o.optString("albumId"),
+                    artUrl = o.optString("artUrl"),
+                    durationMs = o.optLong("durationMs")
+                )
+            )
+        }
+        val uri = root.optString("uri")
+        val idx = tracks.indexOfFirst { it.uri == uri }
+        if (idx < 0) return
+        val label = root.optString("label").ifBlank { "Queue" }
+        val ctx = root.optString("contextUri").ifBlank { null }
+        val pos = root.optLong("positionMs")
+        val wantedUri = tracks[idx].uri
+        controller.hydrateRestoredQueue(tracks, idx, label, ctx)
+        Repo.restoreResume(tracks, idx, label, ctx, pos) { ok ->
+            if (ok) {
+                controller.refreshNow()
+                main.postDelayed({ controller.refreshNow() }, 600L)
+                main.postDelayed({ controller.refreshNow() }, 1400L)
+                main.postDelayed({
+                    if (controller.state.track?.uri == wantedUri) toast("Resumed where you left off, paused")
+                }, 1500L)
+            }
+        }
+    }
+
+    /** Clears local recently played and recent searches. Downloads and Wrapped stay untouched. */
+    fun clearListeningHistory() {
+        Repo.clearListeningHistory()
+        home.reload()
+        screens[1].markDirty()
+        screens[2].markDirty()
+        toast("Listening history cleared")
+    }
+
     /** Offline mode changes what every music screen lists: refresh them from downloads only. */
     fun onOfflineModeChanged() {
         home.markDirty()
@@ -672,8 +749,22 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         return ImageLoader.accentFor(t)
     }
 
+    private var lastTextSize = ""
+
     private fun applyLook() {
         val s = AppState.settings
+        val textSizeChanged = lastTextSize != s.textSize
+        lastTextSize = s.textSize
+        Ui.applyTextScale(s.textSize)
+        if (textSizeChanged) {
+            home.markDirty()
+            screens[1].markDirty()
+            screens[2].markDirty()
+            screens[3].markDirty()
+            detail.refreshTextSize()
+            if (::player.isInitialized && player.isOpen) player.applyTextScale()
+        }
+        if (!s.discordPresence) DiscordRichPresence.clear()
         val t = controller.state.track
         val accent = currentAccent()
         if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
@@ -795,17 +886,21 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         home.onSplashFinished()
         updateBpmPulse()
         updateWeather()
+        if (AppState.signedIn) main.removeCallbacks(resumeTick)
+        main.postDelayed(resumeTick, 500L)
         if (resumed && AppState.signedIn && !AppState.settings.setupGuideDone && login.visibility != View.VISIBLE) {
             showSetupGuide()
         }
     }
 
-    /** Runs one shared beat clock only while resumed, visible, playing, enabled and a tempo is known. */
+    /** Runs one shared beat clock only while resumed, visible, playing and a tempo is known. */
     private fun updateBpmPulse() {
         val s = controller.state
+        val settings = AppState.settings
+        val visual = settings.animations && settings.bpmPulse
+        val haptic = settings.pulseHaptic && BeatHaptic.available()
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
-            AppState.settings.animations && AppState.settings.bpmPulse &&
-            s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 280f
+            (visual || haptic) && s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 280f
         if (on) {
             BpmPulse.start(s.bpm) { controller.positionMs() }
         } else {
@@ -980,6 +1075,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         Core.setForeground(true)
         DiscordConnection.setForeground(true)
         DiscordConnection.refreshIfNeeded()
+        DiscordRichPresence.setForeground(true)
+        // Re-send the current song to a real Discord transport after returning to the front.
+        DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        if (AppState.signedIn) main.removeCallbacks(resumeTick)
+        main.postDelayed(resumeTick, 700L)
         GlassMotion.setForeground(splash == null)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, 1000L)
@@ -992,10 +1092,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onPause() {
         resumed = false
+        main.removeCallbacks(resumeTick)
         refreshReset?.let { main.removeCallbacks(it) }
         applyRefreshRate(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
+        BeatHaptic.cancel()
         for (v in weatherViews) v.paused = true
         playbackDialogTicker?.let { main.removeCallbacks(it) }
         WrappedStats.flush()
@@ -1003,15 +1105,19 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
         DiscordConnection.setForeground(false)
+        DiscordRichPresence.setForeground(false)
         Core.setForeground(false)
         super.onPause()
     }
 
     override fun onStop() {
         controller.setVisible(false)
+        controller.flushResume()
         DiscordConnection.setForeground(false)
+        DiscordRichPresence.setForeground(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
+        BeatHaptic.cancel()
         for (v in weatherViews) v.paused = true
         screenBg.stopAnimations()
         login.onHostPause()
@@ -1035,11 +1141,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onDestroy()
     }
 
-    // The old trim levels are deprecated, but level >= RUNNING_LOW is still the signal to drop art.
-    @Suppress("DEPRECATION")
+    // Drops cached artwork under memory pressure (halves at RUNNING_LOW, clears at COMPLETE).
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) ImageLoader.clearMemory()
+        ImageLoader.onTrimMemory(level)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -1206,5 +1311,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         playbackDialog = null
         playbackDialogMessage = null
         playbackDialogRetry = null
+    }
+
+    companion object {
+        /** Process-wide: "Resume where you left off" runs at most once per app start. */
+        @Volatile private var resumeAttempted = false
     }
 }

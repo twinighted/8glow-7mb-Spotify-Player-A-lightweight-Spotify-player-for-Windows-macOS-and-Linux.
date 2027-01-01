@@ -6,19 +6,25 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.RustifyApp
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_APP_ID
 import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_PUBLIC_KEY
 import io.github.twinighted.rustifymobile.core.DiscordConnection
+import io.github.twinighted.rustifymobile.core.DiscordRichPresence
 import io.github.twinighted.rustifymobile.core.Repo
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -30,6 +36,9 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var watchdogText = ""
     private var logsRequested = false
     private var confirmClearCache = false
+    private var confirmClearHistory = false
+    private var searchQuery = ""
+    private var searchEmpty: TextView? = null
 
     init {
         AppState.addListener(listener)
@@ -89,6 +98,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         content.removeAllViews()
         content.addView(header("Settings", "Rustify Mobile ${RustifyApp.VERSION_NAME} · looks, motion, sound and storage", null, null, null))
         content.addView(spacer(4))
+        content.addView(searchField())
+        val emptyLabel = Ui.label(context, "No settings match your search.", 13f, Color.WHITE, 0.66f).apply {
+            visibility = View.GONE
+            val p = (8f * dm).toInt()
+            setPadding(p, p, p, p)
+        }
+        searchEmpty = emptyLabel
+        content.addView(emptyLabel)
 
         // ---- Appearance ----
         val appearance = card("APPEARANCE")
@@ -122,6 +139,27 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { fraction ->
             AppState.update(JSONObject().put("outline_opacity", fraction.coerceIn(0f, 1f).toDouble()))
         })
+        appearance.addView(explainedSlider(
+            title = "Backdrop dim",
+            subtitle = "How dark the edge to edge cover backdrop and song colour wash sit behind text. 50% is the original look; lower is brighter, higher is darker.",
+            fraction = s.backdropDim.coerceIn(0f, 1f),
+            valueText = "${(s.backdropDim * 100f).roundToInt()}%",
+            contentDescription = "Backdrop dim",
+            valueFor = { "${(it * 100f).roundToInt()}%" }
+        ) { fraction ->
+            AppState.update(JSONObject().put("backdrop_dim", fraction.coerceIn(0f, 1f).toDouble()))
+        })
+        appearance.addView(labelRow(
+            "Text size",
+            "Size of Settings and list text. Small is compact, Large is easier to read; the glass layout stays the same."
+        ))
+        val sizeRow = ArrayList<GlassButton>()
+        for ((key, label) in listOf("small" to "Small", "normal" to "Normal", "large" to "Large")) {
+            sizeRow.add(chipButton(label, s.textSize == key) {
+                AppState.update(JSONObject().put("text_size", key))
+            })
+        }
+        appearance.addView(chipRow(sizeRow))
         appearance.addView(labelRow(
             "Song colours",
             "Song colour follows the playing song's artwork (dominant colour, second accent and a dark smoky base). Custom colour uses one fixed colour for every song."
@@ -221,10 +259,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "The rim and glow around song thumbnails pulse on the beat along with the glass controls.",
             s.pulseThumbnail
         ) { on -> AppState.update(JSONObject().put("pulse_thumbnail", on)) })
+        val hapticOk = BeatHaptic.available()
         anim.addView(switchRow(
             "Haptic pulse",
-            "Off by default. One soft tick per beat; skips every other beat above about 200 BPM. Uses the phone's built-in haptic motor, no extra permission.",
-            s.pulseHaptic
+            if (hapticOk) "Off by default. One soft tick per beat through the phone's vibrator with a clear default strength; skips every other beat above about 200 BPM. Runs even when visual pulses are off, and stops when paused, hidden, screen off or the toggle is off."
+            else "This phone reports no usable vibrator, so the beat tick cannot run here.",
+            s.pulseHaptic && hapticOk,
+            enabled = hapticOk
         ) { on -> AppState.update(JSONObject().put("pulse_haptic", on)) })
         anim.addView(speedSliderRow(s.animSpeed))
         anim.addView(labelRow(
@@ -250,6 +291,29 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Play the next song in the queue when one ends. When off, playback stops after the current song.",
             s.autoAdvance
         ) { on -> AppState.update(JSONObject().put("auto_advance", on)) })
+        playback.addView(switchRow(
+            "Resume where you left off",
+            "Restores the last playing song, its queue and the playback position, paused, when the app opens again. Off by default.",
+            s.resumeLast
+        ) { on -> AppState.update(JSONObject().put("resume_last", on)) })
+        playback.addView(switchRow(
+            "Double tap to seek",
+            "Off by default. Double tap the left or right side of the full player cover to jump back or forward the chosen number of seconds. A small label shows how far you jumped.",
+            s.doubleTapSeek
+        ) { on -> AppState.update(JSONObject().put("double_tap_seek", on)) })
+        if (s.doubleTapSeek) {
+            playback.addView(labelRow(
+                "Double tap seconds",
+                "How far a double tap on the cover jumps back or forward."
+            ))
+            val secRow = ArrayList<GlassButton>()
+            for (sec in listOf(5, 10, 15, 30)) {
+                secRow.add(chipButton("$sec s", s.doubleTapSeekSeconds == sec) {
+                    AppState.update(JSONObject().put("double_tap_seek_seconds", sec))
+                })
+            }
+            playback.addView(chipRow(secRow))
+        }
         playback.addView(switchRow(
             "Translated lyrics",
             "Show English under each original lyric line. No Premium needed; original only when none exists.",
@@ -278,6 +342,60 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         addCard(playback)
 
+        // ---- Listening history ----
+        val history = card("LISTENING HISTORY")
+        history.addView(labelRow(
+            "Clear listening history",
+            "Clears recently played and recent searches on this phone. Spotify's own account history is not deleted. Downloads and Wrapped stats stay untouched."
+        ))
+        if (!confirmClearHistory) {
+            val clearBtn = GlassButton(context).apply {
+                configure("trash", "Clear listening history", 40f, false, accent, 16f)
+                textSp = 13f
+                contentDescription = "Clear listening history"
+                action = {
+                    confirmClearHistory = true
+                    render()
+                }
+            }
+            val clearRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            clearRow.addView(clearBtn)
+            history.addView(clearRow)
+        } else {
+            history.addView(labelRow(
+                "Clear listening history now?",
+                "Recently played and recent searches will be hidden or removed on this phone. Spotify's account history, downloads and Wrapped stay untouched. This cannot be undone."
+            ))
+            val confirmRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val cancel = GlassButton(context).apply {
+                configure(null, "Cancel", 38f, false, accent, 15f)
+                textSp = 12.5f
+                contentDescription = "Cancel clearing listening history"
+                action = {
+                    confirmClearHistory = false
+                    render()
+                }
+            }
+            confirmRow.addView(cancel)
+            val confirm = GlassButton(context).apply {
+                configure("trash", "Clear history", 38f, true, accent, 15f)
+                textSp = 12.5f
+                contentDescription = "Confirm clearing listening history"
+                action = {
+                    confirmClearHistory = false
+                    activity.clearListeningHistory()
+                    render()
+                }
+            }
+            val lpConfirm = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lpConfirm.leftMargin = (6f * dm).toInt()
+            confirmRow.addView(confirm, lpConfirm)
+            val lpRow = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lpRow.topMargin = (4f * dm).toInt()
+            history.addView(confirmRow, lpRow)
+        }
+        addCard(history)
+
         // ---- Bottom bar ----
         val bar = card("BOTTOM BAR")
         bar.addView(switchRow(
@@ -300,6 +418,18 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Show only the tab icons and hide the words under them for a cleaner bar. The bubble and selected tab still work.",
             s.hideTabLabels
         ) { on -> AppState.update(JSONObject().put("hide_tab_labels", on)) })
+        bar.addView(labelRow(
+            "Tab glass circle",
+            "The glass circle behind the selected tab in the bottom bar. Transparent hides the circle completely; the active icon, label and soft glow keep it readable."
+        ))
+        val bubbleRow = ArrayList<GlassButton>()
+        bubbleRow.add(chipButton("Glass", !s.tabBubbleTransparent) {
+            AppState.update(JSONObject().put("tab_bubble_transparent", false))
+        })
+        bubbleRow.add(chipButton("Transparent", s.tabBubbleTransparent) {
+            AppState.update(JSONObject().put("tab_bubble_transparent", true))
+        })
+        bar.addView(chipRow(bubbleRow))
         addCard(bar)
 
         // ---- Weather & effects ----
@@ -339,7 +469,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 AppState.update(JSONObject().put("weather_type", next))
             })
         }
-        weather.addView(chipRow(typeRow))
+        weather.addView(wrapChipRow(typeRow))
         weather.addView(switchRow(
             "Sakura tree",
             "Draw a hand-drawn swaying sakura tree that drops extra petals in the sakura effect. Adds a little GPU load.",
@@ -555,7 +685,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             }
             discordSnap.signedIn -> {
                 dnStatusTitle = "Signed in to Discord"
-                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. Rich Presence is still not sent because the Android transport is missing (next row)."
+                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. Rich Presence stays off until the Social SDK transport is added and turned on below."
             }
             discordSnap.expired -> {
                 dnStatusTitle = "Sign in expired"
@@ -571,9 +701,17 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             }
         }
         discord.addView(labelRow(dnStatusTitle, dnStatusText))
+        val prSnap = DiscordRichPresence.snapshot()
+        discord.addView(switchRow(
+            "Share playing song (Rich Presence)",
+            if (prSnap.transportReady) "Sends the song title, artist and play/pause to Discord only when the song or play/pause changes. Clears when paused in the background or signed out; no timer or polling."
+            else "Unavailable in this build. To turn it on: Discord Developer Portal → your app → Discord Social SDK → Getting Started (submit the form) → Downloads → download discord_partner_sdk.aar, add it to the APK with a small JNI bridge, then turn on OAuth2 → Public Client and sign in above. Details are in docs/DISCORD-RICH-PRESENCE.md.",
+            s.discordPresence && prSnap.transportReady,
+            enabled = prSnap.transportReady
+        ) { on -> AppState.update(JSONObject().put("discord_presence", on)) })
         discord.addView(labelRow(
-            "Rich Presence: not sent in this build",
-            "What is missing: Android Rich Presence needs Discord's Social SDK native transport (RPC to the installed, signed-in Discord app). This app is Kotlin-only and cannot include that C++ library, and Discord has no REST or OAuth bearer endpoint for third-party Rich Presence. So Rustify opens no gateway, runs no presence timer or polling, and never shows a fake status. Sign-in above is real; sending a status is the blocked part."
+            "Rich Presence status",
+            prSnap.status + " Android Rich Presence needs Discord's Social SDK native transport (arm64 libdiscord_partner_sdk.so inside discord_partner_sdk.aar plus a JNI bridge). Discord has no public REST or OAuth endpoint that sets a user's Listening status, and its SDK terms forbid bundling the files here. Rustify checks for the SDK at runtime, opens no gateway, runs no presence timer or polling, and never shows a fake status."
         ))
         addCard(discord)
 
@@ -855,6 +993,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(logRow)
         addCard(about)
         content.addView(spacer(14))
+        applySearchFilter()
         if (prevScroll > 0) {
             scroll.post {
                 val viewport = scroll.height - scroll.paddingTop - scroll.paddingBottom
@@ -862,6 +1001,65 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 scroll.scrollTo(0, prevScroll.coerceIn(0, max))
             }
         }
+    }
+
+    private fun searchField(): View {
+        val input = Ui.glassInput(context, "Search settings").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(searchQuery)
+            setSelection(text.length)
+            contentDescription = "Search settings"
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString().orEmpty()
+                applySearchFilter()
+            }
+        })
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46f * dm).toInt())
+        lp.bottomMargin = (2f * dm).toInt()
+        input.layoutParams = lp
+        return input
+    }
+
+    /**
+     * Filters Settings cards by row title and explanation. A matching card title
+     * shows the whole card; otherwise only matching rows stay visible.
+     */
+    private fun applySearchFilter() {
+        val q = searchQuery.trim().lowercase()
+        var anyCard = false
+        for (i in 0 until content.childCount) {
+            val wrapper = content.getChildAt(i) as? GlassCard ?: continue
+            val col = wrapper.getChildAt(0) as? ViewGroup ?: continue
+            if (col.childCount == 0) continue
+            val cardTitle = collectText(col.getChildAt(0)).lowercase()
+            val cardMatch = q.isNotEmpty() && cardTitle.contains(q)
+            var anyVisible = false
+            for (j in 1 until col.childCount) {
+                val row = col.getChildAt(j)
+                val show = q.isEmpty() || cardMatch || collectText(row).lowercase().contains(q)
+                row.visibility = if (show) View.VISIBLE else View.GONE
+                if (show) anyVisible = true
+            }
+            wrapper.visibility = if (anyVisible || q.isEmpty()) View.VISIBLE else View.GONE
+            if (anyVisible) anyCard = true
+        }
+        searchEmpty?.visibility = if (q.isNotEmpty() && !anyCard) View.VISIBLE else View.GONE
+    }
+
+    private fun collectText(view: View): String {
+        val sb = StringBuilder()
+        fun walk(v: View) {
+            if (v is TextView) sb.append(v.text?.toString().orEmpty()).append(' ')
+            val desc = v.contentDescription?.toString()
+            if (!desc.isNullOrEmpty()) sb.append(desc).append(' ')
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(view)
+        return sb.toString()
     }
 
     /** Bottom bar tabs: Settings always stays, so at least one of Home/Search/Library must remain on. */
@@ -1098,14 +1296,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         if (title.isNotEmpty()) col.addView(Ui.label(context, title, 15.5f, Color.WHITE).apply { maxLines = 3 })
         if (subtitle.isNotEmpty()) col.addView(Ui.label(context, subtitle, 12.5f, Color.WHITE, 0.64f).apply {
             maxLines = 10
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
         })
         return col
     }
 
-    private fun switchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit): View {
+    private fun switchRow(title: String, subtitle: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1116,7 +1314,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         col.addView(Ui.label(context, title, 15.5f, Color.WHITE))
         col.addView(Ui.label(context, subtitle, 12f, Color.WHITE, 0.62f).apply {
             maxLines = 9
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
             ellipsize = null
             setLineSpacing(1f * dm, 1f)
         })
@@ -1128,6 +1326,8 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             setCheckedSilently(checked)
             contentDescription = title
             this.onChange = onChange
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
         }
         row.addView(sw)
         return row

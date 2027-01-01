@@ -128,6 +128,9 @@ object Native {
     external fun nativePlayerMoveUpcoming(from: Int, to: Int): String
 
     @JvmStatic
+    external fun nativePlayerClearUpcoming(): String
+
+    @JvmStatic
     external fun nativePlayerState(): String
 
     @JvmStatic
@@ -257,6 +260,8 @@ object Core {
     fun playerWarm(): JSONObject = call { Native.nativePlayerWarm() }
 
     fun playerMoveUpcoming(from: Int, to: Int): JSONObject = call { Native.nativePlayerMoveUpcoming(from, to) }
+
+    fun playerClearUpcoming(): JSONObject = call { Native.nativePlayerClearUpcoming() }
 
     fun playerState(): JSONObject = call { Native.nativePlayerState() }
 

@@ -340,6 +340,8 @@ pub enum PlayerCommand {
     ClearQueue,
     PlayNext(Track),
     AddToQueue(Track),
+    /// Drops every song after the current one without touching playback.
+    ClearUpcoming,
     /// Plays the item at this index of the published `upcoming` snapshot.
     PlayUpcoming(usize),
     /// Moves a track within the user queue, context order or autoplay tail.
@@ -562,6 +564,11 @@ impl Player {
 
     pub fn move_upcoming(&self, from: usize, to: usize) {
         self.send(PlayerCommand::MoveUpcoming { from, to });
+    }
+
+    /// Drops every song after the current one without touching playback.
+    pub fn clear_upcoming(&self) {
+        self.send(PlayerCommand::ClearUpcoming);
     }
 
     pub fn stop(&self) {
@@ -1301,6 +1308,56 @@ impl QueueModel {
             }
             _ => false,
         }
+    }
+
+    /// Clears the "up next" list (user queue, later context songs and autoplay
+    /// tail) while keeping the current song playing. Earlier history stays so
+    /// Previous still works.
+    pub fn clear_upcoming(&mut self) -> bool {
+        let mut changed = false;
+        if !self.up_next.is_empty() {
+            self.up_next.clear();
+            changed = true;
+        }
+        if !self.autoplay_tracks.is_empty() {
+            self.autoplay_tracks.clear();
+            self.autoplay_next = 0;
+            self.autoplay_current = None;
+            changed = true;
+        }
+        // Repeat-all would wrap the same context into "up next" again right away.
+        if self.repeat == RepeatMode::Context {
+            self.repeat = RepeatMode::Off;
+            changed = true;
+        }
+        if self.shuffle && self.shuffle_order.len() == self.context_tracks.len() {
+            if self.shuffle_pos + 1 < self.context_tracks.len() {
+                // Keep the played songs and the current one in shuffle order; drop all later ones.
+                let kept: Vec<usize> = self.shuffle_order[..=self.shuffle_pos.min(self.shuffle_order.len() - 1)].to_vec();
+                let mut tracks = Vec::with_capacity(kept.len());
+                for idx in &kept {
+                    if let Some(t) = self.context_tracks.get(*idx) {
+                        tracks.push(t.clone());
+                    }
+                }
+                let len = tracks.len();
+                if len > 0 {
+                    self.context_tracks = tracks;
+                    self.context_index = len - 1;
+                    self.shuffle_order = (0..len).collect();
+                    self.shuffle_pos = len - 1;
+                    self.picks = 0;
+                    changed = true;
+                }
+            }
+        } else if self.context_index + 1 < self.context_tracks.len() {
+            // Keep history up to and including the current song; no later songs remain.
+            let keep = self.context_index + 1;
+            self.context_tracks.truncate(keep);
+            self.picks = 0;
+            changed = true;
+        }
+        changed
     }
 
     /// Selects an item from the current upcoming snapshot by index.
@@ -2733,6 +2790,30 @@ impl Engine {
             }
             PlayerCommand::MoveUpcoming { from, to } => {
                 if self.queue.move_upcoming(from, to) {
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
+            PlayerCommand::ClearUpcoming => {
+                let mut changed = self.queue.clear_upcoming();
+                // Drop a pending autoplay/Mix request and stop new ones for this song,
+                // so "up next" really stays empty until the user plays something else.
+                if self.autoplay.is_some() || self.picks.is_some() {
+                    self.autoplay = None;
+                    self.picks = None;
+                    changed = true;
+                }
+                if let Some(key) = self.autoplay_seed() {
+                    if self.autoplay_suppress.as_ref() != Some(&key) {
+                        self.autoplay_suppress = Some(key.clone());
+                        changed = true;
+                    }
+                    if self.picks_suppress.as_ref() != Some(&key) {
+                        self.picks_suppress = Some(key);
+                        changed = true;
+                    }
+                }
+                if changed {
                     self.sync_queue_state();
                     self.publish();
                 }

@@ -257,13 +257,27 @@ pub struct Settings {
     pub custom_color: String,
     /// Brightness of button and card outlines (0..1).
     pub outline_opacity: f32,
+    /// Dark veil over the full-player cover backdrop and page colour wash (0..1, 0.5 is the default look).
+    pub backdrop_dim: f32,
+    /// Hidden glass circle behind the selected bottom tab (off keeps the glass bubble).
+    pub tab_bubble_transparent: bool,
+    /// Restore the last song, queue and position when the app opens.
+    pub resume_last: bool,
+    /// Double tap the left or right side of the player cover to seek.
+    pub double_tap_seek: bool,
+    /// Seconds jumped by one double tap (5, 10, 15 or 30).
+    pub double_tap_seek_seconds: u32,
+    /// Text size for Settings and list text: small, normal or large.
+    pub text_size: String,
+    /// Ask the optional Discord Social SDK transport to share the playing song.
+    pub discord_presence: bool,
     /// Beat pulse on the current lyric line.
     pub pulse_lyrics: bool,
     /// Beat pulse on all text labels.
     pub pulse_all_text: bool,
     /// Beat pulse on the song thumbnail outline.
     pub pulse_thumbnail: bool,
-    /// Soft haptic tick in time with the pulse (off by default).
+    /// Soft haptic tick in time with the beat (off by default).
     pub pulse_haptic: bool,
     /// Hide the words under the tab bar icons.
     pub hide_tab_labels: bool,
@@ -332,6 +346,13 @@ impl Default for Settings {
             pulse_mode: "song".into(),
             custom_color: "#FF5FA2".into(),
             outline_opacity: 0.55,
+            backdrop_dim: 0.5,
+            tab_bubble_transparent: false,
+            resume_last: false,
+            double_tap_seek: false,
+            double_tap_seek_seconds: 10,
+            text_size: "normal".into(),
+            discord_presence: false,
             pulse_lyrics: true,
             pulse_all_text: false,
             pulse_thumbnail: true,
@@ -380,6 +401,18 @@ impl Settings {
             self.outline_opacity = 0.55;
         }
         self.outline_opacity = self.outline_opacity.clamp(0.0, 1.0);
+        if !self.backdrop_dim.is_finite() {
+            self.backdrop_dim = 0.5;
+        }
+        self.backdrop_dim = self.backdrop_dim.clamp(0.0, 1.0);
+        if !matches!(self.double_tap_seek_seconds, 5 | 10 | 15 | 30) {
+            self.double_tap_seek_seconds = 10;
+        }
+        self.text_size = match self.text_size.trim().to_ascii_lowercase().as_str() {
+            "small" => "small".into(),
+            "large" => "large".into(),
+            _ => "normal".into(),
+        };
         if self.pulse_mode != "song" && self.pulse_mode != "custom" {
             self.pulse_mode = "song".into();
         }
@@ -1899,6 +1932,23 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerClearUpcoming<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::clear_upcoming()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeClearCache<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -2010,7 +2060,25 @@ mod tests {
         s.sanitize();
         assert_eq!(s.anim_speed, 0.5);
         assert_eq!(s.cache_limit_mb, 4096);
+        // New settings clamp and default safely.
+        let mut n = Settings::default();
+        n.backdrop_dim = 9.0;
+        n.double_tap_seek_seconds = 7;
+        n.text_size = "huge".into();
+        n.sanitize();
+        assert_eq!(n.backdrop_dim, 1.0);
+        assert_eq!(n.double_tap_seek_seconds, 10);
+        assert_eq!(n.text_size, "normal");
+        n.backdrop_dim = f32::NAN;
+        n.text_size = " Large ".into();
+        n.sanitize();
+        assert_eq!(n.backdrop_dim, 0.5);
+        assert_eq!(n.text_size, "large");
         let d = Settings::default();
+        assert_eq!(d.backdrop_dim, 0.5);
+        assert_eq!(d.double_tap_seek_seconds, 10);
+        assert_eq!(d.text_size, "normal");
+        assert!(!d.tab_bubble_transparent && !d.resume_last && !d.double_tap_seek && !d.discord_presence);
         assert!(d.animations && d.anim_play && d.anim_skip && d.anim_press && d.anim_ripple && d.anim_transitions && d.anim_wash);
         assert_eq!(d.cache_limit_mb, 512);
         // Removed settings from older builds load without failing.
@@ -2193,7 +2261,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2218,6 +2286,13 @@ mod tests {
         assert!(s.get("discord_status").is_none());
         // Settings always stays, so one of Home/Search/Library must join it.
         assert_eq!(s["tab_library"], true);
+        assert!((s["backdrop_dim"].as_f64().unwrap() - 0.8).abs() < 0.001);
+        assert_eq!(s["tab_bubble_transparent"], true);
+        assert_eq!(s["resume_last"], true);
+        assert_eq!(s["double_tap_seek"], true);
+        assert_eq!(s["double_tap_seek_seconds"], 30);
+        assert_eq!(s["text_size"], "large");
+        assert_eq!(s["discord_presence"], true);
         let defaults = Settings::default();
         assert_eq!(defaults.pulse_mode, "song");
         assert!(!defaults.pulse_haptic);
@@ -2225,6 +2300,7 @@ mod tests {
         assert_eq!(defaults.weather_type, "off");
         assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);
         assert!(!defaults.volume_normalise);
+        assert!(defaults.backdrop_dim == 0.5 && !defaults.tab_bubble_transparent && !defaults.resume_last && !defaults.double_tap_seek && defaults.double_tap_seek_seconds == 10 && defaults.text_size == "normal" && !defaults.discord_presence);
         assert_eq!(defaults.discord_app_id, DISCORD_DEFAULT_APP_ID);
         assert_eq!(defaults.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
         // Malformed Discord values fall back to the public defaults.

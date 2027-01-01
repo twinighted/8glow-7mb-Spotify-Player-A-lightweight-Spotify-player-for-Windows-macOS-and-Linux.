@@ -1,6 +1,8 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
+import android.os.PowerManager
+import android.os.SystemClock
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -93,7 +95,8 @@ object EffectSurfaces {
  * One lightweight hardware-accelerated Canvas weather layer. It never consumes
  * touches and never creates a bitmap per particle. A single Choreographer
  * callback runs only while the effect is visible, enabled, unpaused and the
- * screen is on; paused, hidden or shader-off states remove the callback.
+ * screen is on; paused, hidden or shader-off states remove the callback. In
+ * battery saver it updates at about 30 fps.
  */
 class WeatherEffectsView(context: Context) : View(context) {
     var accentProvider: () -> Int = { Color.WHITE }
@@ -129,6 +132,9 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val loc = IntArray(2)
     private var posted = false
     private var lastFrameNs = 0L
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private var saveMode = false
+    private var saveModeCheckedAt = 0L
     private var elapsed = 0f
     private var rnd = Random(7L)
     private var fieldType = ""
@@ -254,7 +260,18 @@ class WeatherEffectsView(context: Context) : View(context) {
             if (lastFrameNs == 0L) {
                 lastFrameNs = frameTimeNanos
             }
-            val dt = ((frameTimeNanos - lastFrameNs) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
+            // Battery saver: draw and update at about 30 fps instead of every display frame.
+            val wall = SystemClock.elapsedRealtime()
+            if (wall - saveModeCheckedAt >= 1000L) {
+                saveModeCheckedAt = wall
+                saveMode = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
+            }
+            val since = frameTimeNanos - lastFrameNs
+            if (saveMode && since > 0L && since < 26_000_000L) {
+                choreographer.postFrameCallback(this)
+                return
+            }
+            val dt = (since / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
             lastFrameNs = frameTimeNanos
             if (dt > 0f) {
                 elapsed += dt

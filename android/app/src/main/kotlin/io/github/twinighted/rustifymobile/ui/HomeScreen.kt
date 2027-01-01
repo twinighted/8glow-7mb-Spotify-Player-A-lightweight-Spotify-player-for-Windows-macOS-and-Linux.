@@ -242,9 +242,10 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
                 })
             }
         }
-        if (current.recent.isNotEmpty()) {
+        val recentList = if (Repo.app.store.historyCleared) emptyList() else current.recent
+        if (recentList.isNotEmpty()) {
             content.addView(sectionTitle("Recently played"))
-            val list = current.recent
+            val list = recentList
             for ((i, t) in list.withIndex()) {
                 content.addView(trackRow(t, accent) { activity.playTracks(list, i) })
             }
@@ -265,7 +266,7 @@ class HomeScreen(context: Context, activity: MainActivity) : Screen(context, act
                 })
             }
         }
-        if (current.playlists.isEmpty() && current.recent.isEmpty() && current.topTracks.isEmpty()) {
+        if (current.playlists.isEmpty() && recentList.isEmpty() && current.topTracks.isEmpty()) {
             content.addView(messageCard("Nothing here yet. Search for a song or follow a playlist in Spotify."))
         }
         content.addView(spacer(8))

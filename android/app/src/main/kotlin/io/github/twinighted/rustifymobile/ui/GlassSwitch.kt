@@ -72,6 +72,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_UP -> performClick()
             MotionEvent.ACTION_DOWN -> return true
@@ -81,6 +82,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
 
     override fun performClick(): Boolean {
         super.performClick()
+        if (!isEnabled) return false
         toggle()
         return true
     }
@@ -92,6 +94,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware {
         info.isCheckable = true
         info.isChecked = checked
         info.isClickable = true
+        info.isEnabled = isEnabled
     }
 
     private fun toggle() {

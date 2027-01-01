@@ -21,6 +21,7 @@ class SongBackgroundView(context: Context) : View(context) {
     private var idleAnimator: ValueAnimator? = null
     private var idle = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dimVeil = Paint()
     private var base: Shader? = null
     private var glowTop: Shader? = null
     private var glowBottom: Shader? = null
@@ -157,6 +158,15 @@ class SongBackgroundView(context: Context) : View(context) {
             paint.shader = glowMid
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
             paint.shader = null
+            // Backdrop dim: 50% is the original look; higher adds a dark veil, lower a soft colour lift.
+            val dim = AppState.settings.backdropDim.coerceIn(0f, 1f)
+            if (dim > 0.505f) {
+                dimVeil.color = Color.argb((((dim - 0.5f) * 2f * 0.62f) * 255f).toInt().coerceIn(0, 180), 0, 0, 0)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), dimVeil)
+            } else if (dim < 0.495f) {
+                dimVeil.color = Ui.withAlpha(wash.dom, ((0.5f - dim) * 2f * 0.26f).coerceIn(0f, 0.30f))
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), dimVeil)
+            }
             canvas.restoreToCount(s)
         }
         // When idle with AMOLED on, the screen is True Black: no ember, so AMOLED pixels stay off.

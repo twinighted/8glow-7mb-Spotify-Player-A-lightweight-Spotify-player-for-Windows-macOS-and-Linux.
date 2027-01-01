@@ -172,9 +172,9 @@ class SetupGuideView(context: Context) : FrameLayout(context) {
         renderStep()
     }
 
-    private fun label(sizeSp: Float, alpha: Float): TextView = Ui.pulseableText(context).apply {
+    private fun label(sizeSp: Float, alpha: Float): TextView = Ui.pulseableText(context, guard = true).apply {
         typeface = Ui.font(context)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp * Ui.textScale)
         setTextColor(Ui.withAlpha(Color.WHITE, alpha))
         includeFontPadding = false
         gravity = Gravity.START

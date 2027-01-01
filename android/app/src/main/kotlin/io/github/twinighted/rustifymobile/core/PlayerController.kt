@@ -11,6 +11,8 @@ import android.os.Looper
 import android.os.SystemClock
 import io.github.twinighted.rustifymobile.SleepTimerReceiver
 import io.github.twinighted.rustifymobile.ui.Ui
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -281,6 +283,9 @@ class PlayerController(private val app: RustifyApp) {
         syncService(next)
         val playingChanged = next.isPlaying != prevPlaying
         updateWrapped(prevTrack, next, trackChanged, playingChanged)
+        if (trackChanged && next.isPlaying && next.track != null) app.store.historyCleared = false
+        if (trackChanged || playingChanged || seekDetected) saveResumeState()
+        if (trackChanged || playingChanged) DiscordRichPresence.onPlaybackChanged(next, AppState.signedIn)
         val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
         if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()
@@ -603,6 +608,74 @@ class PlayerController(private val app: RustifyApp) {
         }
     }
 
+    /**
+     * Stores the current song, queue and position on this phone for
+     * "Resume where you left off". Called only on real playback changes, pause
+     * and app hide, so it costs nothing while idle.
+     */
+    private fun saveResumeState() {
+        // Nothing is written while the setting is off (default), so idle storage stays untouched.
+        if (!AppState.settings.resumeLast) return
+        val s = state
+        val t = s.track
+        if (t == null) {
+            app.store.resumeState = ""
+            return
+        }
+        val order = if (lastOrder.any { it.uri == t.uri }) lastOrder else listOf(t) + queue
+        val idx = order.indexOfFirst { it.uri == t.uri }.coerceAtLeast(0)
+        val arr = JSONArray()
+        for (tr in order.take(100)) {
+            arr.put(JSONObject().apply {
+                put("id", tr.id)
+                put("uri", tr.uri)
+                put("title", tr.title)
+                put("artist", tr.artist)
+                put("artistId", tr.artistId)
+                put("album", tr.album)
+                put("albumId", tr.albumId)
+                put("artUrl", tr.artUrl)
+                put("durationMs", tr.durationMs)
+            })
+        }
+        val root = JSONObject().apply {
+            put("uri", t.uri)
+            put("index", idx)
+            put("label", lastLabel)
+            put("contextUri", lastContextUri ?: "")
+            put("positionMs", positionMs())
+            put("tracks", arr)
+        }
+        app.store.resumeState = root.toString()
+    }
+
+    /**
+     * Adopts the restored queue/bookmarks after "Resume where you left off", so the
+     * next resume save keeps the full restored queue instead of the upcoming window.
+     */
+    fun hydrateRestoredQueue(ordered: List<Track>, index: Int, label: String, contextUri: String?) {
+        if (ordered.isEmpty()) return
+        lastOrder = ordered
+        lastIndex = index.coerceIn(0, ordered.size - 1)
+        lastLabel = label
+        lastContextUri = contextUri
+    }
+
+    /** Saves the current position when the app goes to the background or screen off. */
+    fun flushResume() {
+        if (AppState.settings.resumeLast && state.track != null) saveResumeState()
+    }
+
+    /** Removes every "up next" song without stopping the current one. */
+    fun clearUpcoming() {
+        Repo.playerClearUpcoming { res ->
+            res.onSuccess {
+                handler.postDelayed(delayedRefresh, 150L)
+                handler.postDelayed(delayedRefresh, 600L)
+            }.onFailure { postNotice(it.message ?: "Couldn't clear the queue.") }
+        }
+    }
+
     /** Retries the failed song, or the queue around the current song. */
     fun retryPlayback() {
         // Respect the real Spotify wait; after it elapses Retry is unlocked and
@@ -663,6 +736,7 @@ class PlayerController(private val app: RustifyApp) {
         pushSystemState(force = true)
         updateWidgetSnapshot()
         if (!pause) startTicker() else stopTicker()
+        saveResumeState()
         Repo.playerSetPaused(pause) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 120L) }
                 .onFailure {
@@ -685,6 +759,7 @@ class PlayerController(private val app: RustifyApp) {
         pushSystemState(force = true)
         updateWidgetSnapshot()
         if (visible) startTicker()
+        saveResumeState()
         Repo.playerSetPaused(false) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
                 .onFailure {
@@ -706,6 +781,7 @@ class PlayerController(private val app: RustifyApp) {
         pushSystemState(force = true)
         updateWidgetSnapshot()
         stopTicker()
+        saveResumeState()
         Repo.playerSetPaused(true) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
         }
@@ -774,6 +850,7 @@ class PlayerController(private val app: RustifyApp) {
         lastObservedElapsed = fetchedAtElapsed
         notifyProgress()
         pushSystemState(force = true)
+        saveResumeState()
         Repo.playerSeek(target) { res ->
             res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
                 .onFailure { error(it.message ?: "Couldn't seek.") }
@@ -881,6 +958,7 @@ class PlayerController(private val app: RustifyApp) {
         // until the user presses play again.
         stopService()
         serviceSuppressed = true
+        saveResumeState()
         updateWidgetSnapshot()
     }
 
@@ -917,6 +995,7 @@ class PlayerController(private val app: RustifyApp) {
         queue = emptyList()
         app.store.writeMediaSnapshot("", "", "", false, Ui.GREEN, false)
         PlaybackService.refreshWidgetAndTile(app)
+        DiscordRichPresence.clear()
         notifyTrackChanged()
         notifyPlaybackChanged()
         notifyLyrics()

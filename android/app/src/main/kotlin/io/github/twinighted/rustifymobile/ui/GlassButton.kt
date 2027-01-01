@@ -285,7 +285,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         val width: Int = if (text.isNullOrEmpty()) {
             h
         } else {
-            textPaint.textSize = Ui.sp(context, textSp)
+            textPaint.textSize = Ui.sp(context, textSp * Ui.textScale)
             val tw = textPaint.measureText(text) + (if (iconName != null) glyphDp * dm + 8f * dm else 0f)
             (tw + 44f * dm).toInt().coerceAtLeast(h)
         }
@@ -449,7 +449,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         val hasText = !text.isNullOrEmpty()
         val textPulse = if (AppState.settings.bpmPulse && AppState.settings.pulseAllText) pulse else 0f
         if (hasIcon && hasText) {
-            textPaint.textSize = Ui.sp(context, textSp)
+            textPaint.textSize = Ui.sp(context, textSp * Ui.textScale)
             textPaint.color = Ui.withAlpha(iconColor, if (isEnabled) 1f else 0.4f)
             val iconSize = glyphDp * dm
             val gap = 8f * dm
@@ -461,7 +461,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
             if (textPulse > 0.01f) {
                 val tx = startX + iconSize + gap + tw / 2f
                 canvas.save()
-                canvas.scale(1f + 0.055f * textPulse, 1f + 0.055f * textPulse, tx, cy)
+                canvas.scale(1f + 0.028f * textPulse, 1f + 0.028f * textPulse, tx, cy)
                 canvas.drawText(text!!, tx, baseline, textPaint)
                 canvas.restore()
             } else {
@@ -470,12 +470,12 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware {
         } else if (hasIcon) {
             drawIcon(canvas, cx, cy, glyphDp * dm, iconPaint)
         } else if (hasText) {
-            textPaint.textSize = Ui.sp(context, textSp)
+            textPaint.textSize = Ui.sp(context, textSp * Ui.textScale)
             textPaint.color = Ui.withAlpha(iconColor, if (isEnabled) 1f else 0.4f)
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
             if (textPulse > 0.01f) {
                 canvas.save()
-                canvas.scale(1f + 0.055f * textPulse, 1f + 0.055f * textPulse, cx, cy)
+                canvas.scale(1f + 0.028f * textPulse, 1f + 0.028f * textPulse, cx, cy)
                 canvas.drawText(text!!, cx, baseline, textPaint)
                 canvas.restore()
             } else {

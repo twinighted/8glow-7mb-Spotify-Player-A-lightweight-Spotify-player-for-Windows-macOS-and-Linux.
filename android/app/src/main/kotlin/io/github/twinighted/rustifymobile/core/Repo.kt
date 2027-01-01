@@ -56,6 +56,17 @@ data class PlayerSnapshot(
     val retryAfterSecs: Long = 0L
 )
 
+/** Progress of a "Download all" job, owned by Repo so it survives page changes. */
+data class BulkDownloadState(
+    val key: String = "",
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val saved: Int = 0,
+    val failed: Int = 0,
+    val bytes: Long = 0L
+)
+
 /** Data layer: every call goes to the Rust core (Spotify desktop catalog/engine). */
 object Repo {
     private const val TAG = "RustifyRepo"
@@ -79,6 +90,8 @@ object Repo {
     private val homeWaiters = ArrayList<HomeRequest>()
     private var lastHomeResult: Result<HomeData>? = null
     private var lastHomeAt = 0L
+    private val bulkLock = Any()
+    private var bulkState = BulkDownloadState()
 
     lateinit var app: RustifyApp
     fun appReady(): Boolean = ::app.isInitialized
@@ -245,6 +258,19 @@ object Repo {
                 file.delete()
                 if (!tmp.renameTo(file)) tmp.delete()
             }
+        }
+    }
+
+    /**
+     * Clears recently played and recent searches on this phone. Spotify's own
+     * account history is not deleted; the Recently played section stays hidden
+     * locally until a new song plays. Downloads and Wrapped are untouched.
+     */
+    fun clearListeningHistory() {
+        clearHomeCache()
+        if (::app.isInitialized) {
+            store.recentSearches = emptyList()
+            store.historyCleared = true
         }
     }
 
@@ -568,6 +594,23 @@ object Repo {
     fun playerMoveUpcoming(from: Int, to: Int, cb: ((Result<Unit>) -> Unit)? = null) =
         playerCommand({ Core.playerMoveUpcoming(from, to) }, cb)
 
+    fun playerClearUpcoming(cb: ((Result<Unit>) -> Unit)? = null) =
+        playerCommand({ Core.playerClearUpcoming() }, cb)
+
+    /**
+     * Restores the last playing song, its queue and position paused on app open.
+     * Runs once when the setting is on; no timer and no network request of its own.
+     */
+    fun restoreResume(tracks: List<Track>, index: Int, label: String, contextUri: String?, positionMs: Long, cb: (Boolean) -> Unit) = playerResult({
+        val arr = JSONArray()
+        tracks.forEach { arr.put(trackJson(it)) }
+        val uri = contextUri?.takeIf { it.startsWith("spotify:") } ?: ""
+        val res = Core.playerPlayContext(arr.toString(), index, label, uri)
+        if (!res.optBoolean("ok", false)) throw IllegalStateException(res.optString("error", "Couldn't restore playback."))
+        Core.playerSetPaused(true)
+        if (positionMs > 0L) Core.playerSeek(positionMs.coerceAtLeast(0L))
+    }, { result -> cb(result.isSuccess) })
+
     // ---- Likes ----
 
     private val likedMemory = HashMap<String, Boolean>()
@@ -817,6 +860,75 @@ object Repo {
         }
     }
 
+    /** Current or last "Download all" job state. Reads only memory; no work runs here. */
+    fun bulkDownloadState(): BulkDownloadState = synchronized(bulkLock) { bulkState }
+
+    /**
+     * Starts one "Download all" job that queues every song not on disk yet and
+     * skips songs already downloaded. Only one job runs at a time; returns false
+     * when another job is still running. Callbacks run on the main thread.
+     */
+    fun startBulkDownload(
+        key: String,
+        tracks: List<Track>,
+        estBytes: Long,
+        onUpdate: (BulkDownloadState) -> Unit,
+        onDone: (BulkDownloadState) -> Unit
+    ): Boolean {
+        val missing = tracks.filter { it.id !in store.downloadIds }
+        val start: BulkDownloadState
+        synchronized(bulkLock) {
+            if (bulkState.running) return false
+            start = BulkDownloadState(key = key, running = missing.isNotEmpty(), total = missing.size, bytes = if (missing.isNotEmpty()) estBytes else 0L)
+            bulkState = start
+        }
+        if (missing.isEmpty()) {
+            onUpdate(start)
+            onDone(start)
+            return true
+        }
+        onUpdate(start)
+        var done = 0
+        var saved = 0
+        var failed = 0
+        fun publish(running: Boolean) {
+            val st = synchronized(bulkLock) {
+                BulkDownloadState(key, running, done, missing.size, saved, failed, estBytes).also { bulkState = it }
+            }
+            onUpdate(st)
+        }
+        fun finish() {
+            val st = synchronized(bulkLock) {
+                BulkDownloadState(key, false, done, missing.size, saved, failed, estBytes).also { bulkState = it }
+            }
+            onDone(st)
+        }
+        fun next(i: Int) {
+            if (i >= missing.size) {
+                finish()
+                return
+            }
+            val t = missing[i]
+            if (t.id in store.downloadIds) {
+                done++
+                saved++
+                publish(true)
+                next(i + 1)
+                return
+            }
+            toggleDownload(t) { res ->
+                done++
+                val value = res.getOrNull()
+                if (value == true) saved++
+                else if (res.isFailure) failed++
+                publish(i + 1 < missing.size)
+                next(i + 1)
+            }
+        }
+        next(0)
+        return true
+    }
+
     /** Removes every saved download, including its pinned audio. */
     fun clearDownloads(cb: (() -> Unit)? = null) {
         downloadEpoch++
@@ -984,6 +1096,7 @@ object Repo {
     }
 
     private fun clearAccountCaches() {
+        store.resumeState = ""
         store.likedIds = HashSet()
         likedMemory.clear()
         lyricCache.evictAll()

@@ -12,8 +12,10 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.view.Gravity
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -145,6 +147,16 @@ class FullPlayer(
     private var translationOn = AppState.settings.translateLyrics
     private var lastSettingTranslate = AppState.settings.translateLyrics
 
+    // Double tap to seek on the cover (off by default in Settings > Playback).
+    private var lastCoverTapMs = 0L
+    private var lastCoverTapX = 0f
+    private var lastCoverTapY = 0f
+    private val seekHint = Ui.pill(context, "", Color.WHITE, 13f).apply {
+        visibility = View.GONE
+        gravity = Gravity.CENTER
+    }
+    private val hideSeekHint = Runnable { seekHint.visibility = View.GONE }
+
     // Swipe state: 1:1 drag with no jump at touch down.
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -218,6 +230,9 @@ class FullPlayer(
         // Centred cover: the host takes the free height, the cover stays a centred square.
         content.addView(coverHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         coverHost.addView(coverArt, FrameLayout.LayoutParams((200f * dm).toInt(), (200f * dm).toInt(), Gravity.CENTER))
+        val lpHint = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START)
+        lpHint.leftMargin = (14f * dm).toInt()
+        coverHost.addView(seekHint, lpHint)
         coverHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val side = minOf(coverHost.width, coverHost.height) - (4f * dm).toInt()
             if (side > (48f * dm).toInt()) {
@@ -936,6 +951,7 @@ class FullPlayer(
         coverArt.alpha = 0f
         setControlsState(0f, 18f * dm)
         endNextHold()
+        applyTextScale()
         nextLongHold = false
         bindTrack()
         controller.loadQueue()
@@ -1275,6 +1291,41 @@ class FullPlayer(
         backdrop.alpha = 1f
     }
 
+    /** Jumps back on the left half or forward on the right half; shows a small label on that side. */
+    private fun performDoubleTapSeek(tapX: Float) {
+        val sec = AppState.settings.doubleTapSeekSeconds.coerceIn(5, 30)
+        val dur = controller.state.track?.durationMs ?: 0L
+        val cur = controller.positionMs()
+        val forward = tapX >= width / 2f
+        val step = sec * 1000L
+        val target = if (forward) {
+            if (dur > 0) (cur + step).coerceAtMost(dur) else cur + step
+        } else {
+            (cur - step).coerceAtLeast(0L)
+        }
+        if (target == cur) return
+        controller.seekTo(target)
+        val lp = seekHint.layoutParams as? FrameLayout.LayoutParams ?: return
+        lp.gravity = Gravity.CENTER_VERTICAL or if (forward) Gravity.END else Gravity.START
+        lp.leftMargin = (14f * dm).toInt()
+        lp.rightMargin = (14f * dm).toInt()
+        seekHint.layoutParams = lp
+        seekHint.text = if (forward) "+$sec s" else "−$sec s"
+        seekHint.visibility = View.VISIBLE
+        seekHint.animate().cancel()
+        seekHint.alpha = 1f
+        mainHandler.removeCallbacks(hideSeekHint)
+        mainHandler.postDelayed(hideSeekHint, 750L)
+    }
+
+    /** Re-applies the Settings text size to the player's labels. */
+    fun applyTextScale() {
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f * Ui.textScale)
+        artistView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * Ui.textScale)
+        elapsedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
+        remainingView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * Ui.textScale)
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (!isOpen || sheetOpen) return false
         when (ev.actionMasked) {
@@ -1285,6 +1336,20 @@ class FullPlayer(
                 draggingDown = false
                 horizontalDrag = false
                 downInArt = touchInCoverArt(ev)
+                if (downInArt && AppState.settings.doubleTapSeek) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastCoverTapMs <= 320L &&
+                        Math.abs(ev.x - lastCoverTapX) < 90f * dm &&
+                        Math.abs(ev.y - lastCoverTapY) < 90f * dm) {
+                        lastCoverTapMs = 0L
+                        tracking = false
+                        performDoubleTapSeek(ev.x)
+                        return true
+                    }
+                    lastCoverTapMs = now
+                    lastCoverTapX = ev.x
+                    lastCoverTapY = ev.y
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (draggingDown || horizontalDrag) return true

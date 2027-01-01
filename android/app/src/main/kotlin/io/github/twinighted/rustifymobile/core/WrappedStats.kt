@@ -57,7 +57,6 @@ object WrappedStats {
     private const val VERSION = 1
     private const val KEEP_DAYS = 400L
     private const val KEEP_MONTHS = 36L
-    private const val PERSIST_EVERY_MS = 30_000L
     private const val VOLUME_SAMPLE_EVERY_MS = 15_000L
     private const val MAX_FILE_BYTES = 8L * 1024L * 1024L
     private const val MAX_SAFE_MS = 24L * 60L * 60L * 1000L
@@ -121,7 +120,6 @@ object WrappedStats {
     private var lastMarkElapsed = 0L
     private var lastVolumeElapsed = 0L
     private var currentDayKey = ""
-    private var lastDiskElapsed = 0L
     private var dirty = false
     private var lastPlayKey = ""
 
@@ -152,7 +150,6 @@ object WrappedStats {
             val now = SystemClock.elapsedRealtime()
             if (active) accrueLocked(now)
             if (dirty) {
-                lastDiskElapsed = now
                 persistAsyncLocked()
             }
         }
@@ -194,7 +191,6 @@ object WrappedStats {
                 trimSongs(day.songs, id, MAX_SONGS_PER_DAY)
                 dirty = true
                 // Save the play count right away, off the main thread.
-                lastDiskElapsed = now
                 persistAsyncLocked()
             }
             val vol = systemVolumePercent()
@@ -229,13 +225,12 @@ object WrappedStats {
             currentDayKey = ""
             metaPrefs?.edit()?.putBoolean("playing", false)?.apply()
             if (dirty) {
-                lastDiskElapsed = SystemClock.elapsedRealtime()
                 persistAsyncLocked()
             }
         }
     }
 
-    /** Adds real playing time since the last mark. Cheap; called by the visible ticker only. */
+    /** Adds real playing time since the last mark in memory only. Cheap; called by the visible ticker only. */
     fun tick() {
         synchronized(lock) {
             if (!ensureReadyLocked() || !active) return
@@ -255,10 +250,8 @@ object WrappedStats {
                     }
                 }
             }
-            if (dirty && now - lastDiskElapsed >= PERSIST_EVERY_MS) {
-                lastDiskElapsed = now
-                persistAsyncLocked()
-            }
+            // No disk write on position ticks: the file is saved in batches on a real
+            // song change (onPlayStarted), on pause/stop (onPlayStopped) and on hide (flush).
         }
     }
 
@@ -412,7 +405,6 @@ object WrappedStats {
             active = false
             currentDayKey = ""
             dirty = false
-            lastDiskElapsed = 0L
             runCatching { file?.delete() }
         }
     }

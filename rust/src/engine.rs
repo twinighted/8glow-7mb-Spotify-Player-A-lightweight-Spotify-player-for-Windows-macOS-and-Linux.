@@ -1055,6 +1055,15 @@ pub fn move_upcoming(from: i64, to: i64) -> String {
     })
 }
 
+/// Clears the "up next" list (user queue, later context songs and autoplay
+/// tail) without stopping the current song. Previous history stays.
+pub fn clear_upcoming() -> String {
+    with_player(|p| {
+        p.clear_upcoming();
+        Ok(())
+    })
+}
+
 /// Clears the streamed audio cache (and its format notes) while keeping
 /// pinned offline downloads. Returns how many bytes were freed.
 pub fn clear_cache() -> String {
