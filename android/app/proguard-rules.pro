@@ -1,4 +1,4 @@
-# The Discord Social SDK wrapper and its JNI entry points are loaded by name.
-# Only these classes are referenced (the WebRTC voice classes are not used; the
-# tiny com.discord.org.webrtc.ContextUtils stub is covered by the first rule).
+# The Discord Social SDK wrapper, its JNI entry points and the bundled WebRTC
+# helper classes are loaded by name. Rules follow the SDK's own proguard.txt.
+-keep class org.webrtc.** { *; }
 -keep class com.discord.** { *; }

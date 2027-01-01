@@ -45,6 +45,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var draftDiscordIdle: String? = null
     private var discordPreviewView: TextView? = null
     private var discordStatusView: TextView? = null
+    private var discordListenerBound = false
 
     init {
         AppState.addListener(listener)
@@ -52,7 +53,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
 
     override fun onDetachedFromWindow() {
         AppState.removeListener(listener)
-        DiscordRichPresence.setStatusListener(null)
+        if (discordListenerBound) {
+            DiscordRichPresence.setStatusListener(null)
+            discordListenerBound = false
+        }
         logsRequested = false
         super.onDetachedFromWindow()
     }
@@ -90,7 +94,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         draftDiscordTemplate = null
         draftDiscordJoin = null
         draftDiscordIdle = null
-        DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
+        // Cold start with Settings as the last tab must not touch DiscordRichPresence.
+        if (AppState.discordRuntimeOn && !discordListenerBound) {
+            DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
+            discordListenerBound = true
+        }
         render()
     }
 
@@ -578,7 +586,29 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val firstSnap = DiscordConnection.snapshot()
         if (firstSnap.expired && !firstSnap.busy && !firstSnap.refreshing) DiscordConnection.refreshIfNeeded()
         val discordSnap = DiscordConnection.snapshot()
-        val prSnap = DiscordRichPresence.snapshot()
+        // Only read the Rich Presence state after the user has activated it; cold start
+        // (including when Settings is the restored tab) keeps the SDK object untouched.
+        val prRuntime: Boolean
+        val prReady: Boolean
+        val prFailed: Boolean
+        val prStatus: String
+        if (AppState.discordRuntimeOn) {
+            val snap = DiscordRichPresence.snapshot()
+            prRuntime = snap.runtimeOn
+            prReady = snap.transportReady
+            prFailed = snap.initFailed
+            prStatus = snap.status
+            if (!discordListenerBound) {
+                DiscordRichPresence.setStatusListener { text -> discordStatusView?.text = text }
+                discordListenerBound = true
+            }
+        } else {
+            prRuntime = false
+            prReady = false
+            prFailed = AppState.discordInitFailed
+            prStatus = if (prFailed) "Discord status isn't available on this device."
+            else "Discord status is off. Turn on Share playing song to connect."
+        }
         discord.addView(labelRow(
             "Discord connection",
             "Rich Presence uses the official Discord Social SDK bundled in this app. On Android it works without sign-in: the SDK talks to the Discord app installed and signed in on this phone. Paste your Application ID and Public Key below, then turn on Share playing song. Signing in with Discord is optional: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and is never logged. Rich Presence uses no token."
@@ -725,18 +755,41 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         discord.addView(labelRow(dnStatusTitle, dnStatusText))
         discord.addView(switchRow(
             "Share playing song (Rich Presence)",
-            if (prSnap.transportReady) "Sends a real Listening card with the song title, artist and play/pause to Discord only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. No polling and no wake lock."
-            else "The Discord Social SDK transport is not available on this phone, so the toggle stays off. Rustify never fakes a status.",
-            s.discordPresence && prSnap.transportReady,
-            enabled = prSnap.transportReady
-        ) { on -> AppState.update(JSONObject().put("discord_presence", on)) })
+            when {
+                prFailed -> "Discord status isn't available on this device. The rest of the app keeps working normally."
+                prReady -> "Sends a real Listening card with the song title, artist and play/pause to Discord only when the song, play/pause or card text changes. Clears on pause when Idle text is empty, on hide, on screen off and on sign out. The Discord app must be installed and signed in on this phone. No polling and no wake lock."
+                else -> "Loads the Discord Social SDK only when this switch is turned on, never during app startup. The Discord app must be installed and signed in on this phone. Rustify never fakes a status."
+            },
+            prRuntime && prReady && s.discordPresence,
+            enabled = !prFailed
+        ) { on ->
+            if (on) {
+                // User action only: load the SDK now, off the cold-start path.
+                val loaded = DiscordRichPresence.activate(context)
+                if (loaded.transportReady && loaded.runtimeOn) {
+                    AppState.discordRuntimeOn = true
+                    AppState.discordInitFailed = false
+                    AppState.update(JSONObject().put("discord_presence", true))
+                } else {
+                    AppState.discordRuntimeOn = false
+                    AppState.discordInitFailed = true
+                    discordStatusView?.text = loaded.status
+                    activity.toast(loaded.status)
+                    AppState.update(JSONObject().put("discord_presence", false))
+                }
+            } else {
+                DiscordRichPresence.clear()
+                AppState.discordRuntimeOn = false
+                AppState.update(JSONObject().put("discord_presence", false))
+            }
+        })
         val prStatusCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val v = (6f * dm).toInt()
             setPadding(0, v, 0, v)
         }
         prStatusCol.addView(Ui.label(context, "Rich Presence status", 15.5f, Color.WHITE))
-        val prStatusBody = Ui.label(context, prSnap.status, 12.5f, Color.WHITE, 0.72f).apply {
+        val prStatusBody = Ui.label(context, prStatus, 12.5f, Color.WHITE, 0.72f).apply {
             maxLines = 10
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
@@ -1143,6 +1196,10 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         // ---- About ----
         val about = card("ABOUT")
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
+        about.addView(labelRow(
+            "Patch notes · ${RustifyApp.VERSION_NAME}",
+            "Bug fix: the Discord Social SDK is no longer loaded at app startup. It loads only after Share playing song is switched on in Settings, and a failed load shows a plain message instead of closing the app. The official WebRTC helper classes are bundled. Everything from 0.2.7 stays the same."
+        ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
             "Spotify pairing login, on-device audio playback and downloads, Spotify catalog, lyrics, crash logs and watchdog run in Rust."

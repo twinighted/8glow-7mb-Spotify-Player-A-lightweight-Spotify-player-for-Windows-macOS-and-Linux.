@@ -29,7 +29,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = "0.2.7.1";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";

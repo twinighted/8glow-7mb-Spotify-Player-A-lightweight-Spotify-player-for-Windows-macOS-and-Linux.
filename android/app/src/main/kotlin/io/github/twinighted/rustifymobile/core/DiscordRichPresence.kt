@@ -15,6 +15,12 @@ import android.os.Looper
  * "Listening" activity from the user's card settings and the real song, and
  * sends it only when the song, play/pause state or card settings change.
  *
+ * Loading rules:
+ * - The native SDK library is NEVER loaded at app startup or from Application.onCreate.
+ *   It is loaded lazily only when the user turns on Share playing song in Settings.
+ *   A load failure (including a Throwable) leaves Rich Presence off and shows a plain
+ *   "Discord status isn't available on this device" message.
+ *
  * Lifecycle rules:
  * - While playing in front, a short Handler tick pumps `Discord_RunCallbacks` so the
  *   SDK keeps the session alive and delivers result callbacks. When waiting for one
@@ -30,7 +36,9 @@ object DiscordRichPresence {
     data class Snapshot(
         val transportReady: Boolean,
         val status: String,
-        val active: Boolean
+        val active: Boolean,
+        val runtimeOn: Boolean,
+        val initFailed: Boolean
     )
 
     private const val PUMP_MS = 80L
@@ -39,7 +47,8 @@ object DiscordRichPresence {
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile private var transportReady = false
-    @Volatile private var sdkLoaded = false
+    @Volatile private var runtimeOn = false
+    @Volatile private var initFailed = false
     @Volatile private var foreground = false
     @Volatile private var clientStarted = false
     @Volatile private var playingNow = false
@@ -49,7 +58,7 @@ object DiscordRichPresence {
     @Volatile private var pendingGen = 0
     @Volatile private var ackedGen = 0
     @Volatile private var pendingLabel = ""
-    @Volatile private var status: String = "Discord Social SDK is not available in this build."
+    @Volatile private var status: String = "Discord status is off. Turn on Share playing song to connect."
     @Volatile private var statusListener: ((String) -> Unit)? = null
     private var activityAttached = false
     private var activityClassOk = false
@@ -111,31 +120,63 @@ object DiscordRichPresence {
         statusListener = listener
     }
 
-    fun init(context: Context) {
-        // With extractNativeLibs=false the .so stays inside the APK (not in nativeLibraryDir).
-        // Load it through the app class loader first, then let the Rust bridge resolve the
-        // already-loaded library by soname. Class.forName also initialises the wrapper jar.
-        val loaded = runCatching { System.loadLibrary(SDK_SO_LIB) }.isSuccess
-        val hasClass = runCatching { Class.forName("com.discord.socialsdk.DiscordSocialSdkInit") }.isSuccess
-        activityClassOk = hasClass
-        sdkLoaded = loaded && hasClass
-        transportReady = sdkLoaded && Core.discordAvailable()
-        status = when {
-            transportReady -> "Discord Social SDK is ready. Paste your Application ID, then turn on Share playing song."
-            sdkLoaded -> "Not sent: Discord Social SDK files are present, but the native bridge did not load on this phone."
-            else -> "Not sent: the Discord Social SDK is not included in this build."
+    /**
+     * Loads the Discord Social SDK on demand. Called ONLY from the Settings switch when the
+     * user turns on Share playing song (never from Application, Activity startup or any
+     * background component). Any load error is caught so a failed init keeps the app alive
+     * and leaves Rich Presence off with an honest message.
+     */
+    @Synchronized
+    fun activate(context: Context): Snapshot {
+        if (runtimeOn && transportReady && activityAttached) return snapshot()
+        if (initFailed) return snapshot()
+        try {
+            // With extractNativeLibs=false the .so stays inside the APK (not in nativeLibraryDir).
+            // Load it through the app class loader first, then let the Rust bridge resolve the
+            // already-loaded library by soname. Class.forName also initialises the wrapper jar
+            // and its bundled WebRTC helper classes (libwebrtc.jar).
+            System.loadLibrary(SDK_SO_LIB)
+            val hasClass = runCatching { Class.forName("com.discord.socialsdk.DiscordSocialSdkInit") }.isSuccess
+            activityClassOk = hasClass
+            transportReady = hasClass && Core.discordAvailable()
+            if (!transportReady) {
+                initFailed = true
+                runtimeOn = false
+                status = "Discord status isn't available on this device."
+                return snapshot()
+            }
+            attachActivity(context)
+            if (!activityAttached) {
+                initFailed = true
+                transportReady = false
+                runtimeOn = false
+                status = "Discord status isn't available on this device."
+                return snapshot()
+            }
+            runtimeOn = true
+            foreground = true
+            initFailed = false
+            status = "Discord Social SDK is ready. Turn on Share playing song to show your music on Discord."
+        } catch (t: Throwable) {
+            // Includes LinkageError, UnsatisfiedLinkError and any exception from the wrapper.
+            transportReady = false
+            runtimeOn = false
+            activityAttached = false
+            initFailed = true
+            status = "Discord status isn't available on this device."
         }
+        return snapshot()
     }
 
-    /** MainActivity calls this so the SDK gets the real Activity for its RPC service binding. */
-    fun attachActivity(current: Activity) {
+    /** Gives the SDK the real Activity for its RPC service binding after lazy activation. */
+    private fun attachActivity(context: Context) {
         if (!activityClassOk) return
-        runCatching {
+        val current = context as? Activity ?: return
+        try {
             com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(current)
             activityAttached = true
-        }.onFailure {
+        } catch (t: Throwable) {
             activityAttached = false
-            setStatus("Discord Social SDK setup failed: ${it.javaClass.simpleName}.")
         }
     }
 
@@ -170,10 +211,10 @@ object DiscordRichPresence {
      */
     fun onPlaybackChanged(state: PlaybackState, spotifySignedIn: Boolean) {
         val settings = AppState.settings
+        // Never load or touch the SDK before the user switches it on in Settings.
+        if (!runtimeOn) return
         if (!transportReady) {
-            if (settings.discordPresence) {
-                setStatus(if (sdkLoaded) "Not sent: the Discord Social SDK native bridge is unavailable." else "Not sent: the Discord Social SDK is not included in this build.")
-            }
+            if (settings.discordPresence) setStatus("Discord status isn't available on this device.")
             return
         }
         if (!settings.discordPresence) {
@@ -251,21 +292,34 @@ object DiscordRichPresence {
         schedulePump()
     }
 
-    /** Clears any presence and disconnects the native client. */
+    /**
+     * Clears any presence, disconnects the native client and resets runtime state so a
+     * later toggle-on re-attaches the current Activity. Safe when never activated.
+     */
     fun clear() {
         shutdownClient(null)
-        setStatus(if (transportReady) "Sharing is off. Turn on Share playing song to show your music on Discord." else status)
+        runtimeOn = false
+        foreground = false
+        activityAttached = false
+        val message = if (initFailed) "Discord status isn't available on this device."
+        else "Sharing is off. Turn on Share playing song to show your music on Discord."
+        setStatus(message)
     }
 
     /** MainActivity onDestroy: stops everything and drops the native SDK client. */
     fun shutdown() {
         statusListener = null
         shutdownClient(null)
+        runtimeOn = false
+        foreground = false
+        activityAttached = false
     }
 
     fun snapshot(): Snapshot = Snapshot(
         transportReady = transportReady,
         status = status,
-        active = clientStarted && presenceShown
+        active = clientStarted && presenceShown,
+        runtimeOn = runtimeOn,
+        initFailed = initFailed
     )
 }

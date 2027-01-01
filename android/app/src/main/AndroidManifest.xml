@@ -17,6 +17,18 @@
     <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove" />
 
+    <!-- Entries required by the official Discord Social SDK manifest for Rich Presence
+         discovery on Android: the Discord app and its RPC service. -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="com.discord.socialsdk.rpc.IDiscordRpcService" />
+        </intent>
+        <package android:name="com.discord" />
+    </queries>
+
     <application
         android:name=".RustifyApp"
         android:allowBackup="false"
@@ -49,7 +61,8 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Rich Presence does not use the SDK's microphone service or sign-in activity. -->
+        <!-- Rich Presence does not use the SDK's microphone service or sign-in activity.
+             They are removed explicitly in case an SDK manifest is ever merged. -->
         <activity
             android:name="com.discord.socialsdk.AuthenticationActivity"
             tools:node="remove" />

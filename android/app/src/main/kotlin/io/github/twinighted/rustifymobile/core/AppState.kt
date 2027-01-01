@@ -12,6 +12,14 @@ object AppState {
     @Volatile
     var signedIn: Boolean = false
 
+    /** True only after the user turns Discord Rich Presence on in Settings in this process. */
+    @Volatile
+    var discordRuntimeOn: Boolean = false
+
+    /** True only after a user switch-on attempt failed in this process (never persisted). */
+    @Volatile
+    var discordInitFailed: Boolean = false
+
     @Volatile
     var profileName: String = ""
 

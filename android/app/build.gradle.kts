@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.twinighted.rustifymobile"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20700
-        versionName = "0.2.7"
+        versionCode = 20701
+        versionName = "0.2.7.1"
         androidResources {
             localeFilters += listOf("en")
         }
@@ -70,9 +70,11 @@ kotlin {
     }
 }
 
-// The official Discord Social SDK wrapper jar (Rich Presence only). Its native
-// arm64 library lives in src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so.
+// The official Discord Social SDK wrapper jar and the WebRTC helper classes
+// from the same official AAR (libwebrtc.jar; JNI_OnLoad looks them up). Its
+// native arm64 library lives in src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so.
 // No other third-party libraries are used.
 dependencies {
     implementation(files("libs/discord_partner_sdk.jar"))
+    implementation(files("libs/libwebrtc.jar"))
 }

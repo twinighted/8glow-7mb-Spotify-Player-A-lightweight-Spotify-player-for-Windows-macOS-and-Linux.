@@ -138,7 +138,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onCreate(savedInstanceState)
         app = application as RustifyApp
         Repo.app = app
-        DiscordRichPresence.attachActivity(this)
+        // Cold start never touches DiscordRichPresence; the SDK loads only after the
+        // user switches Share playing song on in Settings.
         setupWindow()
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
         AppState.addListener(settingsListener)
@@ -798,8 +799,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
         if (!s.pauseOnUnplug) autoPausedByUnplug = false
-        if (!s.discordPresence) DiscordRichPresence.clear()
-        else DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        if (AppState.discordRuntimeOn) {
+            if (!s.discordPresence) {
+                DiscordRichPresence.clear()
+                AppState.discordRuntimeOn = false
+            } else DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        }
         val t = controller.state.track
         val accent = currentAccent()
         if (t != null) screenBg.applyPalette(ImageLoader.paletteFor(t), accent) else screenBg.applyAccent(Ui.WHITE)
@@ -1135,9 +1140,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         Core.setForeground(true)
         DiscordConnection.setForeground(true)
         DiscordConnection.refreshIfNeeded()
-        DiscordRichPresence.setForeground(true)
-        // Re-send the current song to a real Discord transport after returning to the front.
-        DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        if (AppState.discordRuntimeOn) {
+            DiscordRichPresence.setForeground(true)
+            // Re-send the current song to a real Discord transport after returning to the front.
+            DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+        }
         if (AppState.signedIn) main.removeCallbacks(resumeTick)
         main.postDelayed(resumeTick, 700L)
         GlassMotion.setForeground(splash == null)
@@ -1165,7 +1172,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
         DiscordConnection.setForeground(false)
-        DiscordRichPresence.setForeground(false)
+        if (AppState.discordRuntimeOn) DiscordRichPresence.setForeground(false)
         Core.setForeground(false)
         super.onPause()
     }
@@ -1174,7 +1181,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.setVisible(false)
         controller.flushResume()
         DiscordConnection.setForeground(false)
-        DiscordRichPresence.setForeground(false)
+        if (AppState.discordRuntimeOn) DiscordRichPresence.setForeground(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         BeatHaptic.cancel()
@@ -1199,7 +1206,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         runCatching { unregisterReceiver(headsetReceiver) }
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
-        DiscordRichPresence.shutdown()
+        if (AppState.discordRuntimeOn) {
+            DiscordRichPresence.shutdown()
+            AppState.discordRuntimeOn = false
+        }
         if (::player.isInitialized) player.release()
         super.onDestroy()
     }

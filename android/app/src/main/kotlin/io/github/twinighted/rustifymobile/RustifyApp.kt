@@ -6,7 +6,6 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DiscordConnection
-import io.github.twinighted.rustifymobile.core.DiscordRichPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.PlayerController
@@ -56,7 +55,8 @@ class RustifyApp : Application() {
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
-        DiscordRichPresence.init(this)
+        // Discord Rich Presence is never loaded at app startup. Its SDK native library
+        // is opened lazily only after the user turns on Share playing song in Settings.
         BeatHaptic.init(this)
         WrappedStats.init(this)
 
@@ -121,7 +121,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.7"
-        const val VERSION_CODE = 20700
+        const val VERSION_NAME = "0.2.7.1"
+        const val VERSION_CODE = 20701
     }
 }

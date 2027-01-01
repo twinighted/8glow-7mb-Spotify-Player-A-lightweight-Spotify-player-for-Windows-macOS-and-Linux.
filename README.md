@@ -1,11 +1,11 @@
-# Rustify Mobile 0.2.7
+# Rustify Mobile 0.2.7.1
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.7` (versionCode `20700`)
+- Version: `0.2.7.1` (versionCode `20701`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.7-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk`
 
 ## What is in the app
 
@@ -68,9 +68,16 @@ preview/                      Rendered icon and splash check (HTML + PNG)
 .github/workflows/android.yml Android CI: Rust tests, Rust build, APK build, verify
 ```
 
+## Crash fix (0.2.7.1, 2026-01-01)
+
+- **Discord SDK lazy load**: `libdiscord_partner_sdk.so` is never loaded at app startup or from `RustifyApp.onCreate`. The SDK loads only when the user turns on Share playing song in Settings, inside a `try/catch Throwable`, and a failed load shows "Discord status isn't available on this device" while leaving the rest of the app working. The persisted setting is ignored until the user switches it on in the current process.
+- **WebRTC helper jar**: added the official AAR's `libwebrtc.jar` (485,327 bytes, `com.discord.org.webrtc` classes) alongside `discord_partner_sdk.jar`; the old no-op `ContextUtils` stub is removed. The APK verify script checks those classes are in the dex and that RustifyApp.kt has no Rich Presence reference.
+- **Manifest/proguard**: added the SDK manifest's `<queries>` entries for the Discord app, its RPC service and Custom Tabs. Microphone, Bluetooth, `AuthenticationActivity` and the SDK `ForegroundService` stay removed. Proguard rules keep `org.webrtc.**` and `com.discord.**`.
+- **Version**: `0.2.7.1` (versionCode `20701`). No feature changes from 0.2.7.
+
 ## Latest round (0.2.7, 2026-01-01)
 
-- **Discord Social SDK**: bundled the official arm64 jar + `libdiscord_partner_sdk.so` (16 KB aligned); real Listening Rich Presence through the exported C API with no token (dlopen bridge), wrapper used only for engine context with a no-op WebRTC `ContextUtils` stub. SDK microphone/Bluetooth/AuthenticationActivity/ForegroundService entries removed via manifest merger. Status is only "Sent to Discord" after the SDK callback; updates only on song/play-pause/card change; clear and disconnect on pause/stop unless Idle text (then the idle card is pushed once, the callback pump stops, and the client stays connected only to keep that idle card visible); hidden/screen off/pause without idle text leaves no socket, retry, poll or wake lock; disconnect in `onDestroy`. Both paste boxes/defaults stay; default app id still returned Invalid client id on 2027-01-01 for OAuth.
+- **Discord Social SDK**: bundled the official arm64 `discord_partner_sdk.jar`, `libwebrtc.jar` and `libdiscord_partner_sdk.so` (16 KB aligned); real Listening Rich Presence through the exported C API with no token (dlopen bridge), wrapper used only for engine context; the real bundled `libwebrtc.jar` provides `com.discord.org.webrtc.ContextUtils`. The SDK native library is never loaded at app startup; it loads lazily only when the Settings switch is turned on. SDK microphone/Bluetooth/AuthenticationActivity/ForegroundService entries removed via manifest merger. Status is only "Sent to Discord" after the SDK callback; updates only on song/play-pause/card change; clear and disconnect on pause/stop unless Idle text (then the idle card is pushed once, the callback pump stops, and the client stays connected only to keep that idle card visible); hidden/screen off/pause without idle text leaves no socket, retry, poll or wake lock; disconnect in `onDestroy`. Both paste boxes/defaults stay; default app id still returned Invalid client id on 2027-01-01 for OAuth.
 - **Discord card**: Settings → Discord connection has Line text (`{song}`, `{artist}`, `{album}`, default `"Listening to {song}"`), Song first / Artist first, Join words (default `by`), Show album, Show progress, Card large image (real cover when HTTPS ≤300 chars, else app icon), Idle text, Save + live preview; all saved in Rust settings.
 - **Pulse shapes**: round glass buttons (shuffle, repeat, lyrics, queue, sleep moon, more, chevron, star, play) scale as one whole piece around the centre (fill, rim, glow, icon together); the tilted clip-path sheen is gone and glow/ripple growth is clamped inside view bounds so fast beats cannot clip into grey shards. Seek/volume knob glows clamp at the ends. The mini pill scales as one piece and uses a cached downsampled frosted backdrop instead of RenderNode/RenderEffect.
 - **Lyrics**: pulsing current line scales 2.8% around its own centre and the lyrics list is clipped to its sheet viewport, so it never leaves the card or overlaps header/footer; the rest of the lyrics look is untouched.
@@ -94,10 +101,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.7-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.1-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).
@@ -106,7 +113,7 @@ The release APK is signed with `android/rustify-mobile.keystore` (alias `rustify
 
 ## Network and privacy
 
-- No analytics, no ads. The only bundled third-party SDK is Discord's official Social SDK arm64 library for local Rich Presence (jar + `.so`); it has no telemetry.
+- No analytics, no ads. The only bundled third-party SDK is Discord's official Social SDK arm64 library for local Rich Presence (`discord_partner_sdk.jar` + `libwebrtc.jar` + `.so`); it has no telemetry.
 - Spotify tokens stay on the phone, encrypted with a key that never leaves the Android Keystore.
 - The app talks only to Spotify hosts (accounts, catalog GraphQL/spclient, audio key and audio file hosts and image CDNs), LRCLIB (`lrclib.net`) and Lyrics.ovh (`lyrics.ovh`) for lyrics, and Google Translate for English lyric translation, all over HTTPS with certificate verification. Rich Presence goes through Discord's local SDK transport to the installed Discord app; optional Discord OAuth device-flow sign-in talks only to `discord.com` over HTTPS. There is no proxy setting.
 - Album artwork and song data stay on the phone. Playlists, likes and playback changes go only to Spotify.
