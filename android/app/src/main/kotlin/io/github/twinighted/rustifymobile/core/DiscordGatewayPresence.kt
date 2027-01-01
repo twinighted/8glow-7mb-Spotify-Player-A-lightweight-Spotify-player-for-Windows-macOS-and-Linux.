@@ -561,7 +561,8 @@ object DiscordGatewayPresence {
     private data class TokenDiagnostics(
         val stored: String,
         val scopes: String,
-        val refreshedAt: String
+        val refreshedAt: String,
+        val attempt: String
     )
 
     private fun tokenDiagnostics(): TokenDiagnostics {
@@ -570,7 +571,7 @@ object DiscordGatewayPresence {
         val scopes = when {
             snap == null -> "Unknown"
             snap.scopes.isNotBlank() -> snap.scopes
-            snap.hasToken -> "identify (not recorded)"
+            snap.hasToken -> "openid identify (not recorded)"
             else -> "None recorded."
         }
         val refreshed = when {
@@ -580,7 +581,9 @@ object DiscordGatewayPresence {
                 "Not refreshed yet (signed in ${formatTime(snap.signedInAtMs)})"
             else -> "Never"
         }
-        return TokenDiagnostics(stored, scopes, refreshed)
+        val attempt = snap?.signInAttempt?.takeIf { it.isNotBlank() }
+            ?: "No sign-in attempt recorded yet."
+        return TokenDiagnostics(stored, scopes, refreshed, attempt)
     }
 
     private fun DiscordGatewayDiagnostics.Diagnostics.withToken(): DiscordGatewayDiagnostics.Diagnostics {
@@ -599,7 +602,8 @@ object DiscordGatewayPresence {
             tokenState = fixedTokenState,
             tokenStored = t.stored,
             tokenScopes = t.scopes,
-            tokenRefreshedAt = t.refreshedAt
+            tokenRefreshedAt = t.refreshedAt,
+            signInAttempt = t.attempt
         )
     }
 

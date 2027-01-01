@@ -13,7 +13,10 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
 import java.util.Base64
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
@@ -21,11 +24,13 @@ import javax.net.ssl.HttpsURLConnection
  * Optional Discord sign-in with the OAuth2 authorization-code flow and PKCE.
  *
  * Public client only: no client secret is ever embedded or sent. The app opens
- * Discord's authorization page in the phone browser with scope `identify` and
- * redirect URI `rustifymobile://authorize/callback`. After Discord redirects
+ * Discord's authorization page in the phone browser with scopes `openid identify`
+ * and redirect URI `rustifymobile://authorize/callback`. After Discord redirects
  * back, the one-time code is exchanged for an access token and a refresh token
  * on a background worker. That redirect URI must be registered in the Discord
  * Developer Portal under OAuth2 -> Redirects for the Application ID in use.
+ * A legacy token that lacks the `identify` scope is removed at startup so the
+ * user can sign in again and Diagnostics shows token stored No.
  *
  * Tokens live only in this app's private SharedPreferences on this phone, are
  * sent only to discord.com endpoints and the Discord gateway, and are never
@@ -38,7 +43,7 @@ object DiscordConnection {
     private const val TOKEN_ENDPOINT = "https://discord.com/api/oauth2/token"
     private const val REVOKE_ENDPOINT = "https://discord.com/api/oauth2/token/revoke"
     private const val PREFS = "rustify_discord"
-    private const val SCOPE = "identify"
+    private const val SCOPE = "openid identify"
     private const val REFRESH_MARGIN_MS = 5 * 60_000L
     private const val REFRESH_COOLDOWN_MS = 30_000L
     private const val PENDING_TTL_MS = 10 * 60_000L
@@ -62,7 +67,8 @@ object DiscordConnection {
         val lastRefreshedAtMs: Long = 0L,
         val signedInAtMs: Long = 0L,
         val expiresAtMs: Long = 0L,
-        val redirectUri: String = REDIRECT_URI
+        val redirectUri: String = REDIRECT_URI,
+        val signInAttempt: String = ""
     )
 
     private data class Reply(val code: Int, val body: String)
@@ -104,7 +110,41 @@ object DiscordConnection {
             val ctx = context.applicationContext
             appContext = ctx
             prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            discardLegacyTokenWithoutIdentify()
         }
+    }
+
+    /**
+     * Older builds saved a device-flow token without the identify scope.
+     * That token can never authenticate the gateway and blocks the Sign in button, so remove
+     * it once at startup. A token without a recorded scope is also treated as legacy.
+     */
+    private fun discardLegacyTokenWithoutIdentify() {
+        val token = prefs.getString("access_token", "").orEmpty().trim()
+        if (token.isEmpty()) return
+        val scopes = prefs.getString("scopes", "").orEmpty()
+        val list = scopes.split(' ', ',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        if (list.contains("identify")) return
+        prefs.edit()
+            .remove("access_token")
+            .remove("refresh_token")
+            .remove("scopes")
+            .remove("expires_at_ms")
+            .remove("signed_in_at_ms")
+            .remove("last_refreshed_ms")
+            .remove("redirect_uri")
+            .remove("client_id")
+            .commit()
+        recordAttempt("old token without identify scope removed; sign in again")
+    }
+
+    /** Saves a plain-language stage for the last Discord sign-in attempt. Never includes a token. */
+    private fun recordAttempt(stage: String) {
+        if (!::prefs.isInitialized) return
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val text = "$stamp · " + stage.trim().take(200)
+        prefs.edit().putString("last_signin_attempt", text).apply()
+        notifyChanged()
     }
 
     fun snapshot(): Snapshot {
@@ -129,7 +169,8 @@ object DiscordConnection {
             lastRefreshedAtMs = prefs.getLong("last_refreshed_ms", 0L),
             signedInAtMs = prefs.getLong("signed_in_at_ms", 0L),
             expiresAtMs = expiresAt,
-            redirectUri = REDIRECT_URI
+            redirectUri = REDIRECT_URI,
+            signInAttempt = prefs.getString("last_signin_attempt", "").orEmpty()
         )
     }
 
@@ -166,12 +207,14 @@ object DiscordConnection {
     fun signIn(appId: String) {
         if (!::prefs.isInitialized) {
             lastError = "Discord sign-in is not ready yet. Try again."
+            recordAttempt("not started: Discord sign-in is not ready yet")
             notifyChanged()
             return
         }
         val clientId = appId.trim()
         if (!clientId.matches(Regex("\\d{17,20}"))) {
             lastError = "Enter a 17 to 20 digit Discord Application ID first."
+            recordAttempt("not started: invalid Discord Application ID")
             notifyChanged()
             return
         }
@@ -202,6 +245,7 @@ object DiscordConnection {
             savePendingLocked()
             lastError = null
         }
+        recordAttempt("started; opened browser with scope $SCOPE")
         notifyChanged()
         openBrowser(uri.toString(), myEpoch)
     }
@@ -216,6 +260,7 @@ object DiscordConnection {
             verificationUri = ""
             lastError = "Sign in cancelled."
         }
+        recordAttempt("cancelled by user")
         notifyChanged()
     }
 
@@ -234,10 +279,15 @@ object DiscordConnection {
         var exchangeVerifier = ""
         var myEpoch = -1
         var changed = false
+        var outcome = ""
         synchronized(lock) {
             if (!busy || !waiting || pendingState.isEmpty()) restorePendingLocked()
-            if (!busy || !waiting || pendingState.isEmpty()) {
+            if (busy && !waiting && pendingState.isEmpty()) {
+                // A code exchange for this sign-in is already running; ignore a duplicate redirect.
+                outcome = ""
+            } else if (!busy || !waiting || pendingState.isEmpty()) {
                 lastError = "Discord sign-in expired or was cancelled. Tap Sign in and try again."
+                outcome = "returned from browser; no pending sign-in (expired or cancelled)"
                 changed = true
             } else {
                 val returnedState = uri.getQueryParameter("state").orEmpty()
@@ -250,6 +300,7 @@ object DiscordConnection {
                     waiting = false
                     verificationUri = ""
                     lastError = "Discord sign-in state did not match. Tap Sign in and try again."
+                    outcome = "returned from browser; state mismatch"
                     changed = true
                 } else if (!error.isNullOrBlank()) {
                     clearPendingLocked()
@@ -262,6 +313,7 @@ object DiscordConnection {
                     } else {
                         "Discord sign-in failed: ${description?.takeIf { it.isNotBlank() } ?: error}"
                     }
+                    outcome = "returned from browser; Discord error: ${description?.takeIf { it.isNotBlank() } ?: error}"
                     changed = true
                 } else {
                     code = uri.getQueryParameter("code").orEmpty()
@@ -272,6 +324,7 @@ object DiscordConnection {
                         waiting = false
                         verificationUri = ""
                         lastError = "Discord did not return a sign-in code. Tap Sign in and try again."
+                        outcome = "returned from browser; no code in redirect"
                         changed = true
                     } else {
                         exchangeClient = pendingClientId
@@ -281,11 +334,13 @@ object DiscordConnection {
                         waiting = false
                         verificationUri = ""
                         lastError = null
+                        outcome = "returned from browser; code received; exchanging token"
                         changed = true
                     }
                 }
             }
         }
+        if (outcome.isNotEmpty()) recordAttempt(outcome)
         if (myEpoch >= 0) {
             notifyChanged()
             worker.execute { completeAuthorization(myEpoch, exchangeClient, exchangeVerifier, code) }
@@ -320,6 +375,7 @@ object DiscordConnection {
             lastError = if (cleared) null else "Could not remove the Discord token from this phone."
             refreshing = false
         }
+        recordAttempt(if (cleared) "signed out; token and scopes cleared" else "sign out failed; token not cleared")
         notifyChanged()
         main.post { onTokenChanged?.invoke("") }
         val token = refresh.ifEmpty { access }
@@ -365,6 +421,7 @@ object DiscordConnection {
         val ctx = appContext
         if (ctx == null) {
             lastError = "No browser is available. Open Discord sign-in from Settings."
+            recordAttempt("browser not opened; no browser available")
             notifyChanged()
             return
         }
@@ -372,6 +429,7 @@ object DiscordConnection {
             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
             lastError = "No browser is available. Open Discord sign-in from Settings."
+            recordAttempt("browser not opened; could not start browser")
             notifyChanged()
         }
     }
@@ -418,6 +476,12 @@ object DiscordConnection {
                         }
                     }
                 }
+                if (myEpoch == epoch) {
+                    recordAttempt(
+                        if (saved) "token exchange HTTP ${reply.code}; saved with scope $scope"
+                        else "token exchange HTTP ${reply.code}; token received but could not be saved"
+                    )
+                }
                 if (saved) {
                     notifyChanged()
                     main.post { onTokenChanged?.invoke(access) }
@@ -425,10 +489,15 @@ object DiscordConnection {
                     notifyChanged()
                 }
             } else if (myEpoch == epoch) {
-                fail(myEpoch, authError(reply, json))
+                val message = authError(reply, json)
+                fail(myEpoch, message, "token exchange HTTP ${reply.code}; $message")
             }
         } catch (t: Throwable) {
-            fail(myEpoch, "Could not reach Discord to finish sign in. Check your connection and try again.")
+            fail(
+                myEpoch,
+                "Could not reach Discord to finish sign in. Check your connection and try again.",
+                "token exchange failed; could not reach Discord"
+            )
         }
     }
 
@@ -574,18 +643,26 @@ object DiscordConnection {
             if (myEpoch != epoch) return@post
             val ctx = appContext
             if (ctx == null) {
-                fail(myEpoch, "No browser is available. Open Discord sign-in from Settings.")
+                fail(
+                    myEpoch,
+                    "No browser is available. Open Discord sign-in from Settings.",
+                    "browser not opened; no browser available"
+                )
                 return@post
             }
             runCatching {
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }.onFailure {
-                fail(myEpoch, "No browser is available. Open Discord sign-in from Settings.")
+                fail(
+                    myEpoch,
+                    "No browser is available. Open Discord sign-in from Settings.",
+                    "browser not opened; could not start browser"
+                )
             }
         }
     }
 
-    private fun fail(myEpoch: Int, message: String) {
+    private fun fail(myEpoch: Int, message: String, attempt: String? = null) {
         var applied = false
         synchronized(lock) {
             if (myEpoch == epoch) {
@@ -599,7 +676,10 @@ object DiscordConnection {
                 applied = true
             }
         }
-        if (applied) notifyChanged()
+        if (applied) {
+            recordAttempt(attempt ?: "failed: $message")
+            notifyChanged()
+        }
     }
 
     private fun clearPendingLocked() {
@@ -622,7 +702,7 @@ object DiscordConnection {
             .putString("pending_verifier", pendingVerifier)
             .putLong("pending_at_ms", pendingStartedAt)
             .putString("pending_uri", verificationUri)
-            .apply()
+            .commit()
     }
 
     private fun restorePendingLocked() {
@@ -669,7 +749,7 @@ object DiscordConnection {
             err == "invalid_grant" ->
                 "Discord rejected the sign-in code or redirect. Check that $REDIRECT_URI is registered under OAuth2 → Redirects for this Application ID, then tap Sign in again."
             err == "invalid_scope" ->
-                "Discord rejected the sign-in scope identify. Check the Application ID and tap Sign in again."
+                "Discord rejected the sign-in scopes $SCOPE. Check the Application ID and tap Sign in again."
             desc.isNotEmpty() -> "Discord sign-in failed: $desc"
             msg.isNotEmpty() -> "Discord sign-in failed: $msg"
             else -> "Discord sign-in failed (HTTP ${reply.code}). Check OAuth2 → Public Client on and Redirect URI $REDIRECT_URI in the Discord Developer Portal."

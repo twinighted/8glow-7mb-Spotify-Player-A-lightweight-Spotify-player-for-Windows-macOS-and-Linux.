@@ -77,6 +77,9 @@ require_absent "$MANIFEST_TREE" ":discord" ":discord process is still declared i
 require_in "$MANIFEST_TREE" "rustifymobile" "Missing rustifymobile OAuth redirect scheme in AndroidManifest.xml"
 require_in "$MANIFEST_TREE" "authorize" "Missing authorize host in AndroidManifest.xml"
 require_in "$MANIFEST_TREE" "/callback" "Missing /callback path in AndroidManifest.xml"
+require_in "$MANIFEST_TREE" "DiscordOAuthCallbackActivity" "Missing DiscordOAuthCallbackActivity in AndroidManifest.xml"
+require_in "$MANIFEST_TREE" "android.intent.category.BROWSABLE" "Missing BROWSABLE category for OAuth redirect"
+require_in "$MANIFEST_TREE" "android.intent.category.DEFAULT" "Missing DEFAULT category for OAuth redirect"
 if printf '%s\n' "$BADGING" | grep -E "uses-permission: name='android.permission.(RECORD_AUDIO|FOREGROUND_SERVICE_MICROPHONE|MODIFY_AUDIO_SETTINGS|BLUETOOTH|BLUETOOTH_CONNECT|BLUETOOTH_SCAN)'" >/dev/null; then
   echo "Unexpected SDK-only permission kept" >&2
   exit 1
@@ -121,6 +124,7 @@ for need in \
   'https://discord.com/oauth2/authorize' \
   'https://discord.com/api/oauth2/token' \
   'rustifymobile://authorize/callback' \
+  'openid identify' \
   'code_challenge_method' \
   'external-assets'
 do
@@ -158,12 +162,21 @@ if grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService
     "${SOURCE_PATHS[@]}" >&2 || true
   exit 1
 fi
-if ! grep -q 'handleRedirect' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/MainActivity.kt"; then
-  echo "MainActivity does not handle the Discord OAuth redirect" >&2
+CALLBACK_ACTIVITY="$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/DiscordOAuthCallbackActivity.kt"
+if [ ! -f "$CALLBACK_ACTIVITY" ]; then
+  echo "DiscordOAuthCallbackActivity.kt is missing" >&2
   exit 1
 fi
-if ! grep -q 'onNewIntent' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/MainActivity.kt"; then
-  echo "MainActivity is missing onNewIntent for the OAuth redirect" >&2
+if ! grep -q 'DiscordConnection.handleRedirect' "$CALLBACK_ACTIVITY"; then
+  echo "DiscordOAuthCallbackActivity does not handle the Discord OAuth redirect" >&2
+  exit 1
+fi
+if ! grep -q 'rustifymobile' "$CALLBACK_ACTIVITY"; then
+  echo "DiscordOAuthCallbackActivity does not name the redirect URI scheme" >&2
+  exit 1
+fi
+if ! grep -q 'Last Discord sign-in attempt' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayDiagnostics.kt"; then
+  echo "Diagnostics is missing the last Discord sign-in attempt line" >&2
   exit 1
 fi
 
