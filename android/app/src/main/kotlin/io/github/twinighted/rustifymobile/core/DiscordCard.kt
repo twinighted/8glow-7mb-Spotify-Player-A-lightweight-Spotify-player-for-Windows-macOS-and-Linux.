@@ -4,8 +4,8 @@ import org.json.JSONObject
 
 /**
  * Builds the real Rich Presence payload from the user's "Discord card" settings
- * and the real playing song. The SDK uses ActivityTypes::Playing, so Discord
- * shows:
+ * and the real playing song. The gateway activity type is Playing (0), so
+ * Discord shows:
  *
  *   Playing Spotify             (top line; the app's registered name)
  *   <details>                   (line template, default "Listening to <song>")
@@ -14,9 +14,8 @@ import org.json.JSONObject
  * The visible "Listening to ..." wording lives in details so the card still
  * reads the way the user wants. Song, artist and album always come from the
  * real track. When the cover setting is on and the track has a valid HTTPS
- * cover URL of 1..300 characters, it is sent as ActivityAssets large image
- * (Discord Social SDK 1.11 allows a registered asset key or external URL);
- * otherwise Discord shows the app icon.
+ * cover URL of 1..300 characters, it is sent as the activity's large image
+ * URL; otherwise no large image is sent and Discord shows the app icon.
  */
 object DiscordCard {
     data class Options(
@@ -36,7 +35,7 @@ object DiscordCard {
         val state: String,
         val startSec: Long,
         val endSec: Long,
-        /** External HTTPS cover URL for ActivityAssets large image, or empty for the app icon. */
+        /** External HTTPS cover URL for the gateway activity large image, or empty for the app icon. */
         val largeImage: String,
         /** Top line as Discord shows it, for the Settings preview. */
         val previewTop: String,
@@ -66,7 +65,7 @@ object DiscordCard {
         )
     }
 
-    /** ActivityAssets large image accepts an asset key or external URL of 1..300 chars; only HTTPS is sent. */
+    /** The gateway activity large image URL is sent only when it is HTTPS and 1..300 characters. */
     fun usableCoverUrl(raw: String): String {
         val url = raw.trim()
         if (url.length !in 1..300 || !url.startsWith("https://")) return ""

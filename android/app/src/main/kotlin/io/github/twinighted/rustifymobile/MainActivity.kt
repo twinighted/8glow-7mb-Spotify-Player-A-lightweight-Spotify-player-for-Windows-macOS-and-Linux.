@@ -29,7 +29,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DiscordConnection
-import io.github.twinighted.rustifymobile.core.DiscordRichPresence
+import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Native
@@ -138,7 +138,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         super.onCreate(savedInstanceState)
         app = application as RustifyApp
         Repo.app = app
-        // Cold start never touches DiscordRichPresence; the SDK loads only after the
+        // Cold start never touches Discord Rich Presence; the gateway client starts only after the
         // user switches Share playing song on in Settings.
         setupWindow()
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
@@ -799,11 +799,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
         if (!s.pauseOnUnplug) autoPausedByUnplug = false
-        // Turning the switch off clears synchronously in Settings before it saves; this
-        // path only refreshes the service after card settings or playback change.
+        // Turning the switch off clears immediately in Settings before it saves; this
+        // path only refreshes the gateway card after card settings or playback change.
         if (AppState.discordRuntimeOn) {
-            DiscordRichPresence.setSignInState(DiscordConnection.snapshot().signedIn)
-            DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+            DiscordGatewayPresence.setSignInState(DiscordConnection.snapshot().signedIn)
+            DiscordGatewayPresence.onPlaybackChanged(controller.state, AppState.signedIn)
         }
         val t = controller.state.track
         val accent = currentAccent()
@@ -1141,9 +1141,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         DiscordConnection.setForeground(true)
         DiscordConnection.refreshIfNeeded()
         if (AppState.discordRuntimeOn) {
-            DiscordRichPresence.setSignInState(DiscordConnection.snapshot().signedIn)
+            DiscordGatewayPresence.setSignInState(DiscordConnection.snapshot().signedIn)
             // Re-send the current song while returning to the front; background state stays untouched.
-            DiscordRichPresence.onPlaybackChanged(controller.state, AppState.signedIn)
+            DiscordGatewayPresence.onPlaybackChanged(controller.state, AppState.signedIn)
         }
         if (AppState.signedIn) main.removeCallbacks(resumeTick)
         main.postDelayed(resumeTick, 700L)
@@ -1205,9 +1205,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
         // Keep Rich Presence alive when the Activity closes: detach only the Settings listeners.
-        // Never clear, deactivate or unbind the :discord service here; switch off, real playback
+        // The main-process gateway socket stays up while music plays; switch off, real playback
         // stop, sign-out reset or the app process ending handles teardown.
-        DiscordRichPresence.detachUi()
+        DiscordGatewayPresence.detachUi()
         if (::player.isInitialized) player.release()
         super.onDestroy()
     }

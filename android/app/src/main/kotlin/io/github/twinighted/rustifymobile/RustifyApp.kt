@@ -59,8 +59,8 @@ class RustifyApp : Application() {
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
-        // Discord Rich Presence is never loaded at app startup. Its SDK native library
-        // is opened lazily only after the user turns on Share playing song in Settings.
+        // Discord Rich Presence is never loaded at app startup. The gateway client and
+        // the legacy SDK path start only after the user turns on Share playing song.
         BeatHaptic.init(this)
         WrappedStats.init(this)
 
@@ -125,7 +125,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.7.6"
-        const val VERSION_CODE = 20706
+        const val VERSION_NAME = "0.2.7.7"
+        const val VERSION_CODE = 20707
     }
 }

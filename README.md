@@ -1,11 +1,11 @@
-# Rustify Mobile 0.2.7.6
+# Rustify Mobile 0.2.7.7
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.7.6` (versionCode `20706`)
+- Version: `0.2.7.7` (versionCode `20707`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.7.6-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.7.7-arm64-v8a.apk`
 
 ## What is in the app
 
@@ -30,7 +30,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 - **Downloads**: Download saves the real Spotify audio for a track (decrypted OGG Vorbis) in the app's files folder, together with track info, artwork and lyrics. Library → Downloads shows each song's size, Newest / Largest sort chips and the total size. Downloaded tracks play offline from the pinned cache. Removing a download deletes the pinned audio.
 - **Cache and storage**: streamed songs use a disk cache with a size limit (256, 512, 1024 or 2048 MB in Settings; the default is 512 MB). When the limit is reached, old cached songs are pruned. Settings has a Clear cache button with a confirm step: it removes streamed audio, cached artwork and lyrics, and keeps saved downloads. Saved downloads are cleared only with the separate Clear downloads button.
 - **Sleep timer**: stops playback after the chosen time. About 6 seconds before the end, the volume fades out smoothly, then playback pauses, the saved volume returns and the media card stops. It stays stopped until you press play again. One system alarm is used; no polling timer. The full player moon button toggles it on/off (30 min default) and hold opens the same length picker as Settings.
-- **Settings**: every row and slider has a short explanation. Appearance (outline opacity, song/custom accent colour with RGB picker, glass, transparent glass, AMOLED idle), Animations (master, per-kind switches, speed, reset speed), all-text/lyrics/thumbnail outline/haptic beat pulse, bottom tab visibility and hide labels, weather/effects with the exact GPU/battery warning, volume normalise (off by default), offline mode, auto-advance, translated lyrics, Discord, setup guide, Wrapped, sleep timer, cache size limit, Clear cache, Clear downloads, account sign out, crash and watchdog logs. Discord connection card: two plain paste boxes for the Application ID (default public id `1588358877445882008`) and Public Key (default public key `de6ed3a0…5799`), both saved and shown again with a short explanation under each. Sign in uses Discord's OAuth2 device flow in the phone browser; tokens stay only in the app's private storage on this phone, go only to discord.com and are never logged. The bundled Discord Social SDK arm64 library sends a real Playing Rich Presence (details line keeps Listening to ...) over the signed-in SDK client first using the optional token saved on this phone; if that fails it falls back to local RPC without sign-in. No client secret is used. The Discord card section customises the line template, order, join words, album, progress and idle text with a live preview; Discord shows the app icon instead of a raw cover URL. See `docs/DISCORD-RICH-PRESENCE.md`.
+- **Settings**: every row and slider has a short explanation. Appearance (outline opacity, song/custom accent colour with RGB picker, glass, transparent glass, AMOLED idle), Animations (master, per-kind switches, speed, reset speed), all-text/lyrics/thumbnail outline/haptic beat pulse, bottom tab visibility and hide labels, weather/effects with the exact GPU/battery warning, volume normalise (off by default), offline mode, auto-advance, translated lyrics, Discord, setup guide, Wrapped, sleep timer, cache size limit, Clear cache, Clear downloads, account sign out, crash and watchdog logs. Discord connection card: two plain paste boxes for the Application ID (default public id `1588358877445882008`) and Public Key (default public key `de6ed3a0…5799`), both saved and shown again with a short explanation under each. Sign in uses Discord's OAuth2 device flow in the phone browser; tokens stay only in the app's private storage on this phone, go only to discord.com and are never logged. Rich Presence now uses a main-process Kotlin WebSocket client written from Discord's public gateway protocol documentation. With a saved Discord OAuth token it connects to `gateway.discord.gg`, identifies, sends heartbeats and Presence updates, and reconnects with backoff on a socket drop. It sends a real Playing card (details line keeps Listening to ...), keeps the same card settings, and sends the song cover as the large image URL when it is HTTPS and 300 characters or fewer. The old Discord Social SDK and `:discord` code stay in this build for comparison but are never started on this path. No client secret is used. See `docs/DISCORD-RICH-PRESENCE.md`.
 - **Accounts**: sign-in uses the desktop client pairing flow (open the Spotify approval link, then the app receives the session). Tokens are stored encrypted on the phone with the Android Keystore. The app asks you to sign in again if the session expires. No password is stored.
 
 ## Reliability rules
@@ -43,7 +43,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 - **Playlist editing depends on Spotify**: adding, removing and reordering songs and creating a playlist use the same Spotify endpoints as the desktop client. Spotify can refuse edits to playlists the account does not own or make read-only; the app shows the returned reason and keeps the old list.
 - **HyperOS island tint is best effort**: the notification uses the standard Android colour calls plus extra fields for HyperOS/MIUI. If HyperOS changes those fields, the standard notification colour still applies.
 - **Song palette timing**: the first frames of a new song use a neutral accent until the artwork is read on the phone; the wash then moves to the real colours (or a cached palette at once).
-- **Discord Rich Presence needs the Discord app**: the bundled Social SDK native library runs only in the isolated `:discord` process and sends a real Playing activity (with Listening to ... in the details line) over the signed-in SDK client first: UpdateToken, Connect, wait for Status::Ready, then send. Local RPC without sign-in is only a fallback because its Success result did not prove Discord displayed the card on the test phone; the diagnostics show which path sent. The card settings and status are real; the SDK manifest extras (microphone, Bluetooth, AuthenticationActivity, SDK ForegroundService) are removed. If the `:discord` process stops, the app stays open, Rich Presence stays off and Settings says "Discord status stopped on this device" until the user taps the switch again. The optional device-flow sign-in still needs an app id with Public Client turned on (the default id returned Invalid client id on 2027-01-01). No fake status, polling or presence timer is used. The signed-in path opens the SDK client connection only while the switch is on; the local RPC fallback opens no SDK gateway connection.
+- **Discord Rich Presence uses the Discord gateway**: the main-process Kotlin client opens a WebSocket to `gateway.discord.gg` only while the switch is on and a card is active. It needs a saved Discord OAuth token from device sign-in; without one the switch stays off and Settings says plainly what is needed. The card is a real Playing activity with Listening to ... in the details line. It updates directly on track change, stays on the Discord profile while Rustify is in the background or the screen is off with music playing, and clears on switch off, real stop, pause with empty Idle text, sign out or teardown. A dropped socket reconnects with backoff (1 s up to 60 s); there is no tight loop, no polling when music is stopped, no wake lock and no extra alarm. Device-flow sign-in needs an app id with Public Client turned on (the default id returned Invalid client id on 2027-01-01). The old native SDK and `:discord` code are kept in the build for phone testing, but the new path never starts them, so a dead service cannot freeze or crash the app.
 
 ## Project layout
 
@@ -67,6 +67,14 @@ scripts/verify-apk.sh         Signature, package, version, SDK, ABI, guard check
 preview/                      Rendered icon and splash check (HTML + PNG)
 .github/workflows/android.yml Android CI: Rust tests, Rust build, APK build, verify
 ```
+
+## Discord gateway path (0.2.7.7, 2027-01-01)
+- **What changed**: Rich Presence now goes through `DiscordGatewayClient.kt` and `DiscordGatewayPresence.kt` in the main process. The client is our own Kotlin implementation written from Discord's gateway protocol documentation and RFC 6455, with no OkHttp, no WebRTC, no native SDK and no `:discord` process on this path. Discord app sign-in is optional for the rest of the app; Rich Presence needs a saved token, and without one the switch stays off with a plain line in Settings and diagnostics.
+- **How the gateway works**: it opens a TLS WebSocket to `wss://gateway.discord.gg/?v=10&encoding=json`, waits for HELLO (op 10), sends IDENTIFY (op 2) with the token, capabilities, intents and Android properties, waits for READY, and sends PRESENCE_UPDATE (op 3) with one Playing activity: name `Spotify`, details `Listening to <song>`, state `<song> by <artist>` in the user's field order, start/end timestamps in milliseconds, cover URL as `assets.large_image` when Show song cover is on and the URL is HTTPS of 300 characters or fewer, `platform: android`, `status: online`, `afk: false`, `since: null`. It heartbeats (op 1) with the last sequence and checks ACK (op 11). On drop it reconnects with backoff; gateway close codes 4004 and 4010-4014 stop with an honest error instead of looping.
+- **Freeze fix**: the 0.2.7.6 freeze happened on the old path: the switch bound the `:discord` service and kept a transparent `DiscordHostActivity` alive over the app, which could block touches while the UI stayed at the native-loaded step. The new path never binds the service, never starts the host Activity and never loads the SDK, so the switch turns on and off at once and the UI and diagnostics stay responsive.
+- **Old SDK path kept dormant**: `DiscordRichPresence.kt`, `DiscordPresenceProtocol.kt`, `DiscordPresenceService.kt`, `DiscordHostActivity.kt`, `rust/src/discord.rs`, the jars and `.so` remain in this build for phone comparison. Guard rails in `scripts/verify-apk.sh` check they are present in the APK and that no app code outside `DiscordRichPresence.kt` calls them.
+- **Diagnostics**: Settings, Copy Discord info and the Crash log row show gateway socket state, gateway session state, token state (no token value), last presence send result, activity fields sent, last error and last saved step.
+- **Version**: `0.2.7.7` (versionCode `20707`). No 0.2.8 work and no changes outside the Discord path and version/docs strings.
 
 ## Discord background-persistence fix (0.2.7.6, 2027-01-01)
 
@@ -147,10 +155,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.6-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.7.7-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.6-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.7.7-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

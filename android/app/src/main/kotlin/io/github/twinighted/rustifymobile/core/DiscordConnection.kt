@@ -30,10 +30,10 @@ import javax.net.ssl.HttpsURLConnection
  * Access and refresh tokens live only in this app's private SharedPreferences on
  * this phone, are sent only to discord.com API endpoints, and are never logged.
  *
- * Rich Presence sending is NOT done here: DiscordRichPresence talks to the
- * official Social SDK, which uses Android's Rich Presence without sign-in path
- * (the installed Discord app must be signed in). This object only handles the
- * optional OAuth2 device sign-in; no status is invented or sent from here.
+ * Rich Presence sending is NOT done here: DiscordGatewayPresence talks to
+ * Discord's gateway WebSocket with the saved OAuth token. This object only
+ * handles the optional OAuth2 device sign-in; no status is invented or sent
+ * from here.
  */
 object DiscordConnection {
     private const val API = "https://discord.com/api/v10"

@@ -289,7 +289,7 @@ class PlayerController(private val app: RustifyApp) {
         updateWrapped(prevTrack, next, trackChanged, playingChanged)
         if (trackChanged && next.isPlaying && next.track != null) app.store.historyCleared = false
         if (trackChanged || playingChanged || seekDetected) saveResumeState()
-        if ((trackChanged || playingChanged) && AppState.discordRuntimeOn) DiscordRichPresence.onPlaybackChanged(next, AppState.signedIn)
+        if ((trackChanged || playingChanged) && AppState.discordRuntimeOn) DiscordGatewayPresence.onPlaybackChanged(next, AppState.signedIn)
         val bpmChanged = Math.abs(next.bpm - prevBpm) > 0.05f
         if (playingChanged || bpmChanged) {
             notifyPlaybackChanged()
@@ -1007,7 +1007,7 @@ class PlayerController(private val app: RustifyApp) {
 
     /** Pushes the real play/pause state to Discord immediately; background updates stay active. */
     private fun pushDiscordPlayback() {
-        if (AppState.discordRuntimeOn) DiscordRichPresence.onPlaybackChanged(state, AppState.signedIn)
+        if (AppState.discordRuntimeOn) DiscordGatewayPresence.onPlaybackChanged(state, AppState.signedIn)
     }
 
     fun resetForSession() {
@@ -1044,7 +1044,7 @@ class PlayerController(private val app: RustifyApp) {
         app.store.writeMediaSnapshot("", "", "", false, Ui.GREEN, false)
         PlaybackService.refreshWidgetAndTile(app)
         if (AppState.discordRuntimeOn) {
-            DiscordRichPresence.clear()
+            DiscordGatewayPresence.clear()
             AppState.discordRuntimeOn = false
             AppState.discordStopped = false
             AppState.discordInitFailed = false

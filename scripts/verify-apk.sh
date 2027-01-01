@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.6-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.7-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -38,7 +38,7 @@ require_in() {
     *) echo "$3" >&2; exit 1 ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20706' versionName='0.2.7.6'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20707' versionName='0.2.7.7'" "Unexpected package name or version in APK"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -146,6 +146,35 @@ if ! printf '%s\n' "$HOST_DUMP" | grep -a 'Lcom/discord/socialsdk/DiscordSocialS
 fi
 if printf '%s\n' "$CLIENT_DUMP" | grep -aE 'discord_partner_sdk|DiscordSocialSdkInit|Ljava/lang/System;\.loadLibrary|Lio/github/twinighted/rustifymobile/core/DiscordPresenceService;|Lio/github/twinighted/rustifymobile/core/DiscordHostActivity;' >/dev/null; then
   echo "Main-process DiscordRichPresence dex references the SDK, native load, service or host Activity" >&2
+  exit 1
+fi
+
+echo "== Main-process gateway path =="
+if ! printf '%s\n' "$DEXDUMP" | grep -a 'Class descriptor  : .Lio/github/twinighted/rustifymobile/core/DiscordGatewayClient;' >/dev/null; then
+  echo "DiscordGatewayClient class missing from APK dex" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$DEXDUMP" | grep -a 'Class descriptor  : .Lio/github/twinighted/rustifymobile/core/DiscordGatewayPresence;' >/dev/null; then
+  echo "DiscordGatewayPresence class missing from APK dex" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$DEXDUMP" | grep -a 'gateway.discord.gg' >/dev/null; then
+  echo "Discord gateway host is missing from APK dex" >&2
+  exit 1
+fi
+if grep -nE 'com\.discord\.socialsdk|DiscordSocialSdkInit|discord_partner_sdk|Ljava/lang/System;\.loadLibrary|DiscordPresenceService|DiscordHostActivity|DiscordRichPresence' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayClient.kt" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayPresence.kt" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayDiagnostics.kt" >/dev/null; then
+  echo "Gateway source references the old Discord SDK path" >&2
+  exit 1
+fi
+# The legacy SDK client must remain in the build but nothing may call it on the new path.
+OLD_CLIENT_REFS="$(grep -rl 'DiscordRichPresence' "$ROOT/android/app/src/main/kotlin" | grep -v '/core/DiscordRichPresence.kt$' | grep -v '/core/DiscordPresenceProtocol.kt$' || true)"
+if [ -n "$OLD_CLIENT_REFS" ]; then
+  echo "Legacy DiscordRichPresence is still called outside the kept old files:" >&2
+  printf '%s\n' "$OLD_CLIENT_REFS" >&2
+  exit 1
+fi
+if grep -nE 'DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|DiscordRichPresence' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/MainActivity.kt" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/PlayerController.kt" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/ScreensSettings.kt" >/dev/null; then
+  echo "App code still calls the legacy Discord SDK path" >&2
   exit 1
 fi
 
