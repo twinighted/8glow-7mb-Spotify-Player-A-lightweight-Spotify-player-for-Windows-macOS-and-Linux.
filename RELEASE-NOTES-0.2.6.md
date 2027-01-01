@@ -3,11 +3,24 @@
 Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles login, playback, downloads, lyrics, settings, the Spotify catalog and playback events, and a small Kotlin shell draws the UI with Android platform views only (no Java, no WebView, no AndroidX, no third-party libraries).
 
 - APK: `android-out/rustify-mobile-0.2.6-arm64-v8a.apk`
-- Size: 22,772,222 bytes
-- SHA-256: `9d8984607bbc113286fb16f249b4929c80f8b736d001bc650116d4d71306334f`
+- Size: 22,807,950 bytes
+- SHA-256: `d2d6181c81b4415a48ac9a52974aa5d376e056f9c4d9f77794d590b662cf2311`
 - Package: `io.github.twinighted.rustifymobile`, version `0.2.6` (20600)
 - Android 13+ (minSdk 33), target SDK 36, arm64-v8a
 - Signing certificate SHA-256: `5879b963ddd328482c7ee9d14d55cf2d72ba007df8fc6ccbd871f60960a5d5c5` (CN=Rustify Mobile, O=twinighted, C=IN)
+
+## Follow-up round
+
+### Full player cover backdrop
+- The playing song's own cover art now stretches edge to edge behind the whole full player screen, blurred by drawing a cached 96 px downscaled bitmap scaled up with bilinear filtering (no RenderEffect or live blur pass per frame), then dimmed with a dark veil gradient built from the art's own palette and soft song-colour glows so text, controls and glass stay readable.
+- The normal centred cover art on top is unchanged in size, margin and corner radius. The small backdrop bitmap comes from the shared art cache (one small bitmap per song); the player drops its reference in `release()` when minimised or closed, and stops palette transitions while paused, hidden or screen off.
+
+### Discord connection
+- Settings now has a Discord connection card with two plain paste boxes: Application ID (default public id `1588358877445882008`) and Public Key (default public key `de6ed3a02f6edf8a36aa546147b58433a899923adcdf366b1462544835f05799`). Both are saved in settings, shown again next time, and have a short explanation under each box.
+- Real Discord OAuth2 device-flow sign-in (`discord.com/api/v10/oauth2/device/authorize`, then token polling at the server's interval with the documented SDK scopes `openid sdk.social_layer_presence`): no client secret, no redirect URI, opened in the phone browser, cancel button, and expiry. While waiting, approval polling runs only while the app is in the foreground and stops when Rustify is hidden or the screen is off; an in-flight poll that finishes after backgrounding is discarded without saving or repainting. Access and refresh tokens are stored only in the app's private SharedPreferences on this phone using synchronous commit, sent only to discord.com API endpoints and never logged. No profile read is made; Settings shows "Signed in to Discord". Expired tokens are renewed with the saved refresh token when the app resumes or Settings is visible; if renewal fails, Sign out removes the token and a new Sign in can start.
+- Sign out clears the local token with `commit()` first, then revokes it at Discord on a separate worker. An in-flight token exchange or refresh re-checks the sign-out generation inside the same lock before writing, so it cannot put a token back after sign out. The sign-in code holds only the application context, never an Activity. A device-code reply or error that arrives while hidden waits until the app resumes to repaint Settings; a refresh reply discarded on backgrounding resets its retry cooldown so returning to the app can renew immediately. Pausing playback cancels any running backdrop palette transition.
+- Rich Presence is blocked for this Kotlin-only app: Android Rich Presence needs Discord's Social SDK native C++ transport (RPC to the installed, signed-in Discord app); Discord has no REST or OAuth bearer endpoint for third-party Rich Presence. Settings states this exactly and no status is faked, no gateway opens, and no presence polling or timer runs. The device-flow sign-in itself also needs a valid Discord Application ID with the Social SDK enabled and Public Client turned on; the default public id returned "Invalid client id" from Discord in a live unauthenticated endpoint test, and the card says so before sign-in and in the error message.
+- Rust host tests: 24 passed; Kotlin release compile passed; APK rebuilt and verified.
 
 ## Final round (22:53 sections 1–20)
 
@@ -38,8 +51,8 @@ Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles log
 ### Starter guide, Wrapped and Settings
 - Starter guide opens once after first sign-in, can be reopened in Settings, only explains and never enables shaders or haptics; no idle timers.
 - Local-only Wrapped stats: top songs/artists with art, real playing minutes, plays (pause/resume does not double count; repeat-one counts each repeat; natural end/replay counts), average system media volume, week/month/year/all graph, compact capped/archived file (~1–2 MB/year), clear with confirm, no background timers.
-- Every Settings row and slider has a short explanation: appearance (outline opacity, song/custom accent colour + RGB picker, glass, transparent glass, AMOLED idle), animation toggles/speed/reset, bottom bar toggles, weather, volume normalise, offline mode, auto-advance, translated lyrics, Discord, guide, Wrapped, sleep timer, cache, downloads, account, logs.
-- Discord is honest: own 17–20 digit app id and a switch stored only on this phone; no fake status, no user token, no official Spotify card, no polling or background CPU. Real Discord sign-in and presence sending are not implemented in this build and the Settings row says so.
+- Every Settings row and slider has a short explanation: appearance (outline opacity, song/custom accent colour + RGB picker, glass, transparent glass, AMOLED idle), animation toggles/speed/reset, bottom bar toggles, weather, volume normalise, offline mode, auto-advance, translated lyrics, guide, Wrapped, sleep timer, cache, downloads, account, logs (Discord is covered in the Follow-up round section above).
+- Discord was honest at that point (superseded by the Follow-up round above): own 17–20 digit app id and a switch stored only on this phone; no fake status, no official Spotify card, no polling or background CPU. The Follow-up round adds real device-flow sign-in, Public Key storage and an exact Rich Presence limitation note.
 
 ### Build and checks
 - Rust host tests: 24 passed; Android target check previously passed; Kotlin release compile passes; APK signature, package, version, SDK, ABI, native lib, 16 KB alignment and guard rails verified by `scripts/verify-apk.sh`.
@@ -129,7 +142,7 @@ Rustify Mobile plays Spotify tracks on the phone itself: a Rust core handles log
 - An old service instance being destroyed never removes the notification of a replacement service, and Home cache deletion runs under the same lock as cache writes.
 
 ### Discord
-- Researched and documented honestly: Discord does not let third-party Android apps set the Spotify card or Rich Presence without an approved Discord app, extra sign-in or a companion app. Rustify sends no Discord status and does not fake it. The Final round Settings card stores an optional own application id and a switch on this phone only and says plainly that nothing is sent.
+- Researched and documented honestly at that point: Discord does not let third-party Android apps set the Spotify card or Rich Presence without an approved Discord app, extra sign-in or a companion app. Rustify sends no Discord status and does not fake it. Superseded by the Follow-up round above, which adds the Discord connection card and real device-flow sign-in.
 
 ## Checks
 
