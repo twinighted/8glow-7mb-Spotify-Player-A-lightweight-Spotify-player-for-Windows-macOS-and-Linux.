@@ -64,6 +64,15 @@ preview/                      Rendered icon and splash check (HTML + PNG)
 .github/workflows/android.yml Android CI: Rust tests, Rust build, APK build, verify
 ```
 
+## Latest round (0.2.6, 2026-01-01)
+
+- **Bug fixes**: the beat haptic now really vibrates (`VIBRATE` permission, `VibratorManager`, `VibrationEffect` one-shot, runs with visual pulses off, stops on pause/hide/screen off); pulsing text and buttons reserve side room and scale around the centre so glyphs never clip at borders; the bottom dock glass circle is placed and animated from one source of truth under the active tab (first layout, hidden tabs, RTL, hidden labels, taps slide); Weather & Effects chips wrap onto extra lines so every chip is visible.
+- **Bottom bar**: new Tab glass circle choice (Glass / Transparent); Transparent keeps the active tab readable with a brighter accent label/icon and a soft glow.
+- **Discord**: both paste boxes stay and error text lists the exact Developer Portal clicks. The Social SDK is not bundled because Discord only offers `discord_partner_sdk.aar` after Developer Portal login, enabling the Social SDK and submitting a form, and its terms forbid redistribution; no public REST/OAuth route can set Listening status, and the default app id returns Invalid client id. A real hook (`DiscordRichPresence`) and device-flow token accessor are ready for the AAR, with steps in `docs/DISCORD-RICH-PRESENCE.md`; Settings never shows a fake status.
+- **QoL**: Settings search; Resume where you left off; Double tap to seek on the cover (5/10/15/30 s with a side label); Queue song count, total time left and X to clear up next; Download all on playlist and album pages with progress, estimated size and skip already downloaded; Backdrop dim slider; Clear listening history (recently played + recent searches, downloads and Wrapped untouched); Text size Small / Normal / Large.
+- **Optimisations**: beat pulse redraws only pulsing views and stops when off/paused; weather drops to ~30 fps in battery saver; Wrapped saves on song change/pause/hide instead of every tick; artwork is decoded at display size with a 96 px cached backdrop bitmap and low-memory LRU trimming; unused colour resource and dead fields removed; no idle wakeups added.
+- **Limits**: cloud build only (no phone, Spotify or Discord runtime test). See `RELEASE-NOTES-0.2.6.md` for the phone test list.
+
 ## Build and test
 
 Requirements: JDK 17, Android SDK with platform 36, build-tools 36.0.0, NDK 27.2.12479018, Rust with the `aarch64-linux-android` target.
