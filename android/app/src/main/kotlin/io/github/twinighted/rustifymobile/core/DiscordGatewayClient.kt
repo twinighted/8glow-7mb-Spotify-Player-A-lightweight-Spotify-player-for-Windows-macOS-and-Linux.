@@ -51,7 +51,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         fun onPresenceResult(session: Long, result: String, activity: String)
         fun onPresenceCleared(session: Long, result: String)
         fun onError(session: Long, message: String)
-        fun onFatalAuth(session: Long, message: String)
+        fun onAuthFailure(session: Long, closeCode: Int, message: String)
         fun onReconnectScheduled(session: Long, delayMs: Long)
     }
 
@@ -80,6 +80,10 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private val lock = Any()
     private val writeLock = Any()
     private val appNames = ConcurrentHashMap<String, String>()
+    private val assetPaths = ConcurrentHashMap<String, String>()
+    private val assetFailedAt = ConcurrentHashMap<String, Long>()
+    private val assetPending = ConcurrentHashMap.newKeySet<String>()
+    private val appNamesPending = ConcurrentHashMap.newKeySet<String>()
     private val random = SecureRandom()
     private val scheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor(daemonFactory("rustify-discord-gateway-timer"))
@@ -87,6 +91,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         Executors.newSingleThreadExecutor(daemonFactory("rustify-discord-gateway-reader"))
     private val sender: ExecutorService =
         Executors.newSingleThreadExecutor(daemonFactory("rustify-discord-gateway-sender"))
+    private val assets: ExecutorService =
+        Executors.newSingleThreadExecutor(daemonFactory("rustify-discord-gateway-assets"))
 
     private var enabled = false
     private var token = ""
@@ -102,6 +108,16 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private var reconnectFuture: ScheduledFuture<*>? = null
     private var lastAck = true
     private var backoffMs = INITIAL_BACKOFF_MS
+
+    /** Updates only the saved OAuth token for the next connect or send. No network call. */
+    fun updateToken(newToken: String) {
+        val clean = newToken.trim()
+        if (clean.isEmpty()) return
+        synchronized(lock) { token = clean }
+    }
+
+    /** Current token value, used only to detect whether a rejected token was already replaced. */
+    fun currentToken(): String = synchronized(lock) { token }
 
     /** Updates the saved OAuth token and Discord Application ID. No network call. */
     fun configure(newToken: String, newAppId: String) {
@@ -564,18 +580,21 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         val gen: Long
         val card: Card
         val out: OutputStream
+        val accessToken: String
         synchronized(lock) {
             if (!enabled || !ready || socket == null || output == null) return
             val current = desiredCard ?: return
             gen = generation
             card = current
             out = output ?: return
+            accessToken = token
         }
-        val summary = activitySummary(card)
+        val resolvedCard = resolveLargeImage(card, accessToken)
+        val summary = activitySummary(resolvedCard)
         try {
             val msg = JSONObject()
                 .put("op", OP_PRESENCE_UPDATE)
-                .put("d", presencePayload(card))
+                .put("d", presencePayload(resolvedCard))
             synchronized(writeLock) {
                 synchronized(lock) {
                     if (gen != generation || !ready || output == null) return
@@ -594,6 +613,79 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             closeCurrentSocket(gen)
         }
     }
+
+    /**
+     * Turns an HTTPS cover URL into a Discord external-asset reference so the
+     * cover displays reliably. Never blocks the sender thread: the first send
+     * uses the raw URL while the asset is registered on a separate daemon
+     * executor, and a successful registration schedules one updated presence
+     * with the mp: reference. Failed registrations fall back to the raw URL and
+     * are retried only after a cooldown.
+     */
+    private fun resolveLargeImage(card: Card, accessToken: String): Card {
+        val url = card.largeImage.trim()
+        if (url.isEmpty() || !url.startsWith("https://")) return card
+        val appId = card.appId.trim()
+        if (!appId.matches(Regex("\\d{17,20}")) || accessToken.isEmpty()) return card
+        val key = "$appId|$url"
+        assetPaths[key]?.let { return card.copy(largeImage = it) }
+        val failedAt = assetFailedAt[key]
+        val now = System.currentTimeMillis()
+        if ((failedAt == null || now - failedAt >= ASSET_RETRY_MS) && assetPending.add(key)) {
+            val tokenForAsset = accessToken
+            assets.execute {
+                val resolved = registerExternalAsset(appId, url, tokenForAsset)
+                assetPending.remove(key)
+                if (resolved.isNotEmpty()) {
+                    assetFailedAt.remove(key)
+                    if (assetPaths.size > 128) assetPaths.clear()
+                    assetPaths[key] = resolved
+                    sender.execute { sendDesiredPresence() }
+                } else {
+                    if (assetFailedAt.size > 128) assetFailedAt.clear()
+                    assetFailedAt[key] = System.currentTimeMillis()
+                }
+            }
+        }
+        return card
+    }
+
+    /** Network registration only; runs on the dedicated asset daemon thread. */
+    private fun registerExternalAsset(appId: String, url: String, accessToken: String): String =
+        runCatching {
+            val body = JSONObject().put("urls", JSONArray().put(url)).toString()
+                .toByteArray(StandardCharsets.UTF_8)
+            val conn = URL("https://discord.com/api/v10/applications/$appId/external-assets")
+                .openConnection() as HttpsURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 6_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Authorization", "Bearer $accessToken")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/$CLIENT_VERSION")
+            conn.setFixedLengthStreamingMode(body.size)
+            try {
+                conn.outputStream.use { it.write(body) }
+                if (conn.responseCode in 200..299) {
+                    val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use {
+                        it.readText().take(16_384)
+                    }
+                    val arr = JSONArray(text)
+                    if (arr.length() > 0) {
+                        val path = arr.getJSONObject(0).optString("external_asset_path", "").trim()
+                        if (path.isNotEmpty()) "mp:$path" else ""
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault("")
 
     private fun presencePayload(card: Card): JSONObject {
         val activity = JSONObject()
@@ -684,9 +776,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 fatal = true
                 enabled = false
                 desiredCard = null
-                fatalMessage = "Discord rejected this gateway session (close code $closeCode" +
-                    (if (!closeReason.isNullOrBlank()) ": $closeReason" else "") +
-                    "). Sign out of Discord and sign in again."
+                fatalMessage = "Discord closed this gateway session (close code $closeCode" +
+                    (if (!closeReason.isNullOrBlank()) ": $closeReason" else "") + ")."
             } else if (enabled && desiredCard != null && token.isNotEmpty()) {
                 schedule = true
                 delay = backoffMs
@@ -694,10 +785,10 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             }
         }
         if (fatal) {
-            listener.onSocketState(gen, "Stopped (authentication failed)")
+            listener.onSocketState(gen, "Stopped (gateway closed with code $closeCode)")
             listener.onStep(gen, "Gateway closed with fatal code $closeCode")
             listener.onError(gen, fatalMessage)
-            listener.onFatalAuth(gen, fatalMessage)
+            listener.onAuthFailure(gen, closeCode ?: 0, fatalMessage)
             return
         }
         if (!errorMessage.isNullOrBlank()) {
@@ -900,13 +991,31 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         runCatching { s?.close() }
     }
 
-    /** Built-in app id keeps "Spotify"; custom app ids use their registered Discord app name. */
+    /**
+     * Built-in app id keeps "Spotify"; custom app ids use their registered
+     * Discord app name. The name lookup runs on the asset daemon executor and
+     * never blocks the gateway sender: the first update uses the default name
+     * and a successful lookup schedules one updated presence.
+     */
     private fun activityName(card: Card): String {
         if (card.name.isNotBlank()) return card.name
         val id = card.appId.trim()
         if (!id.matches(Regex("\\d{17,20}"))) return DISCORD_APP_NAME
         appNames[id]?.let { return it }
-        val fetched = runCatching {
+        if (appNamesPending.add(id)) {
+            assets.execute {
+                val name = fetchAppName(id).ifEmpty { DISCORD_APP_NAME }
+                appNames[id] = name
+                appNamesPending.remove(id)
+                sender.execute { sendDesiredPresence() }
+            }
+        }
+        return DISCORD_APP_NAME
+    }
+
+    /** Network lookup only; runs on the dedicated asset daemon thread. */
+    private fun fetchAppName(id: String): String =
+        runCatching {
             val conn = URL("https://discord.com/api/v10/applications/$id/rpc").openConnection() as HttpsURLConnection
             conn.connectTimeout = 4_000
             conn.readTimeout = 4_000
@@ -924,10 +1033,6 @@ internal class DiscordGatewayClient(private val listener: Listener) {
                 conn.disconnect()
             }
         }.getOrDefault("")
-        val name = fetched.ifEmpty { DISCORD_APP_NAME }
-        appNames[id] = name
-        return name
-    }
 
     private fun clockTime(): String =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -940,7 +1045,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val PORT = 443
         const val PATH = "/?v=10&encoding=json"
         const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        const val CLIENT_VERSION = "0.2.7.7"
+        const val CLIENT_VERSION = "0.2.7.8"
 
         const val OP_DISPATCH = 0
         const val OP_HEARTBEAT = 1
@@ -961,7 +1066,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val CAPABILITIES = 69680L
         const val INTENTS = 952897536L
 
-        val FATAL_CLOSE_CODES = setOf(4004, 4010, 4011, 4012, 4013, 4014)
+        // 4004, 4009 and 4014 can follow a stale token: one refresh and retry is allowed in the facade.
+        val FATAL_CLOSE_CODES = setOf(4004, 4009, 4010, 4011, 4012, 4013, 4014)
 
         const val DEFAULT_HEARTBEAT_MS = 41_250L
         const val INITIAL_BACKOFF_MS = 1_000L
@@ -970,6 +1076,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val HELLO_TIMEOUT_MS = 20_000
         const val MAX_HTTP_HEADER_BYTES = 16 * 1024
         const val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+        const val ASSET_RETRY_MS = 5 * 60_000L
 
         fun daemonFactory(name: String): ThreadFactory = ThreadFactory { runnable ->
             Thread(runnable, name).apply { isDaemon = true }

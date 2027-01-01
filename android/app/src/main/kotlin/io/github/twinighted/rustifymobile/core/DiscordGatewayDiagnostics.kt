@@ -15,6 +15,9 @@ object DiscordGatewayDiagnostics {
 
     data class Diagnostics(
         val tokenState: String = "Not checked yet.",
+        val tokenStored: String = "No",
+        val tokenScopes: String = "None recorded.",
+        val tokenRefreshedAt: String = "Never",
         val socketState: String = "Off",
         val sessionState: String = "Not connected",
         val lastPresenceResult: String = "No presence sent yet.",
@@ -26,6 +29,9 @@ object DiscordGatewayDiagnostics {
             "Gateway socket state: $socketState\n" +
                 "Discord gateway session: $sessionState\n" +
                 "Discord sign-in token: $tokenState\n" +
+                "Discord token stored on phone: $tokenStored\n" +
+                "Discord token scopes: $tokenScopes\n" +
+                "Last Discord token refresh: $tokenRefreshedAt\n" +
                 "Last presence send result: $lastPresenceResult\n" +
                 "Activity fields sent: $lastActivity\n" +
                 "Last error: $lastError\n" +

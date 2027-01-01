@@ -22,14 +22,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "engine")]
 mod engine;
 
-mod discord;
-
 #[cfg(feature = "engine")]
 mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.7.7";
+const VERSION: &str = "0.2.7.8";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -227,9 +225,8 @@ pub(crate) fn clear_api_cooldown() {
 // Settings
 // ---------------------------------------------------------------------------
 
-/// Public Discord values shown as defaults in the connection card.
+/// Public Discord app id shown as the default in the connection card.
 pub const DISCORD_DEFAULT_APP_ID: &str = "1588358877445882008";
-pub const DISCORD_DEFAULT_PUBLIC_KEY: &str = "de6ed3a02f6edf8a36aa546147b58433a899923adcdf366b1462544835f05799";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -334,9 +331,6 @@ pub struct Settings {
     /// Discord Application ID (17-20 digits). Public value, used as the OAuth
     /// client_id. The default is the public Rustify Discord app id.
     pub discord_app_id: String,
-    /// Discord Public Key (64 hex characters). Public value, stored on this
-    /// phone for the Discord connection card; not used for OAuth sign-in.
-    pub discord_public_key: String,
     /// Bottom bar tabs (Settings is always shown).
     pub tab_home: bool,
     pub tab_search: bool,
@@ -403,7 +397,6 @@ impl Default for Settings {
             volume_normalise: false,
             offline_mode: false,
             discord_app_id: DISCORD_DEFAULT_APP_ID.into(),
-            discord_public_key: DISCORD_DEFAULT_PUBLIC_KEY.into(),
             tab_home: true,
             tab_search: true,
             tab_library: true,
@@ -472,12 +465,6 @@ impl Settings {
             id
         } else {
             DISCORD_DEFAULT_APP_ID.into()
-        };
-        let key = self.discord_public_key.trim().to_ascii_lowercase();
-        self.discord_public_key = if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            key
-        } else {
-            DISCORD_DEFAULT_PUBLIC_KEY.into()
         };
         self.discord_line_template = clean_setting_text(&self.discord_line_template, 120);
         if self.discord_line_template.is_empty() {
@@ -2052,94 +2039,6 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordAvailable<'l>(
-    _env: JNIEnv<'l>,
-    _class: JClass<'l>,
-) -> jboolean {
-    if discord::available() { 1 } else { 0 }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordStart<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-    app_id: jlong,
-    token: JString<'l>,
-    marker_path: JString<'l>,
-) -> jstring {
-    ffi(&mut env, |env| {
-        let token = jstring_arg(env, &token);
-        let marker_path = jstring_arg(env, &marker_path);
-        discord::start_with_marker(app_id.max(0) as u64, &token, &marker_path)
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordSetToken<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-    token: JString<'l>,
-) -> jstring {
-    ffi(&mut env, |env| {
-        let token = jstring_arg(env, &token);
-        discord::set_token(&token)
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordUpdate<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-    name: JString<'l>,
-    details: JString<'l>,
-    state: JString<'l>,
-    start_sec: jlong,
-    end_sec: jlong,
-    large_image: JString<'l>,
-    gen: jint,
-) -> jstring {
-    ffi(&mut env, |env| {
-        let name = jstring_arg(env, &name);
-        let details = jstring_arg(env, &details);
-        let state = jstring_arg(env, &state);
-        let large_image = jstring_arg(env, &large_image);
-        discord::update(
-            &name,
-            &details,
-            &state,
-            start_sec.max(0) as u64,
-            end_sec.max(0) as u64,
-            &large_image,
-            gen.max(0) as u64,
-        )
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordClear<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-) -> jstring {
-    ffi(&mut env, |_| discord::clear())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordPump<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-) -> jstring {
-    ffi(&mut env, |_| discord::pump())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeDiscordShutdown<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-) -> jstring {
-    ffi(&mut env, |_| discord::shutdown())
-}
-
-#[no_mangle]
 pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativeClearCache<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
@@ -2452,7 +2351,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2473,7 +2372,6 @@ mod tests {
         assert_eq!(s["volume_normalise"], true);
         assert_eq!(s["offline_mode"], true);
         assert_eq!(s["discord_app_id"], "123456789012345678");
-        assert_eq!(s["discord_public_key"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assert!(s.get("discord_status").is_none());
         // Settings always stays, so one of Home/Search/Library must join it.
         assert_eq!(s["tab_library"], true);
@@ -2503,11 +2401,9 @@ mod tests {
         assert!(defaults.backdrop_dim == 0.5 && !defaults.tab_bubble_transparent && !defaults.resume_last && !defaults.double_tap_seek && defaults.double_tap_seek_seconds == 10 && defaults.text_size == "normal" && !defaults.discord_presence);
         assert!(defaults.discord_line_template == "Listening to {song}" && defaults.discord_order == "song_first" && defaults.discord_join_words == "by" && !defaults.discord_show_album && defaults.discord_show_progress && defaults.discord_cover_art && defaults.discord_idle_text.is_empty() && !defaults.double_tap_mini_skip && defaults.pause_on_unplug);
         assert_eq!(defaults.discord_app_id, DISCORD_DEFAULT_APP_ID);
-        assert_eq!(defaults.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
-        // Malformed Discord values fall back to the public defaults.
+        // Malformed Discord app id falls back to the public default.
         let mut bad = Settings::default();
         bad.discord_app_id = "abc".into();
-        bad.discord_public_key = "xyz".into();
         bad.discord_line_template = "  \n\t ".into();
         bad.discord_order = "random".into();
         bad.discord_join_words = "   ".into();
@@ -2516,7 +2412,6 @@ mod tests {
         assert_eq!(bad.discord_order, "song_first");
         assert_eq!(bad.discord_join_words, "by");
         assert_eq!(bad.discord_app_id, DISCORD_DEFAULT_APP_ID);
-        assert_eq!(bad.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
     }
 
     #[test]

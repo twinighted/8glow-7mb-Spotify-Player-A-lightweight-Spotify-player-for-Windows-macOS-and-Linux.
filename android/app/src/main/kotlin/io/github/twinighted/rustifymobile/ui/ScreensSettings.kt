@@ -22,12 +22,12 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_APP_ID
-import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_PUBLIC_KEY
 import io.github.twinighted.rustifymobile.core.DiscordCard
 import io.github.twinighted.rustifymobile.core.DiscordConnection
 import io.github.twinighted.rustifymobile.core.DiscordGatewayDiagnostics
 import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.DiscordConnection.REDIRECT_URI
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -604,17 +604,16 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val discordSnap = DiscordConnection.snapshot()
         // Only read the Rich Presence state after the user has activated it; cold start
         // (including when Settings is the restored tab) keeps the gateway object untouched.
+        DiscordGatewayPresence.refreshTokenDiagnostics()
         val prRuntime: Boolean
         val prReady: Boolean
         val prFailed: Boolean
-        val prStopped: Boolean
         val prStatus: String
         if (AppState.discordRuntimeOn) {
             val snap = DiscordGatewayPresence.snapshot()
             prRuntime = snap.runtimeOn
             prReady = snap.transportReady
             prFailed = snap.initFailed
-            prStopped = false
             prStatus = snap.status
             DiscordGatewayPresence.setSignInState(discordSnap.signedIn)
             if (!discordListenerBound) {
@@ -626,16 +625,15 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             prRuntime = false
             prReady = false
             prFailed = AppState.discordInitFailed
-            prStopped = AppState.discordStopped
+            val lastError = DiscordGatewayDiagnostics.snapshot().lastError
             prStatus = when {
-                prFailed -> DiscordGatewayPresence.STATUS_FAILED
-                prStopped -> DiscordGatewayPresence.STATUS_STOPPED
+                prFailed -> lastError.takeIf { it.isNotBlank() && it != "None." } ?: DiscordGatewayPresence.STATUS_FAILED
                 else -> DiscordGatewayPresence.STATUS_OFF
             }
         }
         discord.addView(labelRow(
             "Discord connection",
-            "Rich Presence now uses Discord's gateway WebSocket from the main process with the Discord OAuth token saved on this phone. It connects to gateway.discord.gg, identifies with the token, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. No native Discord SDK, :discord process or local RPC is started on this path. Paste your Application ID and Public Key below, then turn on Share playing song. Sign in with Discord is needed for the gateway: it uses the OAuth2 device flow with the scope openid sdk.social_layer_presence (Public Client must be on in OAuth2; no client secret or redirect URI is needed). While waiting for approval Rustify checks Discord only while visible. The token stays in this app's private storage on this phone, goes only to discord.com and Discord's gateway, and is never logged. No client secret is ever used."
+            "Rich Presence uses Discord's gateway WebSocket from the main process with the Discord OAuth token saved on this phone. It connects to gateway.discord.gg, identifies with the token, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. The old Discord Social SDK and :discord process were removed in 0.2.7.8. Sign in with Discord uses the OAuth2 authorization code flow with PKCE (public client, no client secret) and scope identify. Register the redirect URI $REDIRECT_URI exactly under OAuth2 → Redirects in the Discord Developer Portal for your Application ID, turn on Public Client, then tap Sign in. The token refreshes automatically and stays in this app's private storage on this phone. It goes only to discord.com and Discord's gateway and is never logged."
         ))
         discord.addView(Ui.label(context, "Discord Application ID", 14.5f, Color.WHITE).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
@@ -647,19 +645,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             contentDescription = "Discord Application ID"
         }
         discord.addView(appIdInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
-        discord.addView(fieldNote("Paste your Discord app's Application ID (17 to 20 digits) from the Discord Developer Portal. The default $DISCORD_DEFAULT_APP_ID is the public Rustify app id; it is not a secret. On 1 January 2027 Discord still answered device sign-in for the default id with 'Invalid client id' (Public Client appears to be off for it). The gateway needs a token from a Discord app with Public Client turned on; paste that app id and sign in."))
-
-        discord.addView(Ui.label(context, "Discord Public Key", 14.5f, Color.WHITE).apply {
-            setPadding(0, (6f * dm).toInt(), 0, (6f * dm).toInt())
-        })
-        val publicKeyInput = Ui.glassInput(context, "64 hex characters").apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(64))
-            setText(s.discordPublicKey)
-            contentDescription = "Discord Public Key"
-        }
-        discord.addView(publicKeyInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
-        discord.addView(fieldNote("Paste your Discord app's Public Key (64 letters a-f and digits 0-9) from the Discord Developer Portal. The default $DISCORD_DEFAULT_PUBLIC_KEY is the public Rustify key. It is not a secret and is not used by the gateway path or OAuth sign-in."))
+        discord.addView(fieldNote("Paste your Discord app's Application ID (17 to 20 digits) from the Discord Developer Portal. The default $DISCORD_DEFAULT_APP_ID is the public Rustify app id; it is not a secret. In the portal open OAuth2: turn on Public Client and add Redirect URI $REDIRECT_URI exactly. Then paste that app id and sign in."))
 
         val discordBtns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val saveDiscord = GlassButton(context).apply {
@@ -667,10 +653,24 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             textSp = 13f
             contentDescription = "Save Discord connection values"
             action = {
-                val values = readDiscordInputs(appIdInput, publicKeyInput)
-                if (values != null) {
-                    AppState.update(JSONObject().put("discord_app_id", values.first).put("discord_public_key", values.second)) { ok ->
-                        if (ok) activity.toast("Discord connection values saved on this phone")
+                val appId = readDiscordAppId(appIdInput)
+                if (appId != null) {
+                    val oldAppId = AppState.settings.discordAppId
+                    AppState.update(JSONObject().put("discord_app_id", appId)) { ok ->
+                        if (ok) {
+                            if (appId != oldAppId && DiscordConnection.snapshot().hasToken) {
+                                if (AppState.discordRuntimeOn) {
+                                    DiscordGatewayPresence.clear()
+                                    AppState.discordRuntimeOn = false
+                                    AppState.discordInitFailed = false
+                                    AppState.update(JSONObject().put("discord_presence", false))
+                                }
+                                DiscordConnection.signOut()
+                                activity.toast("Discord Application ID saved; sign in with Discord again")
+                            } else {
+                                activity.toast("Discord Application ID saved on this phone")
+                            }
+                        }
                     }
                 }
             }
@@ -697,18 +697,17 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                             DiscordGatewayPresence.clear()
                             AppState.discordRuntimeOn = false
                             AppState.discordInitFailed = false
-                            AppState.discordStopped = false
                             AppState.update(JSONObject().put("discord_presence", false))
                         }
                         val removed = DiscordConnection.signOut()
                         activity.toast(if (removed) "Signed out of Discord; token removed from this phone" else "Could not remove the Discord token from this phone")
                     }
                     else -> {
-                        val values = readDiscordInputs(appIdInput, publicKeyInput)
-                        if (values != null) {
-                            AppState.update(JSONObject().put("discord_app_id", values.first).put("discord_public_key", values.second)) { ok ->
-                                if (ok) DiscordConnection.signIn(values.first)
-                                else activity.toast("Could not save Discord connection values")
+                        val appId = readDiscordAppId(appIdInput)
+                        if (appId != null) {
+                            AppState.update(JSONObject().put("discord_app_id", appId)) { ok ->
+                                if (ok) DiscordConnection.signIn(appId)
+                                else activity.toast("Could not save the Discord Application ID")
                             }
                         }
                     }
@@ -720,35 +719,18 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         discordBtns.addView(signBtn, lpSign)
         discord.addView(discordBtns)
 
-        if (discordSnap.waiting && discordSnap.userCode.isNotEmpty()) {
+        if (discordSnap.busy && discordSnap.waiting) {
             discord.addView(labelRow(
-                "Approve sign in in Discord",
-                "Open ${discordSnap.verificationUri} in your browser and enter or approve this code: ${discordSnap.userCode}. This card updates when Discord approves. Tap Cancel above to stop."
+                "Finish sign in in Discord",
+                "Complete sign in in the browser page, then return to Rustify. If the browser did not open, tap Open Discord. Discord must redirect to $REDIRECT_URI, and that exact URI must be registered under OAuth2 → Redirects for this Application ID. Tap Cancel above to stop."
             ))
-            val waitRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val openBtn = GlassButton(context).apply {
                 configure(null, "Open Discord", 40f, false, accent)
                 textSp = 13f
-                contentDescription = "Open Discord verification page"
+                contentDescription = "Open Discord sign-in page"
                 action = { DiscordConnection.openVerification() }
             }
-            waitRow.addView(openBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            val copyBtn = GlassButton(context).apply {
-                configure(null, "Copy code", 40f, false, accent)
-                textSp = 13f
-                contentDescription = "Copy Discord sign-in code"
-                action = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("Discord sign-in code", discordSnap.userCode))
-                        activity.toast("Code copied")
-                    }
-                }
-            }
-            val lpCopy = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lpCopy.leftMargin = (8f * dm).toInt()
-            waitRow.addView(copyBtn, lpCopy)
-            discord.addView(waitRow)
+            discord.addView(openBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
         val dnStatusTitle: String
@@ -759,16 +741,16 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 dnStatusText = "Renewing the saved token with discord.com. If it fails, tap Sign out to remove the token and Sign in again."
             }
             discordSnap.busy && discordSnap.waiting -> {
-                dnStatusTitle = "Waiting for Discord approval"
-                dnStatusText = "Approve code ${discordSnap.userCode} in the browser page. Approval is checked only while Rustify is visible. No password or client secret is entered in Rustify." + (discordSnap.error?.let { " $it" } ?: "")
+                dnStatusTitle = "Waiting for Discord sign in"
+                dnStatusText = "Complete sign in in the browser page. Discord then redirects back to Rustify, which exchanges the one-time code for a token on this phone. No password or client secret is entered in Rustify." + (discordSnap.error?.let { " $it" } ?: "")
             }
             discordSnap.busy -> {
-                dnStatusTitle = "Starting Discord sign in"
-                dnStatusText = "Contacting discord.com for a device sign-in code. Your app must be a valid Discord application with Social SDK enabled and Public Client turned on in OAuth2."
+                dnStatusTitle = "Finishing Discord sign in"
+                dnStatusText = "Exchanging the Discord sign-in code for a token on this phone. In the Discord Developer Portal, Public Client must be on and $REDIRECT_URI must be listed under OAuth2 → Redirects."
             }
             discordSnap.signedIn -> {
                 dnStatusTitle = "Signed in to Discord"
-                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. This token is needed for the gateway Rich Presence path; turn on Share playing song below."
+                dnStatusText = "The token is saved only on this phone and has scope ${discordSnap.scopes.ifBlank { "identify" }}. It refreshes automatically. Sign out removes it from this phone and revokes it at Discord. Turn on Share playing song below."
             }
             discordSnap.expired -> {
                 dnStatusTitle = "Sign in expired"
@@ -780,7 +762,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             }
             else -> {
                 dnStatusTitle = "Not signed in (optional)"
-                dnStatusText = "Signing in is optional for the rest of the app, but Rich Presence now uses Discord's gateway and needs a saved Discord token. To sign in, your app must have Public Client turned on in OAuth2. The default id currently returns Invalid client id from Discord."
+                dnStatusText = "Signing in is optional for the rest of the app, but Rich Presence uses Discord's gateway and needs a saved Discord token. To sign in, the Discord app must have Public Client on and $REDIRECT_URI listed under OAuth2 → Redirects. Tap Sign in to open Discord in the browser."
             }
         }
         discord.addView(labelRow(dnStatusTitle, dnStatusText))
@@ -788,7 +770,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Share playing song (Rich Presence)",
             when {
                 !discordSnap.signedIn -> "Connect Discord sign in above first. The gateway needs a saved Discord OAuth token; without one the switch stays off and explains what is needed. The rest of the app works without Discord sign in."
-                prReady -> "Sends a Playing card over Discord's gateway WebSocket: details line Listening to ... with the song, artist, cover and play/pause, and updates on track change, pause and resume. The card stays on Discord while Rustify is in the background or the screen is off. Clears on switch off, pause/stop when Idle text is empty, sign out, or teardown. The gateway runs in the main process; no native SDK or :discord process is started on this path."
+                prReady -> "Sends a Playing card over Discord's gateway WebSocket: details line Listening to ... with the song, artist, cover and play/pause, and updates on track change, pause and resume. The card stays on Discord while Rustify is in the background or the screen is off. Clears on switch off, pause/stop when Idle text is empty, sign out, or teardown. The gateway runs in the main process with no native SDK and no :discord process."
                 prRuntime -> DiscordGatewayPresence.STATUS_STARTING + " The gateway connects in the background and starts when a song plays."
                 prFailed -> DiscordGatewayPresence.STATUS_FAILED + " The rest of the app keeps working normally."
                 else -> "Connects to Discord's gateway WebSocket from the main process only after you turn this on and a song starts; never during app startup. It sends Presence updates with your saved Discord token and reconnects with backoff if the socket drops. No wake locks, no extra alarms and no polling while music is stopped. Rustify never fakes a status."
@@ -802,14 +784,12 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 if (loaded.runtimeOn && !loaded.initFailed) {
                     AppState.discordRuntimeOn = true
                     AppState.discordInitFailed = false
-                    AppState.discordStopped = false
                     AppState.update(JSONObject().put("discord_presence", true))
                     val controller = (context.applicationContext as RustifyApp).controller
                     DiscordGatewayPresence.onPlaybackChanged(controller.state, AppState.signedIn)
                 } else {
                     AppState.discordRuntimeOn = false
                     AppState.discordInitFailed = loaded.initFailed
-                    AppState.discordStopped = false
                     discordStatusView?.text = loaded.status
                     activity.toast(loaded.status)
                     AppState.update(JSONObject().put("discord_presence", false))
@@ -818,7 +798,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 DiscordGatewayPresence.clear()
                 AppState.discordRuntimeOn = false
                 AppState.discordInitFailed = false
-                AppState.discordStopped = false
                 AppState.update(JSONObject().put("discord_presence", false))
             }
         })
@@ -1270,7 +1249,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
         about.addView(labelRow(
             "Patch notes · ${RustifyApp.VERSION_NAME}",
-            "0.2.7.7: Discord Rich Presence now uses Discord's gateway WebSocket from the main process, with our own Kotlin client written from Discord's gateway protocol documentation. The switch and the UI no longer wait on a service, a native library or the :discord process. With a saved Discord OAuth token the client connects to gateway.discord.gg, identifies, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. The card keeps the same content: Playing Spotify, Listening to ... details, song and artist state, timestamps, cover as large image URL when Show song cover is on and the URL is 300 characters or fewer, platform Android and Online. Presence updates directly on track change, stays while Rustify is in the background or the screen is off with music playing, and clears on switch off, real stop, sign out or teardown. Sign in is still optional for the app; without a Discord token the switch stays off and says plainly what is needed. Fixed the 0.2.7.6 freeze: the old path bound the :discord service and kept a transparent host Activity alive over the app, which could block touches and leave the UI stuck on the native-loaded step. The old SDK and :discord code stay in this build for phone testing but are never started on the new path. Diagnostics now show gateway socket state, last presence send result, last error and last step.\n\n0.2.7.6: Fixed the Discord card vanishing when Rustify leaves the foreground. MainActivity onPause and onStop sent foreground=false, which made the :discord service see a background state and call ClearRichPresence, Disconnect and Drop; onDestroy also deactivated and unbound the service. Rich Presence now binds from the application context, never clears or unbinds on Activity pause, stop or destroy (only Settings listeners detach), and the transparent host Activity stays alive and touch-through. The card stays on Discord while music plays in the background or with the screen off, and updates on track change, pause and resume. Cover art is sent as the large image when the song has an HTTPS cover link of 300 characters or fewer (Discord SDK ActivityAssets supports an asset key or external URL); otherwise Discord shows the app icon. Clears only on switch off, pause/stop (unless Idle text is set), sign out, or when a new song replaces the old card.\n\n0.2.7.5: Fixed the native :discord process death from 0.2.7.4. The Discord Activity name was passed with the wrong C ABI in Discord_Activity_SetName, so the SDK aborted before the card was sent; it now passes the string correctly. Added a small saved last-step marker (service created, SDK class loaded, host activity attached, native library loaded, SDK constructed, UpdateToken, Connect, Ready, send) shown in diagnostics and Copy Discord info on the next start. A transparent host Activity now runs inside :discord, the SDK native library loads once, and a single automatic retry runs; never a loop.\n\n0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Cause of the card not appearing in 0.2.7.4 was fixed in 0.2.7.5: the wrong Discord_Activity_SetName call.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
+            "0.2.7.8: Fixed the 0.2.7.7 gateway login (close code 4004 Authentication failed). The old sign-in used Discord's device flow with the OpenID and Social SDK presence scopes, so the saved token had no identify scope and the gateway refused it. Sign in now uses the OAuth2 authorization code flow with PKCE (public client, no secret), scope identify, and redirect URI rustifymobile://authorize/callback. The token refreshes near expiry, and gateway closes 4004, 4009 and 4014 trigger one token refresh and one retry before a plain sign-in-again message. Removed the old Discord Social SDK and :discord path completely: the SDK jars and native library, service, host Activity, native bridge, manifest entries, SDK-only settings and dead code are gone. Cover art now registers the HTTPS cover as a Discord external asset on a background daemon thread and sends its mp: reference, with the raw URL as fallback. Diagnostics now show whether a token is stored, its scope list and the last refresh time, never the token.\n\n0.2.7.7: Discord Rich Presence now uses Discord's gateway WebSocket from the main process, with our own Kotlin client written from Discord's gateway protocol documentation. The switch and the UI no longer wait on a service, a native library or the :discord process. With a saved Discord OAuth token the client connects to gateway.discord.gg, identifies, sends heartbeats and Presence updates, and reconnects with backoff if the socket drops. The card keeps the same content: Playing Spotify, Listening to ... details, song and artist state, timestamps, cover as large image URL when Show song cover is on and the URL is 300 characters or fewer, platform Android and Online. Presence updates directly on track change, stays while Rustify is in the background or the screen is off with music playing, and clears on switch off, real stop, sign out or teardown. Sign in is still optional for the app; without a Discord token the switch stays off and says plainly what is needed. Fixed the 0.2.7.6 freeze: the old path bound the :discord service and kept a transparent host Activity alive over the app, which could block touches and leave the UI stuck on the native-loaded step. The old SDK and :discord code stay in this build for phone testing but are never started on the new path. Diagnostics now show gateway socket state, last presence send result, last error and last step.\n\n0.2.7.6: Fixed the Discord card vanishing when Rustify leaves the foreground. MainActivity onPause and onStop sent foreground=false, which made the :discord service see a background state and call ClearRichPresence, Disconnect and Drop; onDestroy also deactivated and unbound the service. Rich Presence now binds from the application context, never clears or unbinds on Activity pause, stop or destroy (only Settings listeners detach), and the transparent host Activity stays alive and touch-through. The card stays on Discord while music plays in the background or with the screen off, and updates on track change, pause and resume. Cover art is sent as the large image when the song has an HTTPS cover link of 300 characters or fewer (Discord SDK ActivityAssets supports an asset key or external URL); otherwise Discord shows the app icon. Clears only on switch off, pause/stop (unless Idle text is set), sign out, or when a new song replaces the old card.\n\n0.2.7.5: Fixed the native :discord process death from 0.2.7.4. The Discord Activity name was passed with the wrong C ABI in Discord_Activity_SetName, so the SDK aborted before the card was sent; it now passes the string correctly. Added a small saved last-step marker (service created, SDK class loaded, host activity attached, native library loaded, SDK constructed, UpdateToken, Connect, Ready, send) shown in diagnostics and Copy Discord info on the next start. A transparent host Activity now runs inside :discord, the SDK native library loads once, and a single automatic retry runs; never a loop.\n\n0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Cause of the card not appearing in 0.2.7.4 was fixed in 0.2.7.5: the wrong Discord_Activity_SetName call.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
         ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
@@ -1278,7 +1257,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses a main-process Kotlin WebSocket client written from Discord's gateway protocol documentation. It connects to gateway.discord.gg with the Discord OAuth token saved on this phone, sends IDENTIFY, heartbeats and Presences updates, and reconnects with backoff after a socket drop. The old Discord Social SDK and :discord service are still in this build for comparison, but this path never starts them, so a dead service or host Activity cannot freeze or crash the app. A small saved step marker shows the last step reached. Sign in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears on switch off, real stop, pause with empty Idle text, sign out or teardown, and never fakes a status."
+            "Rich Presence uses a main-process Kotlin WebSocket client written from Discord's gateway protocol documentation. It connects to gateway.discord.gg with the Discord OAuth token saved on this phone, sends IDENTIFY, heartbeats and Presence updates, and reconnects with backoff after a socket drop. The old Discord Social SDK and :discord path were removed in 0.2.7.8. A small saved step marker shows the last step reached. Sign in uses Discord's OAuth2 authorization code flow with PKCE, scope identify, and redirect URI rustifymobile://authorize/callback; the token refreshes automatically and stays on this phone, and no client secret is used. Cover art is registered as a Discord external asset on a background daemon thread and sent as its mp: reference, with the raw URL as fallback. Rustify sends only real song data, clears on switch off, real stop, pause with empty Idle text, sign out or teardown, and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText
@@ -1641,19 +1620,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         content.addView(parent, cardLp())
     }
 
-    /** Validates the two public Discord values and returns them, or shows a clear toast. */
-    private fun readDiscordInputs(appIdInput: android.widget.EditText, keyInput: android.widget.EditText): Pair<String, String>? {
+    /** Validates the public Discord Application ID and returns it, or shows a clear toast. */
+    private fun readDiscordAppId(appIdInput: android.widget.EditText): String? {
         val idValue = appIdInput.text?.toString().orEmpty().trim()
-        val keyValue = keyInput.text?.toString().orEmpty().trim().lowercase()
         if (!idValue.matches(Regex("\\d{17,20}"))) {
             activity.toast("Enter a 17 to 20 digit Discord Application ID")
             return null
         }
-        if (!keyValue.matches(Regex("[0-9a-f]{64}"))) {
-            activity.toast("Enter a 64 character Discord Public Key (0-9, a-f)")
-            return null
-        }
-        return idValue to keyValue
+        return idValue
     }
 
     /** Small explanation under an input box, in the app's usual dim label style. */

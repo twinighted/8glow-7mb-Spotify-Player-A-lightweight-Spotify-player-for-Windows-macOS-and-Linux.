@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.twinighted.rustifymobile"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20707
-        versionName = "0.2.7.7"
+        versionCode = 20708
+        versionName = "0.2.7.8"
         androidResources {
             localeFilters += listOf("en")
         }
@@ -70,11 +70,5 @@ kotlin {
     }
 }
 
-// The official Discord Social SDK wrapper jar and the WebRTC helper classes
-// from the same official AAR (libwebrtc.jar; JNI_OnLoad looks them up). Its
-// native arm64 library lives in src/main/jniLibs/arm64-v8a/libdiscord_partner_sdk.so.
-// No other third-party libraries are used.
-dependencies {
-    implementation(files("libs/discord_partner_sdk.jar"))
-    implementation(files("libs/libwebrtc.jar"))
-}
+// No third-party JAR dependencies. Discord sign-in and Rich Presence are
+// implemented in Kotlin in the main process.

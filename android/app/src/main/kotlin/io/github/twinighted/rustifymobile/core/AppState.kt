@@ -16,13 +16,9 @@ object AppState {
     @Volatile
     var discordRuntimeOn: Boolean = false
 
-    /** True only after a user switch-on attempt failed in this process (never persisted). */
+    /** True only after a user switch-on or token attempt failed in this process (never persisted). */
     @Volatile
     var discordInitFailed: Boolean = false
-
-    /** True only after the isolated :discord process died in this process (never persisted). */
-    @Volatile
-    var discordStopped: Boolean = false
 
     @Volatile
     var profileName: String = ""
@@ -97,7 +93,6 @@ object AppState {
         volumeNormalise = o.optBoolean("volume_normalise", false),
         offlineMode = o.optBoolean("offline_mode", false),
         discordAppId = o.optString("discord_app_id", "").trim().takeIf { it.matches(Regex("\\d{17,20}")) } ?: DISCORD_DEFAULT_APP_ID,
-        discordPublicKey = o.optString("discord_public_key", "").trim().lowercase().takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: DISCORD_DEFAULT_PUBLIC_KEY,
         tabHome = o.optBoolean("tab_home", true),
         tabSearch = o.optBoolean("tab_search", true),
         tabLibrary = o.optBoolean("tab_library", true),

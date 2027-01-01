@@ -11,37 +11,42 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 /**
- * Real Discord OAuth2 sign-in with the device authorization flow, phone only.
+ * Optional Discord sign-in with the OAuth2 authorization-code flow and PKCE.
  *
- * The application id is the public client_id. Device flow needs no client secret
- * and no registered redirect URI: Discord shows a short code (and Rustify opens
- * the approval page in the phone browser) and this object asks the Discord token
- * endpoint until the user approves it. Polling runs only while the app is in the
- * foreground; leaving the app, hiding it or turning the screen off stops every
- * timer and network check until the app returns.
+ * Public client only: no client secret is ever embedded or sent. The app opens
+ * Discord's authorization page in the phone browser with scope `identify` and
+ * redirect URI `rustifymobile://authorize/callback`. After Discord redirects
+ * back, the one-time code is exchanged for an access token and a refresh token
+ * on a background worker. That redirect URI must be registered in the Discord
+ * Developer Portal under OAuth2 -> Redirects for the Application ID in use.
  *
- * Access and refresh tokens live only in this app's private SharedPreferences on
- * this phone, are sent only to discord.com API endpoints, and are never logged.
- *
- * Rich Presence sending is NOT done here: DiscordGatewayPresence talks to
- * Discord's gateway WebSocket with the saved OAuth token. This object only
- * handles the optional OAuth2 device sign-in; no status is invented or sent
- * from here.
+ * Tokens live only in this app's private SharedPreferences on this phone, are
+ * sent only to discord.com endpoints and the Discord gateway, and are never
+ * logged or shown in diagnostics. The token is refreshed near expiry and once
+ * after a gateway token rejection. Without a token the rest of the app works
+ * normally; Rich Presence stays off and Settings says Discord sign-in is needed.
  */
 object DiscordConnection {
-    private const val API = "https://discord.com/api/v10"
+    private const val AUTH_ENDPOINT = "https://discord.com/oauth2/authorize"
+    private const val TOKEN_ENDPOINT = "https://discord.com/api/oauth2/token"
+    private const val REVOKE_ENDPOINT = "https://discord.com/api/oauth2/token/revoke"
     private const val PREFS = "rustify_discord"
-    private const val DEFAULT_VERIFY = "https://discord.com/activate"
-    // Discord documents the device flow for the Social SDK app scopes.
-    private const val SCOPE = "openid sdk.social_layer_presence"
+    private const val SCOPE = "identify"
+    private const val REFRESH_MARGIN_MS = 5 * 60_000L
     private const val REFRESH_COOLDOWN_MS = 30_000L
+    private const val PENDING_TTL_MS = 10 * 60_000L
+
+    const val REDIRECT_SCHEME = "rustifymobile"
+    const val REDIRECT_HOST = "authorize"
+    const val REDIRECT_PATH = "/callback"
+    const val REDIRECT_URI = "$REDIRECT_SCHEME://$REDIRECT_HOST$REDIRECT_PATH"
 
     data class Snapshot(
         val signedIn: Boolean,
@@ -52,7 +57,12 @@ object DiscordConnection {
         val waiting: Boolean,
         val userCode: String,
         val verificationUri: String,
-        val error: String?
+        val error: String?,
+        val scopes: String = "",
+        val lastRefreshedAtMs: Long = 0L,
+        val signedInAtMs: Long = 0L,
+        val expiresAtMs: Long = 0L,
+        val redirectUri: String = REDIRECT_URI
     )
 
     private data class Reply(val code: Int, val body: String)
@@ -60,16 +70,14 @@ object DiscordConnection {
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
     private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "rustify-discord").apply { isDaemon = true }
+        Thread(r, "rustify-discord-auth").apply { isDaemon = true }
     }
     private val revokeWorker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "rustify-discord-revoke").apply { isDaemon = true }
     }
+    private val random = SecureRandom()
     private var appContext: Context? = null
     private lateinit var prefs: SharedPreferences
-
-    private var poller: ScheduledExecutorService? = null
-    private var pollFuture: ScheduledFuture<*>? = null
 
     @Volatile private var busy = false
     @Volatile private var waiting = false
@@ -82,12 +90,14 @@ object DiscordConnection {
     @Volatile private var notifyPending = false
     private var lastRefreshAttemptMs = 0L
 
-    // Pending device flow, kept so polling can resume when the app returns to the front.
     private var pendingClientId = ""
-    private var pendingDeviceCode = ""
-    private var pendingDeadlineMs = 0L
-    private var pendingIntervalMs = 5000L
-    private var pendingEpoch = -1
+    private var pendingState = ""
+    private var pendingVerifier = ""
+    private var pendingStartedAt = 0L
+
+    /** Called on the main thread after a successful sign-in, refresh or sign-out. Never carries a token in logs. */
+    @Volatile
+    var onTokenChanged: ((String) -> Unit)? = null
 
     fun init(context: Context) {
         if (!::prefs.isInitialized) {
@@ -114,112 +124,90 @@ object DiscordConnection {
             waiting = waiting,
             userCode = userCode,
             verificationUri = verificationUri,
-            error = lastError
+            error = lastError,
+            scopes = prefs.getString("scopes", "").orEmpty(),
+            lastRefreshedAtMs = prefs.getLong("last_refreshed_ms", 0L),
+            signedInAtMs = prefs.getLong("signed_in_at_ms", 0L),
+            expiresAtMs = expiresAt,
+            redirectUri = REDIRECT_URI
         )
     }
 
-    /** Returns the saved access token only while it is valid; phone-local, never logged. */
+    /**
+     * Returns the saved access token only while it is valid enough to use.
+     * When the token is near expiry, a background refresh starts. Never blocks.
+     */
     fun currentAccessToken(): String {
         if (!::prefs.isInitialized) return ""
         val token = prefs.getString("access_token", "").orEmpty().trim()
         if (token.isEmpty()) return ""
         val expiresAt = prefs.getLong("expires_at_ms", 0L)
-        return if (expiresAt > 0L && System.currentTimeMillis() >= expiresAt) "" else token
+        if (expiresAt > 0L) {
+            val now = System.currentTimeMillis()
+            if (now >= expiresAt - REFRESH_MARGIN_MS) {
+                requestRefresh(rejectedToken = null, callback = null)
+                if (now >= expiresAt) return ""
+            }
+        }
+        return token
     }
 
-    /** MainActivity calls this so device-flow polling never runs hidden or with the screen off. */
+    /** MainActivity calls this so hidden UI updates wait until the app returns to the front. */
     fun setForeground(value: Boolean) {
         if (foreground == value) return
         foreground = value
-        var expiredCodeEpoch = -1
-        synchronized(lock) {
-            if (!value) {
-                stopPollerLocked()
-            } else if (waiting && pendingDeviceCode.isNotEmpty() && pendingEpoch == epoch) {
-                if (System.currentTimeMillis() >= pendingDeadlineMs) {
-                    expiredCodeEpoch = epoch
-                } else {
-                    launchPollerLocked()
-                }
-            }
-        }
-        if (expiredCodeEpoch >= 0) {
-            fail(expiredCodeEpoch, "The Discord sign-in code expired. Tap Sign in again.")
-        }
-        // A device-code reply or error that arrived while hidden repaints Settings now.
         if (value && notifyPending) {
             notifyPending = false
             main.post { if (foreground) AppState.notifyChanged() else notifyPending = true }
         }
     }
 
-    /** Starts the device flow and opens the Discord approval page in the phone browser. */
+    /** Starts authorization-code sign-in with PKCE and opens Discord's page in the phone browser. */
     fun signIn(appId: String) {
+        if (!::prefs.isInitialized) {
+            lastError = "Discord sign-in is not ready yet. Try again."
+            notifyChanged()
+            return
+        }
         val clientId = appId.trim()
         if (!clientId.matches(Regex("\\d{17,20}"))) {
             lastError = "Enter a 17 to 20 digit Discord Application ID first."
             notifyChanged()
             return
         }
+        val state = randomUrlSafe(32)
+        val verifier = randomUrlSafe(64)
+        val challenge = sha256Base64Url(verifier)
+        val uri = Uri.parse(AUTH_ENDPOINT).buildUpon()
+            .appendQueryParameter("client_id", clientId)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("redirect_uri", REDIRECT_URI)
+            .appendQueryParameter("scope", SCOPE)
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .build()
         val myEpoch: Int
         synchronized(lock) {
-            stopPollerLocked()
-            clearPendingLocked()
             epoch++
             myEpoch = epoch
+            pendingClientId = clientId
+            pendingState = state
+            pendingVerifier = verifier
+            pendingStartedAt = System.currentTimeMillis()
             busy = true
-            waiting = false
+            waiting = true
             userCode = ""
-            verificationUri = ""
+            verificationUri = uri.toString()
+            savePendingLocked()
             lastError = null
-            refreshing = false
         }
         notifyChanged()
-
-        worker.execute {
-            try {
-                val reply = postForm("/oauth2/device/authorize", mapOf("client_id" to clientId, "scope" to SCOPE))
-                val json = runCatching { JSONObject(reply.body) }.getOrNull()
-                if (reply.code != 200) {
-                    fail(myEpoch, authError(reply, json))
-                    return@execute
-                }
-                val deviceCode = json?.optString("device_code", "").orEmpty()
-                val code = json?.optString("user_code", "").orEmpty()
-                val verify = json?.optString("verification_uri_complete", "")
-                    .orEmpty().ifEmpty { json?.optString("verification_uri", "").orEmpty() }
-                    .ifEmpty { DEFAULT_VERIFY }
-                    .let { if (it.startsWith("https://")) it else DEFAULT_VERIFY }
-                if (deviceCode.isEmpty() || code.isEmpty()) {
-                    fail(myEpoch, "Discord did not return a sign-in code. Check the Application ID and try again.")
-                    return@execute
-                }
-                val expiresSecs = (json?.optLong("expires_in", 300L) ?: 300L).coerceIn(30L, 900L)
-                val intervalMs = ((json?.optLong("interval", 5L) ?: 5L).coerceIn(1L, 60L)) * 1000L
-                synchronized(lock) {
-                    if (myEpoch != epoch) return@execute
-                    pendingClientId = clientId
-                    pendingDeviceCode = deviceCode
-                    pendingDeadlineMs = System.currentTimeMillis() + expiresSecs * 1000L
-                    pendingIntervalMs = intervalMs
-                    pendingEpoch = myEpoch
-                    waiting = true
-                    userCode = code
-                    verificationUri = verify
-                    lastError = null
-                    if (foreground) launchPollerLocked()
-                }
-                notifyChanged()
-                main.post { if (myEpoch == epoch && foreground) openBrowser(verify, myEpoch) }
-            } catch (t: Throwable) {
-                fail(myEpoch, "Could not reach Discord. Check your connection and try again.")
-            }
-        }
+        openBrowser(uri.toString(), myEpoch)
     }
 
     fun cancelSignIn() {
         synchronized(lock) {
-            stopPollerLocked()
             clearPendingLocked()
             epoch++
             busy = false
@@ -232,8 +220,84 @@ object DiscordConnection {
     }
 
     /**
+     * Handles the browser redirect for the fixed Discord redirect URI. Parsing is
+     * quick and the token exchange runs on the auth worker, never on the UI thread.
+     * Returns true when this URI belongs to Discord sign-in.
+     */
+    fun handleRedirect(uri: Uri): Boolean {
+        if (uri.scheme != REDIRECT_SCHEME || uri.host != REDIRECT_HOST || uri.path != REDIRECT_PATH) {
+            return false
+        }
+        if (!::prefs.isInitialized) return true
+        var code = ""
+        var exchangeClient = ""
+        var exchangeVerifier = ""
+        var myEpoch = -1
+        var changed = false
+        synchronized(lock) {
+            if (!busy || !waiting || pendingState.isEmpty()) restorePendingLocked()
+            if (!busy || !waiting || pendingState.isEmpty()) {
+                lastError = "Discord sign-in expired or was cancelled. Tap Sign in and try again."
+                changed = true
+            } else {
+                val returnedState = uri.getQueryParameter("state").orEmpty()
+                val error = uri.getQueryParameter("error")
+                val description = uri.getQueryParameter("error_description")
+                if (returnedState != pendingState) {
+                    clearPendingLocked()
+                    epoch++
+                    busy = false
+                    waiting = false
+                    verificationUri = ""
+                    lastError = "Discord sign-in state did not match. Tap Sign in and try again."
+                    changed = true
+                } else if (!error.isNullOrBlank()) {
+                    clearPendingLocked()
+                    epoch++
+                    busy = false
+                    waiting = false
+                    verificationUri = ""
+                    lastError = if (error == "access_denied") {
+                        "Sign in was cancelled in Discord."
+                    } else {
+                        "Discord sign-in failed: ${description?.takeIf { it.isNotBlank() } ?: error}"
+                    }
+                    changed = true
+                } else {
+                    code = uri.getQueryParameter("code").orEmpty()
+                    if (code.isBlank()) {
+                        clearPendingLocked()
+                        epoch++
+                        busy = false
+                        waiting = false
+                        verificationUri = ""
+                        lastError = "Discord did not return a sign-in code. Tap Sign in and try again."
+                        changed = true
+                    } else {
+                        exchangeClient = pendingClientId
+                        exchangeVerifier = pendingVerifier
+                        myEpoch = epoch
+                        clearPendingLocked()
+                        waiting = false
+                        verificationUri = ""
+                        lastError = null
+                        changed = true
+                    }
+                }
+            }
+        }
+        if (myEpoch >= 0) {
+            notifyChanged()
+            worker.execute { completeAuthorization(myEpoch, exchangeClient, exchangeVerifier, code) }
+        } else if (changed) {
+            notifyChanged()
+        }
+        return true
+    }
+
+    /**
      * Clears the saved token on this phone synchronously, then revokes it at
-     * Discord on a separate worker so a slow sign-in request never delays it.
+     * Discord on a separate worker so a slow request never delays the UI.
      */
     fun signOut(): Boolean {
         if (!::prefs.isInitialized) return true
@@ -245,7 +309,6 @@ object DiscordConnection {
             access = prefs.getString("access_token", "").orEmpty()
             refresh = prefs.getString("refresh_token", "").orEmpty()
             clientId = prefs.getString("client_id", "").orEmpty()
-            stopPollerLocked()
             clearPendingLocked()
             epoch++
             cleared = prefs.edit().clear().commit()
@@ -258,13 +321,14 @@ object DiscordConnection {
             refreshing = false
         }
         notifyChanged()
+        main.post { onTokenChanged?.invoke("") }
         val token = refresh.ifEmpty { access }
         if (token.isNotEmpty()) {
             val hint = if (refresh.isNotEmpty()) "refresh_token" else "access_token"
             revokeWorker.execute {
                 runCatching {
                     postForm(
-                        "/oauth2/token/revoke",
+                        REVOKE_ENDPOINT,
                         mapOf(
                             "token" to token,
                             "token_type_hint" to hint,
@@ -277,204 +341,247 @@ object DiscordConnection {
         return cleared
     }
 
-    /**
-     * Renews an expired access token with the saved refresh token, only at
-     * discord.com and only when Settings asks for it while visible. Public
-     * clients need Public Client enabled on the Discord application.
-     */
+    /** Renews an expired or near-expiry access token with the saved refresh token. Never blocks. */
     fun refreshIfNeeded() {
-        if (!::prefs.isInitialized || !foreground) return
-        val now = System.currentTimeMillis()
+        if (!::prefs.isInitialized) return
         val refresh = prefs.getString("refresh_token", "").orEmpty()
+        val token = prefs.getString("access_token", "").orEmpty()
         val expiresAt = prefs.getLong("expires_at_ms", 0L)
-        if (refresh.isEmpty() || expiresAt <= 0L || now < expiresAt) return
-        val myEpoch: Int
-        val clientId: String
-        synchronized(lock) {
-            if (refreshing || now - lastRefreshAttemptMs < REFRESH_COOLDOWN_MS) return
-            lastRefreshAttemptMs = now
-            refreshing = true
-            myEpoch = epoch
-            clientId = prefs.getString("client_id", "").orEmpty().ifEmpty { DISCORD_DEFAULT_APP_ID }
-        }
-        notifyChanged()
-        worker.execute {
-            try {
-                val reply = postForm(
-                    "/oauth2/token",
-                    mapOf("grant_type" to "refresh_token", "refresh_token" to refresh, "client_id" to clientId)
-                )
-                if (!foreground) {
-                    // The app went hidden during the call: drop this reply and renew on return.
-                    synchronized(lock) {
-                        if (myEpoch == epoch) {
-                            refreshing = false
-                            lastRefreshAttemptMs = 0L
-                        }
-                    }
-                    return@execute
-                }
-                val json = runCatching { JSONObject(reply.body) }.getOrNull()
-                val access = json?.optString("access_token", "").orEmpty()
-                if (reply.code == 200 && access.isNotEmpty()) {
-                    val newRefresh = json?.optString("refresh_token", "").orEmpty().ifEmpty { refresh }
-                    val expiresIn = (json?.optLong("expires_in", 604800L) ?: 604800L).coerceAtLeast(0L)
-                    synchronized(lock) {
-                        val saved: Boolean? = if (myEpoch != epoch || !foreground || prefs.getString("refresh_token", "").orEmpty() != refresh) {
-                            null
-                        } else {
-                            prefs.edit()
-                                .putString("access_token", access)
-                                .putString("refresh_token", newRefresh)
-                                .putLong("expires_at_ms", if (expiresIn > 0L) System.currentTimeMillis() + expiresIn * 1000L else 0L)
-                                .commit()
-                        }
-                        if (myEpoch == epoch) {
-                            refreshing = false
-                            if (saved == true) lastError = null
-                            if (saved == false) lastError = "Could not save the refreshed Discord token on this phone."
-                            if (saved == null && !foreground) lastRefreshAttemptMs = 0L
-                        }
-                    }
-                } else {
-                    val err = json?.optString("error", "").orEmpty()
-                    synchronized(lock) {
-                        if (myEpoch == epoch) {
-                            refreshing = false
-                            if (!foreground) {
-                                lastRefreshAttemptMs = 0L
-                            } else {
-                                lastError = if (err == "invalid_grant") {
-                                    "Discord sign-in expired. Tap Sign out to remove the token, then Sign in again."
-                                } else {
-                                    authError(reply, json)
-                                }
-                            }
-                        }
-                    }
-                }
-                notifyChanged()
-            } catch (t: Throwable) {
-                synchronized(lock) {
-                    if (myEpoch == epoch) {
-                        refreshing = false
-                        if (foreground) {
-                            lastError = "Could not reach Discord to refresh sign in. Try again later."
-                        } else {
-                            lastRefreshAttemptMs = 0L
-                        }
-                    }
-                }
-                if (foreground) notifyChanged()
-            }
-        }
+        if (token.isEmpty() || refresh.isEmpty() || expiresAt <= 0L) return
+        if (System.currentTimeMillis() < expiresAt - REFRESH_MARGIN_MS) return
+        requestRefresh(rejectedToken = null, callback = null)
+    }
+
+    /**
+     * After a gateway token rejection (close codes 4004, 4009 or 4014), refresh
+     * once and call back on the main thread with the new token, or "" on failure.
+     */
+    fun refreshAfterUnauthorized(rejectedToken: String, callback: (String) -> Unit) {
+        requestRefresh(rejectedToken = rejectedToken.trim(), callback = callback)
     }
 
     fun openVerification() {
-        val uri = verificationUri.ifEmpty { DEFAULT_VERIFY }
+        val uri = verificationUri.ifEmpty { AUTH_ENDPOINT }
         val ctx = appContext
         if (ctx == null) {
-            lastError = "No browser is available. Open discord.com/activate and enter code $userCode."
+            lastError = "No browser is available. Open Discord sign-in from Settings."
             notifyChanged()
             return
         }
         runCatching {
             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            lastError = "No browser is available. Open discord.com/activate and enter code $userCode."
+            lastError = "No browser is available. Open Discord sign-in from Settings."
             notifyChanged()
         }
     }
 
-    private fun openBrowser(uri: String, myEpoch: Int) {
+    private fun completeAuthorization(myEpoch: Int, clientId: String, verifier: String, code: String) {
         if (myEpoch != epoch) return
-        val ctx = appContext ?: return
-        runCatching {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure {
-            synchronized(lock) {
-                if (myEpoch == epoch) {
-                    lastError = "No browser is available. Open discord.com/activate on another device and enter code $userCode."
-                }
-            }
-            notifyChanged()
-        }
-    }
-
-    /** Creates the polling scheduler from the pending device flow. Caller holds lock. */
-    private fun launchPollerLocked() {
-        stopPollerLocked()
-        if (!foreground || !waiting || pendingEpoch != epoch || pendingDeviceCode.isEmpty()) return
-        val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "rustify-discord-poll").apply { isDaemon = true }
-        }
-        poller = scheduler
-        scheduleNext(pendingEpoch, scheduler, pendingClientId, pendingDeviceCode, pendingDeadlineMs, pendingIntervalMs)
-    }
-
-    private fun scheduleNext(myEpoch: Int, scheduler: ScheduledExecutorService, clientId: String, deviceCode: String, deadline: Long, intervalMs: Long) {
-        if (myEpoch != epoch || !foreground) return
-        pollFuture = scheduler.schedule({
-            if (myEpoch == epoch && foreground) pollOnce(myEpoch, scheduler, clientId, deviceCode, deadline, intervalMs)
-        }, intervalMs, TimeUnit.MILLISECONDS)
-    }
-
-    private fun pollOnce(myEpoch: Int, scheduler: ScheduledExecutorService, clientId: String, deviceCode: String, deadline: Long, intervalMs: Long) {
-        if (myEpoch != epoch) return
-        if (System.currentTimeMillis() >= deadline) {
-            fail(myEpoch, "The Discord sign-in code expired. Tap Sign in again.")
-            return
-        }
         try {
             val reply = postForm(
-                "/oauth2/token",
+                TOKEN_ENDPOINT,
                 mapOf(
-                    "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
-                    "device_code" to deviceCode,
-                    "client_id" to clientId
+                    "client_id" to clientId,
+                    "grant_type" to "authorization_code",
+                    "code" to code,
+                    "redirect_uri" to REDIRECT_URI,
+                    "code_verifier" to verifier
                 )
             )
             val json = runCatching { JSONObject(reply.body) }.getOrNull()
             val access = json?.optString("access_token", "").orEmpty()
-            if (!foreground) return
-            if (reply.code == 200 && access.isNotEmpty()) {
-                val refresh = json?.optString("refresh_token", "").orEmpty()
-                val expiresIn = (json?.optLong("expires_in", 604800L) ?: 604800L).coerceAtLeast(0L)
-                val handled = synchronized(lock) {
-                    if (myEpoch != epoch || !foreground) {
-                        false
-                    } else {
-                        val ok = prefs.edit()
+            val refresh = json?.optString("refresh_token", "").orEmpty()
+            val scope = json?.optString("scope", "").orEmpty().ifEmpty { SCOPE }
+            val expiresIn = json?.optLong("expires_in", 0L) ?: 0L
+            if (reply.code in 200..299 && access.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                var saved = false
+                synchronized(lock) {
+                    if (myEpoch == epoch) {
+                        saved = prefs.edit()
                             .putString("access_token", access)
                             .putString("refresh_token", refresh)
-                            .putLong("expires_at_ms", if (expiresIn > 0L) System.currentTimeMillis() + expiresIn * 1000L else 0L)
+                            .putString("scopes", scope)
                             .putString("client_id", clientId)
+                            .putLong("expires_at_ms", if (expiresIn > 0L) now + expiresIn * 1000L else 0L)
+                            .putLong("signed_in_at_ms", now)
+                            .putLong("last_refreshed_ms", 0L)
+                            .putString("redirect_uri", REDIRECT_URI)
                             .commit()
-                        stopPollerLocked()
-                        clearPendingLocked()
-                        epoch++
-                        busy = false
-                        waiting = false
-                        userCode = ""
-                        verificationUri = ""
-                        lastError = if (ok) null else "Could not save the Discord token on this phone."
-                        true
+                        if (myEpoch == epoch) {
+                            busy = false
+                            waiting = false
+                            userCode = ""
+                            verificationUri = ""
+                            lastError = if (saved) null else "Could not save the Discord token on this phone."
+                        }
                     }
                 }
-                if (handled) notifyChanged()
-                return
-            }
-            val err = json?.optString("error", "").orEmpty()
-            when (err) {
-                "authorization_pending" -> scheduleNext(myEpoch, scheduler, clientId, deviceCode, deadline, intervalMs)
-                "slow_down" -> scheduleNext(myEpoch, scheduler, clientId, deviceCode, deadline, intervalMs + 5000L)
-                "access_denied" -> fail(myEpoch, "Sign in was cancelled in Discord.")
-                "expired_token" -> fail(myEpoch, "The Discord sign-in code expired. Tap Sign in again.")
-                else -> fail(myEpoch, authError(reply, json))
+                if (saved) {
+                    notifyChanged()
+                    main.post { onTokenChanged?.invoke(access) }
+                } else {
+                    notifyChanged()
+                }
+            } else if (myEpoch == epoch) {
+                fail(myEpoch, authError(reply, json))
             }
         } catch (t: Throwable) {
-            // A short network drop does not end the sign-in; try again until the code expires.
-            if (myEpoch == epoch && foreground) scheduleNext(myEpoch, scheduler, clientId, deviceCode, deadline, intervalMs)
+            fail(myEpoch, "Could not reach Discord to finish sign in. Check your connection and try again.")
+        }
+    }
+
+    private fun requestRefresh(rejectedToken: String?, callback: ((String) -> Unit)?) {
+        if (!::prefs.isInitialized) {
+            main.post { callback?.invoke("") }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val access = prefs.getString("access_token", "").orEmpty().trim()
+        val refresh = prefs.getString("refresh_token", "").orEmpty().trim()
+        if (access.isEmpty() || refresh.isEmpty()) {
+            if (rejectedToken != null) {
+                lastError = "Discord sign-in expired. Tap Sign out to remove the token, then Sign in again."
+                notifyChanged()
+            }
+            main.post { callback?.invoke("") }
+            return
+        }
+        val startEpoch: Int
+        synchronized(lock) {
+            val expiresAt = prefs.getLong("expires_at_ms", 0L)
+            val nearExpiry = expiresAt > 0L && now >= expiresAt - REFRESH_MARGIN_MS
+            if (rejectedToken == null && !nearExpiry) return
+            if (rejectedToken == null && now - lastRefreshAttemptMs < REFRESH_COOLDOWN_MS) return
+            if (refreshing && rejectedToken == null) return
+            refreshing = true
+            lastRefreshAttemptMs = now
+            startEpoch = epoch
+        }
+        notifyChanged()
+        worker.execute {
+            var result = ""
+            try {
+                val clientId = prefs.getString("client_id", "").orEmpty().ifEmpty { DISCORD_DEFAULT_APP_ID }
+                val accessNow = prefs.getString("access_token", "").orEmpty().trim()
+                val refreshNow = prefs.getString("refresh_token", "").orEmpty().trim()
+                val expiresNow = prefs.getLong("expires_at_ms", 0L)
+                val t = System.currentTimeMillis()
+                val currentValid = accessNow.isNotEmpty() && (expiresNow <= 0L || t < expiresNow)
+                val currentFresh = accessNow.isNotEmpty() && (expiresNow <= 0L || t < expiresNow - REFRESH_MARGIN_MS)
+                if (rejectedToken != null && currentValid && accessNow != rejectedToken) {
+                    // Another request already refreshed after this token was rejected.
+                    result = accessNow
+                } else if (rejectedToken == null && currentFresh) {
+                    result = accessNow
+                } else if (refreshNow.isEmpty()) {
+                    synchronized(lock) {
+                        lastError = "Discord sign-in expired. Tap Sign out to remove the token, then Sign in again."
+                        refreshing = false
+                    }
+                    notifyChanged()
+                } else {
+                    val reply = postForm(
+                        TOKEN_ENDPOINT,
+                        mapOf(
+                            "client_id" to clientId,
+                            "grant_type" to "refresh_token",
+                            "refresh_token" to refreshNow
+                        )
+                    )
+                    val json = runCatching { JSONObject(reply.body) }.getOrNull()
+                    val newAccess = json?.optString("access_token", "").orEmpty()
+                    if (reply.code in 200..299 && newAccess.isNotEmpty()) {
+                        val newRefresh = json?.optString("refresh_token", "").orEmpty().ifEmpty { refreshNow }
+                        val scope = json?.optString("scope", "").orEmpty()
+                            .ifEmpty { prefs.getString("scopes", "").orEmpty().ifEmpty { SCOPE } }
+                        val expiresIn = json?.optLong("expires_in", 0L) ?: 0L
+                        val savedAt = System.currentTimeMillis()
+                        // A sign-out, new sign-in or cancel while the request was in flight increments epoch
+                        // and must win: never write old tokens back after the user signed out.
+                        val ok = synchronized(lock) {
+                            if (startEpoch != epoch || prefs.getString("access_token", "").orEmpty().trim().isEmpty()) {
+                                refreshing = false
+                                lastError = null
+                                false
+                            } else {
+                                val saved = prefs.edit()
+                                    .putString("access_token", newAccess)
+                                    .putString("refresh_token", newRefresh)
+                                    .putString("scopes", scope)
+                                    .putLong("expires_at_ms", if (expiresIn > 0L) savedAt + expiresIn * 1000L else 0L)
+                                    .putLong("last_refreshed_ms", savedAt)
+                                    .commit()
+                                refreshing = false
+                                lastError = if (saved) null else "Could not save the refreshed Discord token on this phone."
+                                saved
+                            }
+                        }
+                        if (ok) {
+                            result = newAccess
+                            if (rejectedToken == null) main.post { onTokenChanged?.invoke(newAccess) }
+                        } else {
+                            if (startEpoch != epoch) {
+                                result = ""
+                            }
+                        }
+                        notifyChanged()
+                        if (!ok) notifyRefreshFailedIfExpired(rejectedToken, startEpoch)
+                    } else {
+                        val err = json?.optString("error", "").orEmpty()
+                        synchronized(lock) {
+                            refreshing = false
+                            lastError = if (err == "invalid_grant") {
+                                "Discord sign-in expired. Tap Sign out to remove the token, then Sign in again."
+                            } else {
+                                authError(reply, json)
+                            }
+                        }
+                        notifyChanged()
+                        notifyRefreshFailedIfExpired(rejectedToken, startEpoch)
+                    }
+                }
+            } catch (t: Throwable) {
+                synchronized(lock) {
+                    refreshing = false
+                    lastError = "Could not reach Discord to refresh sign in. Check your connection and try again."
+                }
+                notifyChanged()
+                result = ""
+                notifyRefreshFailedIfExpired(rejectedToken, startEpoch)
+            } finally {
+                synchronized(lock) { refreshing = false }
+            }
+            if (callback != null) main.post { callback(result) }
+        }
+    }
+
+    /**
+     * Stops the gateway only when a failed automatic refresh leaves no usable
+     * token. A token that is still valid for the remaining margin keeps the
+     * session alive until expiry or gateway rejection.
+     */
+    private fun notifyRefreshFailedIfExpired(rejectedToken: String?, startEpoch: Int) {
+        if (rejectedToken != null || startEpoch != epoch) return
+        val tokenStillValid = startEpoch == epoch && prefs.getString("access_token", "").orEmpty().isNotEmpty() &&
+            (prefs.getLong("expires_at_ms", 0L) <= 0L || System.currentTimeMillis() < prefs.getLong("expires_at_ms", 0L))
+        if (!tokenStillValid) main.post { onTokenChanged?.invoke("") }
+    }
+
+    private fun openBrowser(uri: String, myEpoch: Int) {
+        main.post {
+            if (myEpoch != epoch) return@post
+            val ctx = appContext
+            if (ctx == null) {
+                fail(myEpoch, "No browser is available. Open Discord sign-in from Settings.")
+                return@post
+            }
+            runCatching {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                fail(myEpoch, "No browser is available. Open Discord sign-in from Settings.")
+            }
         }
     }
 
@@ -482,7 +589,6 @@ object DiscordConnection {
         var applied = false
         synchronized(lock) {
             if (myEpoch == epoch) {
-                stopPollerLocked()
                 clearPendingLocked()
                 epoch++
                 busy = false
@@ -496,23 +602,51 @@ object DiscordConnection {
         if (applied) notifyChanged()
     }
 
-    private fun stopPollerLocked() {
-        runCatching { pollFuture?.cancel(false) }
-        pollFuture = null
-        runCatching { poller?.shutdownNow() }
-        poller = null
-    }
-
     private fun clearPendingLocked() {
         pendingClientId = ""
-        pendingDeviceCode = ""
-        pendingDeadlineMs = 0L
-        pendingIntervalMs = 5000L
-        pendingEpoch = -1
+        pendingState = ""
+        pendingVerifier = ""
+        pendingStartedAt = 0L
+        if (::prefs.isInitialized) {
+            prefs.edit().remove("pending_client_id").remove("pending_state")
+                .remove("pending_verifier").remove("pending_at_ms").remove("pending_uri").apply()
+        }
+    }
+
+    /** Saves the PKCE pending flow briefly so a browser redirect can finish after process death. */
+    private fun savePendingLocked() {
+        if (!::prefs.isInitialized) return
+        prefs.edit()
+            .putString("pending_client_id", pendingClientId)
+            .putString("pending_state", pendingState)
+            .putString("pending_verifier", pendingVerifier)
+            .putLong("pending_at_ms", pendingStartedAt)
+            .putString("pending_uri", verificationUri)
+            .apply()
+    }
+
+    private fun restorePendingLocked() {
+        if (!::prefs.isInitialized) return
+        val savedState = prefs.getString("pending_state", "").orEmpty()
+        val savedVerifier = prefs.getString("pending_verifier", "").orEmpty()
+        val savedClient = prefs.getString("pending_client_id", "").orEmpty()
+        val savedAt = prefs.getLong("pending_at_ms", 0L)
+        val now = System.currentTimeMillis()
+        if (savedState.isEmpty() || savedVerifier.isEmpty() || savedClient.isEmpty() || savedAt <= 0L || now - savedAt > PENDING_TTL_MS) {
+            clearPendingLocked()
+            return
+        }
+        pendingClientId = savedClient
+        pendingState = savedState
+        pendingVerifier = savedVerifier
+        pendingStartedAt = savedAt
+        verificationUri = prefs.getString("pending_uri", "").orEmpty()
+        busy = true
+        waiting = true
+        lastError = null
     }
 
     private fun notifyChanged() {
-        // Hidden/screen-off state changes never repaint a background UI; the next resume does.
         if (!foreground) {
             notifyPending = true
             return
@@ -529,27 +663,43 @@ object DiscordConnection {
         val msg = json?.optString("message", "").orEmpty()
         val code = json?.optInt("code", 0) ?: 0
         return when {
-            reply.code == 401 || err == "invalid_client" || code == 50023 || msg.contains("Invalid client id", ignoreCase = true) ->
-                "Discord rejected this Application ID (Invalid client id). In the Discord Developer Portal open your app, then: 1) OAuth2 → turn on Public Client. 2) Discord Social SDK → Getting Started → submit the form and wait until it is enabled. 3) General Information → copy the Application ID into the box above."
+            reply.code == 401 || err == "invalid_client" || code == 50023 ||
+                msg.contains("Invalid client id", ignoreCase = true) ->
+                "Discord rejected this Application ID. In the Discord Developer Portal open your app, then: 1) OAuth2 → Public Client on. 2) OAuth2 → Redirects → add $REDIRECT_URI exactly. 3) General Information → copy the Application ID into the box above."
+            err == "invalid_grant" ->
+                "Discord rejected the sign-in code or redirect. Check that $REDIRECT_URI is registered under OAuth2 → Redirects for this Application ID, then tap Sign in again."
             err == "invalid_scope" ->
-                "Discord rejected the sign-in scopes. In the Discord Developer Portal open your app, then: 1) Discord Social SDK → Getting Started → submit the form and wait until it is enabled. 2) OAuth2 → turn on Public Client. Then tap Sign in again."
+                "Discord rejected the sign-in scope identify. Check the Application ID and tap Sign in again."
             desc.isNotEmpty() -> "Discord sign-in failed: $desc"
             msg.isNotEmpty() -> "Discord sign-in failed: $msg"
-            else -> "Discord sign-in failed (HTTP ${reply.code}). In the Discord Developer Portal check: Discord Social SDK → Getting Started form submitted, OAuth2 → Public Client on, and the Application ID copied from General Information."
+            else -> "Discord sign-in failed (HTTP ${reply.code}). Check OAuth2 → Public Client on and Redirect URI $REDIRECT_URI in the Discord Developer Portal."
         }
     }
 
-    private fun postForm(path: String, fields: Map<String, String>): Reply {
+    private fun randomUrlSafe(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        random.nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private fun sha256Base64Url(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.US_ASCII))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
+    private fun postForm(url: String, fields: Map<String, String>): Reply {
         val body = fields.entries.joinToString("&") { (k, v) ->
             URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
         }.toByteArray(Charsets.UTF_8)
-        val conn = (URL(API + path).openConnection() as HttpsURLConnection).apply {
+        val conn = (URL(url).openConnection() as HttpsURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 15000
             readTimeout = 20000
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "RustifyMobile/0.2.7.8")
             setFixedLengthStreamingMode(body.size)
         }
         return try {

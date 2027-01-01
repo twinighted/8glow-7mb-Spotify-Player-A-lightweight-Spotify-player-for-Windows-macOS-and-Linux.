@@ -6,6 +6,7 @@ import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.Core
 import io.github.twinighted.rustifymobile.core.DiscordConnection
+import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.PlayerController
@@ -39,10 +40,6 @@ class RustifyApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // The bound Rich Presence service runs in the isolated :discord process.
-        // It needs no app controller, Rust core init, player or receiver setup there;
-        // the service loads only the SDK/client pieces it uses.
-        if (getProcessName() != packageName) return
         store = Store(this)
         tokenStore = TokenStore(this)
         TokenBridge.init(tokenStore)
@@ -59,8 +56,9 @@ class RustifyApp : Application() {
         AppState.loadFromCore()
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
-        // Discord Rich Presence is never loaded at app startup. The gateway client and
-        // the legacy SDK path start only after the user turns on Share playing song.
+        DiscordConnection.onTokenChanged = { token -> DiscordGatewayPresence.onTokenUpdated(token) }
+        // Discord Rich Presence is never loaded at app startup. The gateway client
+        // starts only after the user turns on Share playing song.
         BeatHaptic.init(this)
         WrappedStats.init(this)
 
@@ -125,7 +123,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.7.7"
-        const val VERSION_CODE = 20707
+        const val VERSION_NAME = "0.2.7.8"
+        const val VERSION_CODE = 20708
     }
 }

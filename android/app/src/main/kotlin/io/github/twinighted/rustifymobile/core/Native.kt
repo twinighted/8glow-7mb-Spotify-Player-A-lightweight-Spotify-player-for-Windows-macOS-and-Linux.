@@ -150,35 +150,6 @@ object Native {
 
     @JvmStatic
     external fun nativeClearCache(): String
-
-    @JvmStatic
-    external fun nativeDiscordAvailable(): Boolean
-
-    @JvmStatic
-    external fun nativeDiscordStart(appId: Long, token: String, markerPath: String): String
-
-    @JvmStatic
-    external fun nativeDiscordSetToken(token: String): String
-
-    @JvmStatic
-    external fun nativeDiscordUpdate(
-        name: String,
-        details: String,
-        state: String,
-        startSec: Long,
-        endSec: Long,
-        largeImage: String,
-        gen: Int
-    ): String
-
-    @JvmStatic
-    external fun nativeDiscordClear(): String
-
-    @JvmStatic
-    external fun nativeDiscordPump(): String
-
-    @JvmStatic
-    external fun nativeDiscordShutdown(): String
 }
 
 data class ApiResult(
@@ -314,26 +285,4 @@ object Core {
     fun downloadSize(uri: String): JSONObject = call { Native.nativeDownloadSize(uri) }
 
     fun clearCache(): JSONObject = call { Native.nativeClearCache() }
-
-    fun discordAvailable(): Boolean = runCatching { Native.ensureLoaded() && Native.nativeDiscordAvailable() }.getOrDefault(false)
-
-    fun discordStart(appId: Long, token: String, markerPath: String): JSONObject = call { Native.nativeDiscordStart(appId, token, markerPath) }
-
-    fun discordSetToken(token: String): JSONObject = call { Native.nativeDiscordSetToken(token) }
-
-    fun discordUpdate(
-        name: String,
-        details: String,
-        state: String,
-        startSec: Long,
-        endSec: Long,
-        largeImage: String,
-        gen: Int
-    ): JSONObject = call { Native.nativeDiscordUpdate(name, details, state, startSec, endSec, largeImage, gen) }
-
-    fun discordClear(): JSONObject = call { Native.nativeDiscordClear() }
-
-    fun discordPump(): JSONObject = call { Native.nativeDiscordPump() }
-
-    fun discordShutdown(): JSONObject = call { Native.nativeDiscordShutdown() }
 }

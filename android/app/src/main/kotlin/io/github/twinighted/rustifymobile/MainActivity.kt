@@ -166,6 +166,21 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         showStartupLogsIfAny()
         registerBackCallback()
         requestNotificationPermission()
+        handleDiscordRedirect(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDiscordRedirect(intent)
+    }
+
+    /** Receives the browser redirect for Discord OAuth sign-in. Never blocks the UI thread. */
+    private fun handleDiscordRedirect(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (DiscordConnection.handleRedirect(data)) {
+            DiscordConnection.refreshIfNeeded()
+        }
     }
 
     private fun requestNotificationPermission() {
