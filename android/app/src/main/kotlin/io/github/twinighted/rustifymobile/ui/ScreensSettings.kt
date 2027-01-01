@@ -1,6 +1,8 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -14,6 +16,9 @@ import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.RustifyApp
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Core
+import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_APP_ID
+import io.github.twinighted.rustifymobile.core.DISCORD_DEFAULT_PUBLIC_KEY
+import io.github.twinighted.rustifymobile.core.DiscordConnection
 import io.github.twinighted.rustifymobile.core.Repo
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -417,58 +422,159 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         addCard(weather)
 
-        // ---- Discord ----
-        val discord = card("DISCORD")
+        // ---- Discord connection ----
+        val discord = card("DISCORD CONNECTION")
+        val firstSnap = DiscordConnection.snapshot()
+        if (firstSnap.expired && !firstSnap.busy && !firstSnap.refreshing) DiscordConnection.refreshIfNeeded()
+        val discordSnap = DiscordConnection.snapshot()
         discord.addView(labelRow(
-            "Honest Discord status",
-            "Rustify never sends or fakes a Discord status without an approved Discord app and Discord sign-in, and never uses a user token or an official Spotify card. Android has no built-in Discord connection here, so the switch only saves your choice on this phone. With an approved connection it would update only on song or play/pause changes, with no polling and 0% CPU while paused or hidden; tokens stay on this phone."
+            "Discord connection",
+            "Sign in once with Discord using the OAuth2 device flow (public client, scope openid sdk.social_layer_presence: no client secret and no redirect URI are needed). Rustify opens Discord's approval page in your browser. While waiting it checks Discord for approval only while this app is visible; polling stops when Rustify is hidden or the screen is off. The token is stored only in this app's private storage on this phone, sent only to discord.com, and never logged. The Public Key below is for Discord's Social SDK and is not used for sign-in. Rich Presence sending is blocked in this build (see the status row below)."
         ))
-        val savedAppId = s.discordAppId
-        discord.addView(switchRow(
-            "Discord status",
-            "Off by default. Needs your own Discord Application ID below and a Discord sign-in in the official Discord app; without both, nothing is sent.",
-            s.discordStatus
-        ) { on ->
-            if (on && !savedAppId.matches(Regex("\\d{17,20}"))) {
-                activity.toast("Save a 17 to 20 digit Discord Application ID first")
-                post { render() }
-            } else {
-                AppState.update(JSONObject().put("discord_status", on)) { ok ->
-                    if (ok && on) activity.toast("Discord status saved on this phone; nothing is posted without Discord sign-in")
-                }
-            }
+        discord.addView(Ui.label(context, "Discord Application ID", 14.5f, Color.WHITE).apply {
+            setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
         })
-        discord.addView(labelRow(
-            "Discord Application ID",
-            "Your own application's numeric id (17 to 20 digits). It is stored only on this phone and never shared."
-        ))
-        val discordRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val appIdInput = Ui.glassInput(context, "17–20 digits").apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(InputFilter.LengthFilter(20))
-            setText(savedAppId)
+            setText(s.discordAppId)
             contentDescription = "Discord Application ID"
         }
-        discordRow.addView(appIdInput, LinearLayout.LayoutParams(0, (48f * dm).toInt(), 1f))
-        val saveId = GlassButton(context).apply {
+        discord.addView(appIdInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+        discord.addView(fieldNote("Paste your Discord app's Application ID (17 to 20 digits) from the Discord Developer Portal. The default $DISCORD_DEFAULT_APP_ID is the public Rustify app id. It is the OAuth client_id and is not a secret. Discord currently rejects device sign-in for the default id with 'Invalid client id' until its owner enables the Social SDK and Public Client for that app."))
+
+        discord.addView(Ui.label(context, "Discord Public Key", 14.5f, Color.WHITE).apply {
+            setPadding(0, (6f * dm).toInt(), 0, (6f * dm).toInt())
+        })
+        val publicKeyInput = Ui.glassInput(context, "64 hex characters").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(64))
+            setText(s.discordPublicKey)
+            contentDescription = "Discord Public Key"
+        }
+        discord.addView(publicKeyInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48f * dm).toInt()))
+        discord.addView(fieldNote("Paste your Discord app's Public Key (64 letters a-f and digits 0-9). The default $DISCORD_DEFAULT_PUBLIC_KEY is the public Rustify key. Discord's Social SDK uses it to verify the app; OAuth sign-in does not use it, and it is not a secret."))
+
+        val discordBtns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val saveDiscord = GlassButton(context).apply {
             configure("check", "Save", 42f, true, accent, 16f)
             textSp = 13f
-            contentDescription = "Save Discord Application ID"
+            contentDescription = "Save Discord connection values"
             action = {
-                val value = appIdInput.text?.toString().orEmpty().trim()
-                if (!value.matches(Regex("\\d{17,20}"))) {
-                    activity.toast("Enter a 17 to 20 digit Discord Application ID")
-                } else {
-                    AppState.update(JSONObject().put("discord_app_id", value)) { ok ->
-                        if (ok) activity.toast("Discord Application ID saved on this phone")
+                val values = readDiscordInputs(appIdInput, publicKeyInput)
+                if (values != null) {
+                    AppState.update(JSONObject().put("discord_app_id", values.first).put("discord_public_key", values.second)) { ok ->
+                        if (ok) activity.toast("Discord connection values saved on this phone")
                     }
                 }
             }
         }
-        val lpSave = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lpSave.leftMargin = (6f * dm).toInt()
-        discordRow.addView(saveId, lpSave)
-        discord.addView(discordRow)
+        discordBtns.addView(saveDiscord, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val signBtn = GlassButton(context).apply {
+            val label = when {
+                discordSnap.busy -> "Cancel"
+                discordSnap.hasToken -> "Sign out"
+                else -> "Sign in"
+            }
+            configure(null, label, 42f, false, accent, 16f)
+            textSp = 13f
+            contentDescription = if (discordSnap.hasToken) "Sign out of Discord and remove token" else "Sign in with Discord"
+            action = {
+                val snapNow = DiscordConnection.snapshot()
+                when {
+                    snapNow.busy -> {
+                        DiscordConnection.cancelSignIn()
+                        activity.toast("Discord sign in cancelled")
+                    }
+                    snapNow.hasToken -> {
+                        val removed = DiscordConnection.signOut()
+                        activity.toast(if (removed) "Signed out of Discord; token removed from this phone" else "Could not remove the Discord token from this phone")
+                    }
+                    else -> {
+                        val values = readDiscordInputs(appIdInput, publicKeyInput)
+                        if (values != null) {
+                            AppState.update(JSONObject().put("discord_app_id", values.first).put("discord_public_key", values.second)) { ok ->
+                                if (ok) DiscordConnection.signIn(values.first)
+                                else activity.toast("Could not save Discord connection values")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val lpSign = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lpSign.leftMargin = (8f * dm).toInt()
+        discordBtns.addView(signBtn, lpSign)
+        discord.addView(discordBtns)
+
+        if (discordSnap.waiting && discordSnap.userCode.isNotEmpty()) {
+            discord.addView(labelRow(
+                "Approve sign in in Discord",
+                "Open ${discordSnap.verificationUri} in your browser and enter or approve this code: ${discordSnap.userCode}. This card updates when Discord approves. Tap Cancel above to stop."
+            ))
+            val waitRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val openBtn = GlassButton(context).apply {
+                configure(null, "Open Discord", 40f, false, accent)
+                textSp = 13f
+                contentDescription = "Open Discord verification page"
+                action = { DiscordConnection.openVerification() }
+            }
+            waitRow.addView(openBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val copyBtn = GlassButton(context).apply {
+                configure(null, "Copy code", 40f, false, accent)
+                textSp = 13f
+                contentDescription = "Copy Discord sign-in code"
+                action = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("Discord sign-in code", discordSnap.userCode))
+                        activity.toast("Code copied")
+                    }
+                }
+            }
+            val lpCopy = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lpCopy.leftMargin = (8f * dm).toInt()
+            waitRow.addView(copyBtn, lpCopy)
+            discord.addView(waitRow)
+        }
+
+        val dnStatusTitle: String
+        val dnStatusText: String
+        when {
+            discordSnap.refreshing -> {
+                dnStatusTitle = "Refreshing Discord sign in"
+                dnStatusText = "Renewing the saved token with discord.com. If it fails, tap Sign out to remove the token and Sign in again."
+            }
+            discordSnap.busy && discordSnap.waiting -> {
+                dnStatusTitle = "Waiting for Discord approval"
+                dnStatusText = "Approve code ${discordSnap.userCode} in the browser page. Approval is checked only while Rustify is visible. No password or client secret is entered in Rustify." + (discordSnap.error?.let { " $it" } ?: "")
+            }
+            discordSnap.busy -> {
+                dnStatusTitle = "Starting Discord sign in"
+                dnStatusText = "Contacting discord.com for a device sign-in code. Your app must be a valid Discord application with Social SDK enabled and Public Client turned on."
+            }
+            discordSnap.signedIn -> {
+                dnStatusTitle = "Signed in to Discord"
+                dnStatusText = "The token is saved only on this phone. Sign out removes it from this phone and revokes it at Discord. Rich Presence is still not sent because the Android transport is missing (next row)."
+            }
+            discordSnap.expired -> {
+                dnStatusTitle = "Sign in expired"
+                dnStatusText = discordSnap.error ?: "The saved token has expired. Rustify tries to renew it with the refresh token; if that fails, tap Sign out to remove it and Sign in again."
+            }
+            discordSnap.error != null -> {
+                dnStatusTitle = "Discord sign in problem"
+                dnStatusText = discordSnap.error
+            }
+            else -> {
+                dnStatusTitle = "Not signed in"
+                dnStatusText = "Tap Sign in to start the Discord device flow. Your app must use a valid Application ID with Social SDK enabled and Public Client turned on in the Discord Developer Portal. The default id currently returns Invalid client id from Discord."
+            }
+        }
+        discord.addView(labelRow(dnStatusTitle, dnStatusText))
+        discord.addView(labelRow(
+            "Rich Presence: not sent in this build",
+            "What is missing: Android Rich Presence needs Discord's Social SDK native transport (RPC to the installed, signed-in Discord app). This app is Kotlin-only and cannot include that C++ library, and Discord has no REST or OAuth bearer endpoint for third-party Rich Presence. So Rustify opens no gateway, runs no presence timer or polling, and never shows a fake status. Sign-in above is real; sending a status is the blocked part."
+        ))
         addCard(discord)
 
         // ---- Setup guide ----
@@ -692,7 +798,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Not sent. Discord does not let third-party Android apps set its Spotify card or Rich Presence without an approved Discord app, extra sign-in or a companion app, so Rustify does not fake it."
+            "Sign-in uses Discord's device flow and stays on this phone. Rich Presence is still not sent: Android Rich Presence needs the Discord Social SDK native transport, which this Kotlin-only app does not include. Rustify never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText
@@ -958,6 +1064,29 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val parent = card.parent as? View ?: return
         (parent.parent as? android.view.ViewGroup)?.removeView(parent)
         content.addView(parent, cardLp())
+    }
+
+    /** Validates the two public Discord values and returns them, or shows a clear toast. */
+    private fun readDiscordInputs(appIdInput: android.widget.EditText, keyInput: android.widget.EditText): Pair<String, String>? {
+        val idValue = appIdInput.text?.toString().orEmpty().trim()
+        val keyValue = keyInput.text?.toString().orEmpty().trim().lowercase()
+        if (!idValue.matches(Regex("\\d{17,20}"))) {
+            activity.toast("Enter a 17 to 20 digit Discord Application ID")
+            return null
+        }
+        if (!keyValue.matches(Regex("[0-9a-f]{64}"))) {
+            activity.toast("Enter a 64 character Discord Public Key (0-9, a-f)")
+            return null
+        }
+        return idValue to keyValue
+    }
+
+    /** Small explanation under an input box, in the app's usual dim label style. */
+    private fun fieldNote(text: String): View = Ui.label(context, text, 12.5f, Color.WHITE, 0.64f).apply {
+        maxLines = 6
+        ellipsize = null
+        setLineSpacing(1f * dm, 1f)
+        setPadding(0, (2f * dm).toInt(), 0, (8f * dm).toInt())
     }
 
     private fun labelRow(title: String, subtitle: String): View {

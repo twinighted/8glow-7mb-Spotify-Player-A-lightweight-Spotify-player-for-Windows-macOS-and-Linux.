@@ -225,6 +225,10 @@ pub(crate) fn clear_api_cooldown() {
 // Settings
 // ---------------------------------------------------------------------------
 
+/// Public Discord values shown as defaults in the connection card.
+pub const DISCORD_DEFAULT_APP_ID: &str = "1588358877445882008";
+pub const DISCORD_DEFAULT_PUBLIC_KEY: &str = "de6ed3a02f6edf8a36aa546147b58433a899923adcdf366b1462544835f05799";
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -293,11 +297,12 @@ pub struct Settings {
     pub volume_normalise: bool,
     /// Show only downloaded songs.
     pub offline_mode: bool,
-    /// Stored Discord status preference. Rustify never sends or fakes a status.
-    pub discord_status: bool,
-    /// Optional user-supplied Discord application id (17-20 digits). Stored only;
-    /// Android has no Discord IPC and no user-token path is used.
+    /// Discord Application ID (17-20 digits). Public value, used as the OAuth
+    /// client_id. The default is the public Rustify Discord app id.
     pub discord_app_id: String,
+    /// Discord Public Key (64 hex characters). Public value, stored on this
+    /// phone for the Discord connection card; not used for OAuth sign-in.
+    pub discord_public_key: String,
     /// Bottom bar tabs (Settings is always shown).
     pub tab_home: bool,
     pub tab_search: bool,
@@ -347,8 +352,8 @@ impl Default for Settings {
             weather_song_petals: true,
             volume_normalise: false,
             offline_mode: false,
-            discord_status: false,
-            discord_app_id: String::new(),
+            discord_app_id: DISCORD_DEFAULT_APP_ID.into(),
+            discord_public_key: DISCORD_DEFAULT_PUBLIC_KEY.into(),
             tab_home: true,
             tab_search: true,
             tab_library: true,
@@ -399,6 +404,19 @@ impl Settings {
             self.weather_intensity = 0.6;
         }
         self.weather_intensity = self.weather_intensity.clamp(0.2, 1.0);
+        // Discord connection values are public; keep valid defaults when a value is malformed.
+        let id = self.discord_app_id.trim().to_string();
+        self.discord_app_id = if (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) {
+            id
+        } else {
+            DISCORD_DEFAULT_APP_ID.into()
+        };
+        let key = self.discord_public_key.trim().to_ascii_lowercase();
+        self.discord_public_key = if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            key
+        } else {
+            DISCORD_DEFAULT_PUBLIC_KEY.into()
+        };
         // Settings is always shown; at least one of the other three tabs must stay.
         if !self.tab_home && !self.tab_search && !self.tab_library {
             self.tab_library = true;
@@ -2175,7 +2193,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_status":true,"tab_home":false,"tab_search":false,"tab_library":false}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","discord_public_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tab_home":false,"tab_search":false,"tab_library":false}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2195,8 +2213,9 @@ mod tests {
         assert_eq!(s["weather_song_petals"], false);
         assert_eq!(s["volume_normalise"], true);
         assert_eq!(s["offline_mode"], true);
-        assert_eq!(s["discord_status"], true);
-        assert_eq!(s["discord_app_id"], "");
+        assert_eq!(s["discord_app_id"], "123456789012345678");
+        assert_eq!(s["discord_public_key"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert!(s.get("discord_status").is_none());
         // Settings always stays, so one of Home/Search/Library must join it.
         assert_eq!(s["tab_library"], true);
         let defaults = Settings::default();
@@ -2206,7 +2225,15 @@ mod tests {
         assert_eq!(defaults.weather_type, "off");
         assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);
         assert!(!defaults.volume_normalise);
-        assert!(!defaults.discord_status);
+        assert_eq!(defaults.discord_app_id, DISCORD_DEFAULT_APP_ID);
+        assert_eq!(defaults.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
+        // Malformed Discord values fall back to the public defaults.
+        let mut bad = Settings::default();
+        bad.discord_app_id = "abc".into();
+        bad.discord_public_key = "xyz".into();
+        bad.sanitize();
+        assert_eq!(bad.discord_app_id, DISCORD_DEFAULT_APP_ID);
+        assert_eq!(bad.discord_public_key, DISCORD_DEFAULT_PUBLIC_KEY);
     }
 
     #[test]

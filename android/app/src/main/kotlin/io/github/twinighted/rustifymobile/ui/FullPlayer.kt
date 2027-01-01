@@ -62,7 +62,7 @@ class FullPlayer(
     private var dragMorph = 0f
     private val miniRect = RectF()
 
-    private val wash = PlayerWashView(context)
+    private val backdrop = PlayerBackdropView(context)
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
@@ -201,7 +201,7 @@ class FullPlayer(
     init {
         visibility = View.GONE
         setWillNotDraw(false)
-        addView(wash, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(backdrop, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // Top row: a small clean down button to minimise the player.
         val topRow = LinearLayout(context).apply {
@@ -532,9 +532,9 @@ class FullPlayer(
             lastSettingTranslate = AppState.settings.translateLyrics
             translationOn = lastSettingTranslate
         }
-        // Art and wash are bound only while the player is actually open.
+        // Art and backdrop are bound only while the player is actually open.
         if (isOpen) {
-            wash.setTrack(t, accent)
+            backdrop.setTrack(t, accent)
             coverArt.setTrack(t, accent)
         }
         titleView.text = t?.title ?: "Nothing playing"
@@ -621,7 +621,8 @@ class FullPlayer(
         repeatBtn.setActiveState(s.repeatMode != "off")
         repeatBtn.invalidate()
         updateVolume()
-        if (isOpen) wash.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
+        backdrop.setPlaying(s.isPlaying)
+        if (isOpen) backdrop.setIdle(!s.isPlaying && AppState.settings.amoledIdle, animate = true)
         if (!s.isPlaying) endNextHold()
         if (sheetOpen && activePanel == "connect") connectPanel.bind()
     }
@@ -819,13 +820,13 @@ class FullPlayer(
         lyricsPanel.clearRows()
     }
 
-    // ---- Open / minimize (BitChord art grow/shrink and wash fade) ----
+    // ---- Open / minimize (BitChord art grow/shrink and backdrop fade) ----
 
     private fun cancelAllMotion() {
         morphAnimator?.cancel()
         morphAnimator = null
         animate().cancel()
-        wash.animate().cancel()
+        backdrop.animate().cancel()
         coverArt.animate().cancel()
         content.animate().cancel()
         sheetCard.animate().cancel()
@@ -902,7 +903,7 @@ class FullPlayer(
         coverArt.rotation = 0f
         coverArt.insetDp = 8f
         coverArt.cornerDp = 26f
-        wash.alpha = 1f
+        backdrop.alpha = 1f
         setControlsState(1f, 0f)
     }
 
@@ -917,8 +918,8 @@ class FullPlayer(
         coverArt.rotation = 0f
         coverArt.insetDp = 8f
         coverArt.cornerDp = 26f
-        wash.alpha = 1f
-        wash.translationX = 0f
+        backdrop.alpha = 1f
+        backdrop.translationX = 0f
         setControlsState(1f, 0f)
     }
 
@@ -931,7 +932,7 @@ class FullPlayer(
         resetTransforms()
         // Hold the first frame invisible until startOpenMotion applies the pill target,
         // so a full-size player never flashes for one frame before the morph.
-        wash.alpha = 0f
+        backdrop.alpha = 0f
         coverArt.alpha = 0f
         setControlsState(0f, 18f * dm)
         endNextHold()
@@ -984,7 +985,7 @@ class FullPlayer(
             coverArt.rotation = 0f
             coverArt.insetDp = 0f
             coverArt.cornerDp = target[3]
-            wash.alpha = 0f
+            backdrop.alpha = 0f
             setControlsState(0f, 18f * dm)
             val dur = morphDuration()
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -1004,7 +1005,7 @@ class FullPlayer(
                     coverArt.alpha = 1f
                     coverArt.insetDp = 8f * eased
                     coverArt.cornerDp = 26f + (target[3] - 26f) * (1f - eased)
-                    wash.alpha = (cp * 1.15f).coerceIn(0f, 1f)
+                    backdrop.alpha = (cp * 1.15f).coerceIn(0f, 1f)
                     val c = ((cp - 0.30f) / 0.70f).coerceIn(0f, 1f)
                     setControlsState(c, (1f - c) * 18f * dm)
                     host?.onArtMorphProgress(1f - eased)
@@ -1026,14 +1027,14 @@ class FullPlayer(
             return
         }
         coverArt.animate().cancel()
-        wash.animate().cancel()
+        backdrop.animate().cancel()
         content.animate().cancel()
         coverArt.scaleX = 0.92f
         coverArt.scaleY = 0.92f
         coverArt.alpha = 1f
         coverArt.translationY = 0f
         coverArt.rotation = 0f
-        wash.alpha = 0f
+        backdrop.alpha = 0f
         setControlsState(0f, 18f * dm)
         val grow = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = morphDuration()
@@ -1045,7 +1046,7 @@ class FullPlayer(
                 coverArt.scaleY = coverArt.scaleX
                 coverArt.alpha = 1f
                 coverArt.translationY = 0f
-                wash.alpha = (p * 1.2f).coerceIn(0f, 1f)
+                backdrop.alpha = (p * 1.2f).coerceIn(0f, 1f)
                 val c = ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
                 setControlsState(c, (1f - c) * 18f * dm)
             }
@@ -1073,7 +1074,7 @@ class FullPlayer(
         cancelAllMotion()
         resetTransforms()
         visibility = View.GONE
-        wash.release()
+        backdrop.release()
         coverArt.setTrack(null, Color.WHITE)
         host?.onArtMorphEnd()
     }
@@ -1102,7 +1103,7 @@ class FullPlayer(
             return
         }
         if (!canMorph) {
-            // No mini target ready: fade the wash and every control except the cover
+            // No mini target ready: fade the backdrop and every control except the cover
             // art, and shrink the art slightly. The cover stays fully opaque.
             val dur = morphDuration()
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -1115,7 +1116,7 @@ class FullPlayer(
                     coverArt.alpha = 1f
                     coverArt.translationX = 0f
                     coverArt.translationY = 0f
-                    wash.alpha = 1f - q
+                    backdrop.alpha = 1f - q
                     setControlsState(1f - q, 14f * dm * q)
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -1134,7 +1135,7 @@ class FullPlayer(
         val startTx = coverArt.translationX
         val startTy = coverArt.translationY
         val startRootY = translationY
-        val startWash = wash.alpha
+        val startWash = backdrop.alpha
         val startContent = controlsAlpha()
         val startContentY = controlsTranslationY()
         val startInset = coverArt.insetDp
@@ -1159,7 +1160,7 @@ class FullPlayer(
                 coverArt.insetDp = startInset * (1f - q)
                 coverArt.cornerDp = startCorner + (target[3] - startCorner) * q
                 translationY = startRootY * (1f - q)
-                wash.alpha = startWash * (1f - q)
+                backdrop.alpha = startWash * (1f - q)
                 setControlsState(
                     startContent * (1f - q).coerceAtMost(1f - q * 1.3f),
                     startContentY + q * 12f * dm
@@ -1223,7 +1224,7 @@ class FullPlayer(
             sheetScrim.visibility = View.GONE
             sheetScrim.alpha = 1f
         }
-        wash.stopAnimations()
+        backdrop.stopAnimations()
     }
 
     // ---- Swipe gestures: 1:1 drag, clamp, single smooth settle ----
@@ -1253,9 +1254,9 @@ class FullPlayer(
         coverArt.translationY = 0f
         coverArt.alpha = 1f
         setControlsState(1f, 0f)
-        wash.alpha = 1f
+        backdrop.alpha = 1f
         // Reveal the page and glass pill behind the player while the finger drags, so
-        // the wash fades to the page and the pill forms around the art in real time.
+        // the backdrop fades to the page and the pill forms around the art in real time.
         if (GlassMotion.transitions() && controller.state.track != null) {
             host?.onArtMorphStart(0f)
             host?.onPlayerDragStart()
@@ -1271,7 +1272,7 @@ class FullPlayer(
         coverArt.scaleX = 1f
         coverArt.scaleY = 1f
         setControlsState(1f, 0f)
-        wash.alpha = 1f
+        backdrop.alpha = 1f
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -1330,10 +1331,10 @@ class FullPlayer(
                             coverArt.insetDp = 8f * (1f - p)
                             coverArt.cornerDp = 26f + (target[3] - 26f) * p
                             setControlsState(1f - p * 1.20f, 0f)
-                            wash.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
+                            backdrop.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
                             host?.onPlayerDragProgress(p)
                         } else {
-                            wash.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
+                            backdrop.alpha = (1f - p * 0.92f).coerceIn(0.06f, 1f)
                             setControlsState(1f - p * 1.20f, 0f)
                             host?.onPlayerDragProgress(p)
                             val shownDy = translationY
@@ -1352,7 +1353,7 @@ class FullPlayer(
                             coverArt.insetDp = 8f
                             coverArt.cornerDp = 26f
                             setControlsState(1f, 0f)
-                            wash.alpha = 1f
+                            backdrop.alpha = 1f
                             // Finger moved back above the start point: hide the pill and
                             // page again so the next downward move starts cleanly.
                             host?.onPlayerDragCancel()
@@ -1366,7 +1367,7 @@ class FullPlayer(
                     coverArt.translationX = x
                     coverArt.rotation = (x / w) * 6f
                     coverArt.alpha = (1f - Math.abs(x) / w * 0.55f).coerceIn(0.55f, 1f)
-                    wash.translationX = x * 0.10f
+                    backdrop.translationX = x * 0.10f
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1404,7 +1405,7 @@ class FullPlayer(
         val fromTx = coverArt.translationX
         val fromTy = coverArt.translationY
         val fromContent = controlsAlpha()
-        val fromWash = wash.alpha
+        val fromWash = backdrop.alpha
         val fromInset = coverArt.insetDp
         val fromCorner = coverArt.cornerDp
         val fromP = dragMorph
@@ -1431,7 +1432,7 @@ class FullPlayer(
                 coverArt.insetDp = fromInset + (8f - fromInset) * q
                 coverArt.cornerDp = fromCorner + (26f - fromCorner) * q
                 setControlsState(fromContent + (1f - fromContent) * q, 0f)
-                wash.alpha = fromWash + (1f - fromWash) * q
+                backdrop.alpha = fromWash + (1f - fromWash) * q
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
@@ -1448,17 +1449,17 @@ class FullPlayer(
     private fun settleBackHorizontal() {
         val on = GlassMotion.transitions()
         coverArt.animate().cancel()
-        wash.animate().cancel()
+        backdrop.animate().cancel()
         if (!on) {
             coverArt.translationX = 0f
             coverArt.rotation = 0f
             coverArt.alpha = 1f
-            wash.translationX = 0f
+            backdrop.translationX = 0f
             return
         }
         coverArt.animate().translationX(0f).rotation(0f).alpha(1f)
             .setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
-        wash.animate().translationX(0f).setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
+        backdrop.animate().translationX(0f).setDuration(190L).setInterpolator(DecelerateInterpolator()).start()
     }
 }
 

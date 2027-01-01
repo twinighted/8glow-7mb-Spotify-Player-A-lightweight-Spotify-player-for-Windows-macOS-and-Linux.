@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.Core
+import io.github.twinighted.rustifymobile.core.DiscordConnection
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Native
@@ -977,6 +978,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         resumed = true
         applyRefreshRate(false)
         Core.setForeground(true)
+        DiscordConnection.setForeground(true)
+        DiscordConnection.refreshIfNeeded()
         GlassMotion.setForeground(splash == null)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, 1000L)
@@ -999,12 +1002,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         screenBg.stopAnimations()
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
+        DiscordConnection.setForeground(false)
         Core.setForeground(false)
         super.onPause()
     }
 
     override fun onStop() {
         controller.setVisible(false)
+        DiscordConnection.setForeground(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         for (v in weatherViews) v.paused = true
