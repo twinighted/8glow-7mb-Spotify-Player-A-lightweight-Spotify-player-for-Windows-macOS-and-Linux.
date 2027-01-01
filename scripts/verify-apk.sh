@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.4-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.7.5-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -38,7 +38,7 @@ require_in() {
     *) echo "$3" >&2; exit 1 ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20704' versionName='0.2.7.4'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20705' versionName='0.2.7.5'" "Unexpected package name or version in APK"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
 require_in "$BADGING" "native-code: 'arm64-v8a'" "arm64-v8a native code missing"
@@ -88,6 +88,19 @@ SERVICE_BLOCK="$(printf '%s\n' "$MANIFEST_TREE" | awk '
 require_in "$SERVICE_BLOCK" 'io.github.twinighted.rustifymobile.core.DiscordPresenceService' "DiscordPresenceService is missing from AndroidManifest.xml"
 require_in "$SERVICE_BLOCK" 'android:exported(0x01010010)=false' "DiscordPresenceService must not be exported"
 require_in "$SERVICE_BLOCK" 'android:process(0x01010011)=":discord"' "DiscordPresenceService is not declared with android:process=\":discord\""
+ACTIVITY_BLOCK="$(printf '%s\n' "$MANIFEST_TREE" | awk '
+  function flush() {
+    if (block ~ /DiscordHostActivity/) print block
+    block = ""
+  }
+  /^[[:space:]]*E: activity \(/ { flush(); block = $0; next }
+  /^[[:space:]]*E: / { flush(); next }
+  { if (block != "") block = block "\n" $0 }
+  END { flush() }
+')"
+require_in "$ACTIVITY_BLOCK" 'io.github.twinighted.rustifymobile.core.DiscordHostActivity' "DiscordHostActivity is missing from AndroidManifest.xml"
+require_in "$ACTIVITY_BLOCK" 'android:exported(0x01010010)=false' "DiscordHostActivity must not be exported"
+require_in "$ACTIVITY_BLOCK" 'android:process(0x01010011)=":discord"' "DiscordHostActivity is not declared with android:process=\":discord\""
 TMP_DEX="$(mktemp -d)"
 trap 'rm -rf "$TMP_DEX"' EXIT
 unzip -q "$APK" 'classes*.dex' -d "$TMP_DEX"
@@ -106,16 +119,33 @@ CLIENT_DUMP="$(printf '%s\n' "$DEXDUMP" | awk '
   /^Class #[0-9]/ { in_class=0 }
   in_class { print }
 ')"
+HOST_DUMP="$(printf '%s\n' "$DEXDUMP" | awk '
+  /Class descriptor  : .Lio\/github\/twinighted\/rustifymobile\/core\/DiscordHostActivity;/ { in_class=1; print; next }
+  /^Class #[0-9]/ { in_class=0 }
+  in_class { print }
+')"
 if [ -z "$CLIENT_DUMP" ]; then
   echo "DiscordRichPresence main client missing from APK dex" >&2
   exit 1
 fi
-if ! printf '%s\n' "$SERVICE_DUMP" | grep -a 'Lcom/discord/socialsdk/DiscordSocialSdkInit;.setEngineActivity' >/dev/null || ! printf '%s\n' "$SERVICE_DUMP" | grep -a 'Ljava/lang/System;.loadLibrary' >/dev/null || ! printf '%s\n' "$SERVICE_DUMP" | grep -a 'discord_partner_sdk' >/dev/null; then
-  echo "DiscordPresenceService dex does not contain the SDK load/init reference" >&2
+if [ -z "$HOST_DUMP" ]; then
+  echo "DiscordHostActivity missing from APK dex" >&2
   exit 1
 fi
-if printf '%s\n' "$CLIENT_DUMP" | grep -aE 'discord_partner_sdk|DiscordSocialSdkInit|Ljava/lang/System;\.loadLibrary|Lio/github/twinighted/rustifymobile/core/DiscordPresenceService;' >/dev/null; then
-  echo "Main-process DiscordRichPresence dex references the SDK, native load or service class" >&2
+if ! printf '%s\n' "$SERVICE_DUMP" | grep -a 'Lio/github/twinighted/rustifymobile/core/DiscordHostActivity;' >/dev/null; then
+  echo "DiscordPresenceService dex does not start the host Activity" >&2
+  exit 1
+fi
+if printf '%s\n' "$SERVICE_DUMP" | grep -aE 'DiscordSocialSdkInit|discord_partner_sdk|Ljava/lang/System;\.loadLibrary' >/dev/null; then
+  echo "DiscordPresenceService dex must not load or touch the SDK before the host Activity" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$HOST_DUMP" | grep -a 'Lcom/discord/socialsdk/DiscordSocialSdkInit;.setEngineActivity' >/dev/null || printf '%s\n' "$HOST_DUMP" | grep -aE 'Ljava/lang/System;\.loadLibrary|discord_partner_sdk' >/dev/null; then
+  echo "DiscordHostActivity dex must call setEngineActivity and must not add a second SDK load" >&2
+  exit 1
+fi
+if printf '%s\n' "$CLIENT_DUMP" | grep -aE 'discord_partner_sdk|DiscordSocialSdkInit|Ljava/lang/System;\.loadLibrary|Lio/github/twinighted/rustifymobile/core/DiscordPresenceService;|Lio/github/twinighted/rustifymobile/core/DiscordHostActivity;' >/dev/null; then
+  echo "Main-process DiscordRichPresence dex references the SDK, native load, service or host Activity" >&2
   exit 1
 fi
 
@@ -143,18 +173,32 @@ if grep -nE 'DiscordRichPresence|discord_partner_sdk|libwebrtc' "$ROOT/android/a
   echo "RustifyApp startup path references the Discord SDK; it must stay lazy." >&2
   exit 1
 fi
-# The only native SDK load must be inside the isolated :discord service file.
+# The SDK library loads only once, from DiscordSocialSdkInit's static initializer; app sources
+# must not add a second System.loadLibrary("discord_partner_sdk") call.
 SDK_LOADERS="$(grep -rl 'System.loadLibrary("discord_partner_sdk")' "$ROOT/android/app/src/main/kotlin" || true)"
-EXPECTED_LOADER="$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordPresenceService.kt"
-if [ "$SDK_LOADERS" != "$EXPECTED_LOADER" ]; then
-  echo "Unexpected Discord SDK loadLibrary locations:" >&2
+if [ -n "$SDK_LOADERS" ]; then
+  echo "Unexpected direct Discord SDK loadLibrary locations:" >&2
   printf '%s\n' "$SDK_LOADERS" >&2
   exit 1
 fi
-# No other source file may reference SDK classes or Core.discord* native calls.
-if grep -rnE 'com\.discord\.socialsdk|DiscordSocialSdkInit|Core\.discord(Available|Start|SetToken|Update|Clear|Pump|Shutdown)' "$ROOT/android/app/src/main/kotlin" \
-  | grep -v '/core/DiscordPresenceService.kt:' >/dev/null; then
-  echo "Discord SDK or Core.discord call found outside DiscordPresenceService.kt." >&2
+# SDK classes may be referenced only by the transparent host Activity in :discord.
+SDK_REFS="$(grep -rlE 'com\.discord\.socialsdk|DiscordSocialSdkInit' "$ROOT/android/app/src/main/kotlin" || true)"
+EXPECTED_SDK_REF="$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordHostActivity.kt"
+if [ "$SDK_REFS" != "$EXPECTED_SDK_REF" ]; then
+  echo "Unexpected Discord SDK class references:" >&2
+  printf '%s\n' "$SDK_REFS" >&2
+  exit 1
+fi
+if ! grep -q 'DiscordSocialSdkInit.setEngineActivity' "$EXPECTED_SDK_REF"; then
+  echo "DiscordHostActivity must call DiscordSocialSdkInit.setEngineActivity on the main thread." >&2
+  exit 1
+fi
+# Core.discord* native calls may be made only by the isolated service.
+CORE_REFS="$(grep -rlE 'Core\.discord(Available|Start|SetToken|Update|Clear|Pump|Shutdown)' "$ROOT/android/app/src/main/kotlin" || true)"
+EXPECTED_CORE_REF="$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordPresenceService.kt"
+if [ "$CORE_REFS" != "$EXPECTED_CORE_REF" ]; then
+  echo "Discord Core.discord call found outside DiscordPresenceService.kt:" >&2
+  printf '%s\n' "$CORE_REFS" >&2
   exit 1
 fi
 # The main-process client must never reference the service class (keeps the main process free of SDK types).

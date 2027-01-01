@@ -69,6 +69,20 @@
             android:exported="false"
             android:process=":discord" />
 
+        <!-- Transparent host Activity in the isolated :discord process. The SDK needs a real
+             Activity in its own process for Connect. It exists only on switch activation and
+             finishes at once (or at service stop for the one-time retry), so idle cost is zero. -->
+        <activity
+            android:name=".core.DiscordHostActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:finishOnTaskLaunch="true"
+            android:launchMode="singleInstance"
+            android:process=":discord"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Rich Presence does not use the SDK's microphone service or sign-in activity.
              They are removed explicitly in case an SDK manifest is ever merged. -->
         <activity

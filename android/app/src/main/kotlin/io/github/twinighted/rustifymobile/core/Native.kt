@@ -155,7 +155,7 @@ object Native {
     external fun nativeDiscordAvailable(): Boolean
 
     @JvmStatic
-    external fun nativeDiscordStart(appId: Long, token: String): String
+    external fun nativeDiscordStart(appId: Long, token: String, markerPath: String): String
 
     @JvmStatic
     external fun nativeDiscordSetToken(token: String): String
@@ -316,7 +316,7 @@ object Core {
 
     fun discordAvailable(): Boolean = runCatching { Native.ensureLoaded() && Native.nativeDiscordAvailable() }.getOrDefault(false)
 
-    fun discordStart(appId: Long, token: String): JSONObject = call { Native.nativeDiscordStart(appId, token) }
+    fun discordStart(appId: Long, token: String, markerPath: String): JSONObject = call { Native.nativeDiscordStart(appId, token, markerPath) }
 
     fun discordSetToken(token: String): JSONObject = call { Native.nativeDiscordSetToken(token) }
 

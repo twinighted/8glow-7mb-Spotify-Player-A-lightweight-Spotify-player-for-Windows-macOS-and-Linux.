@@ -24,11 +24,13 @@ import org.json.JSONObject
  * reports.
  *
  * If the :discord process dies (native abort in JNI_OnLoad, OOM, anything),
- * Android delivers binder death here. The main app stays alive, Rich Presence
- * stays off, the saved switch is turned off and Settings shows
- * "Discord status stopped on this device.". There is no retry loop; only a
- * later tap on the switch binds the service again. Each bind gets an attempt
- * id so stale replies and old death callbacks cannot affect a new retry.
+ * Android delivers binder death here. The main app stays alive and retries
+ * exactly once with a different host strategy, so a single native death gets
+ * one second chance. If the retry also dies, Rich Presence stays off, the
+ * saved switch is turned off and Settings shows "Discord status stopped on
+ * this device." with the last recorded Discord step. There is no loop; only a
+ * later tap on the switch starts a fresh attempt. Each bind gets an attempt
+ * id so stale replies and old death callbacks cannot affect a new attempt.
  */
 object DiscordRichPresence {
     data class Snapshot(
@@ -74,6 +76,8 @@ object DiscordRichPresence {
     private var currentState: OutgoingState? = null
     private var lastSignIn = false
     private var lastToken = ""
+    private var strategy = 0
+    private var autoRetryUsed = false
 
     private fun newConnection(attempt: Int): ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -137,11 +141,21 @@ object DiscordRichPresence {
     fun activate(context: Context): Snapshot {
         if (runtimeOn && (bound || binding)) return snapshot()
         if (initFailed) return snapshot()
+        autoRetryUsed = false
+        return startRuntime(context, 0)
+    }
+
+    /** strategy 0: real host Activity that finishes at once. strategy 1: one-time retry keeps it alive. */
+    private fun startRuntime(context: Context, nextStrategy: Int): Snapshot {
+        if (runtimeOn && (bound || binding)) return snapshot()
+        if (initFailed) return snapshot()
         cleanupConnection()
         val attempt = ++nextAttempt
         currentAttempt = attempt
         val ctx = context.applicationContext ?: context
         appContext = ctx
+        strategy = nextStrategy
+        val previousStep = DiscordPresenceProtocol.readLastStep(ctx).ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().lastStep }
         val connection = newConnection(attempt)
         activeConnection = connection
         binding = true
@@ -155,9 +169,10 @@ object DiscordRichPresence {
         applyDiagnostics(
             DiscordPresenceProtocol.Diagnostics(
                 installed = "Unknown (checking…)",
-                clientState = "Starting…",
+                clientState = if (nextStrategy == 1) "Retrying once after :discord stop…" else "Starting…",
                 lastResult = "No update sent yet.",
-                lastError = "None."
+                lastError = "None.",
+                lastStep = previousStep.ifEmpty { "No step recorded yet." }
             )
         )
         val intent = Intent().setClassName(ctx.packageName, DiscordPresenceProtocol.SERVICE_CLASS)
@@ -174,7 +189,8 @@ object DiscordRichPresence {
                     installed = "Unknown",
                     clientState = "Not available",
                     lastResult = "No update sent yet.",
-                    lastError = DiscordPresenceProtocol.STATUS_FAILED
+                    lastError = DiscordPresenceProtocol.STATUS_FAILED,
+                    lastStep = previousStep.ifEmpty { "No step recorded yet." }
                 )
             )
             AppState.discordRuntimeOn = false
@@ -220,6 +236,8 @@ object DiscordRichPresence {
 
     /** Clears any presence, asks the service to stop, unbinds it and resets runtime state. */
     fun clear() {
+        autoRetryUsed = false
+        strategy = 0
         sendDeactivate()
         currentAttempt = 0
         cleanupConnection()
@@ -234,6 +252,8 @@ object DiscordRichPresence {
 
     /** MainActivity onDestroy: stops everything and unbinds the isolated service. */
     fun shutdown() {
+        autoRetryUsed = false
+        strategy = 0
         statusListener = null
         diagnosticsListener = null
         sendDeactivate()
@@ -274,7 +294,12 @@ object DiscordRichPresence {
             installed = data.getString(DiscordPresenceProtocol.KEY_DIAG_INSTALLED).orEmpty().ifEmpty { "Unknown" },
             clientState = data.getString(DiscordPresenceProtocol.KEY_DIAG_CLIENT_STATE).orEmpty().ifEmpty { "Unknown" },
             lastResult = data.getString(DiscordPresenceProtocol.KEY_DIAG_LAST_RESULT).orEmpty().ifEmpty { "No update sent yet." },
-            lastError = data.getString(DiscordPresenceProtocol.KEY_DIAG_LAST_ERROR).orEmpty().ifEmpty { "None." }
+            lastError = data.getString(DiscordPresenceProtocol.KEY_DIAG_LAST_ERROR).orEmpty().ifEmpty { "None." },
+            path = data.getString(DiscordPresenceProtocol.KEY_DIAG_PATH).orEmpty().ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().path },
+            sendStatus = data.getString(DiscordPresenceProtocol.KEY_DIAG_SEND_STATUS).orEmpty().ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().sendStatus },
+            activity = data.getString(DiscordPresenceProtocol.KEY_DIAG_ACTIVITY).orEmpty().ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().activity },
+            signedInAttempt = data.getString(DiscordPresenceProtocol.KEY_DIAG_SIGNED_IN).orEmpty().ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().signedInAttempt },
+            lastStep = data.getString(DiscordPresenceProtocol.KEY_DIAG_STEP).orEmpty().ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().lastStep }
         )
     }
 
@@ -284,6 +309,7 @@ object DiscordRichPresence {
             putInt(DiscordPresenceProtocol.KEY_ATTEMPT_ID, attempt)
             putLong(DiscordPresenceProtocol.KEY_APP_ID, settings.discordAppId.toLongOrNull() ?: 0L)
             putString(DiscordPresenceProtocol.KEY_PUBLIC_KEY, settings.discordPublicKey)
+            putInt(DiscordPresenceProtocol.KEY_STRATEGY, strategy)
         }
         val msg = Message.obtain(null, DiscordPresenceProtocol.MSG_ACTIVATE).apply {
             this.data = data
@@ -405,17 +431,41 @@ object DiscordRichPresence {
     private fun handleServiceDied(attempt: Int, binder: IBinder?) {
         if (attempt == 0 || attempt != currentAttempt) return
         if (binder != null && serviceBinder != null && binder !== serviceBinder) return
+        val ctx = appContext
+        val wasRuntimeOn = runtimeOn
+        val lastStep = ctx?.let { DiscordPresenceProtocol.readLastStep(it) }.orEmpty()
+            .ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().lastStep }
+        val canRetry = wasRuntimeOn && !autoRetryUsed
         currentAttempt = 0
         runtimeOn = false
         transportReady = false
         foreground = false
         initFailed = false
         cleanupConnection()
+        if (canRetry && ctx != null) {
+            autoRetryUsed = true
+            setStatus("Discord status stopped once. Retrying once…")
+            applyDiagnostics(
+                DiscordPresenceProtocol.diagnosticsSnapshot().copy(
+                    clientState = "Stopped once — retrying once in a fresh :discord process",
+                    lastError = "Discord status stopped once. Retrying once…",
+                    lastStep = lastStep
+                )
+            )
+            AppState.discordRuntimeOn = true
+            AppState.discordInitFailed = false
+            AppState.discordStopped = false
+            AppState.notifyChanged()
+            // One automatic retry only, with a different host strategy (keep host Activity alive).
+            startRuntime(ctx, 1)
+            return
+        }
         setStatus(DiscordPresenceProtocol.STATUS_STOPPED)
         applyDiagnostics(
             DiscordPresenceProtocol.diagnosticsSnapshot().copy(
                 clientState = "Stopped — the :discord process died",
-                lastError = DiscordPresenceProtocol.STATUS_STOPPED
+                lastError = DiscordPresenceProtocol.STATUS_STOPPED,
+                lastStep = lastStep
             )
         )
         AppState.discordRuntimeOn = false
@@ -438,10 +488,13 @@ object DiscordRichPresence {
         initFailed = true
         cleanupConnection()
         setStatus(text)
+        val failedStep = appContext?.let { DiscordPresenceProtocol.readLastStep(it) }.orEmpty()
+            .ifEmpty { DiscordPresenceProtocol.diagnosticsSnapshot().lastStep }
         applyDiagnostics(
             DiscordPresenceProtocol.diagnosticsSnapshot().copy(
                 clientState = "Not available",
-                lastError = text
+                lastError = text,
+                lastStep = failedStep
             )
         )
         AppState.discordRuntimeOn = false

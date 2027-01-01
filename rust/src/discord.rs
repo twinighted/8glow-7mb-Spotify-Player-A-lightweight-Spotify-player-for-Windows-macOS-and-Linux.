@@ -29,14 +29,14 @@
 //! Host (Linux) builds have no SDK library, so every function reports that the
 //! transport is unavailable and stays side-effect free.
 
-pub fn start(app_id: u64, token: &str) -> String {
+pub fn start_with_marker(app_id: u64, token: &str, marker_path: &str) -> String {
     #[cfg(target_os = "android")]
     {
-        imp::start(app_id, token)
+        imp::start(app_id, token, marker_path)
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app_id, token);
+        let _ = (app_id, token, marker_path);
         "{\"ok\":false,\"error\":\"Discord Social SDK is only available in the Android build.\"}".to_string()
     }
 }
@@ -83,7 +83,7 @@ pub fn pump() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        "{\"ok\":true,\"status\":0,\"statusName\":\"Disconnected\",\"statusError\":0,\"statusErrorName\":\"None\",\"statusDetail\":0,\"installed\":-1,\"path\":\"none\",\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\",\"resultGen\":0,\"resultOk\":false,\"resultType\":0,\"resultTypeName\":\"None\",\"errorCode\":0,\"httpStatus\":0,\"resultTime\":0,\"lastError\":\"\",\"statusTrail\":\"\",\"sendPath\":\"\",\"sendStatus\":0,\"sendStatusName\":\"Disconnected\",\"sendStatusError\":0,\"sendStatusErrorName\":\"None\",\"sendStatusDetail\":0,\"sendTime\":0,\"activityFields\":\"\",\"sendTrail\":\"\",\"signedInFailure\":\"\"}".to_string()
+        "{\"ok\":true,\"status\":0,\"statusName\":\"Disconnected\",\"statusError\":0,\"statusErrorName\":\"None\",\"statusDetail\":0,\"installed\":-1,\"path\":\"none\",\"eventGen\":0,\"eventOk\":false,\"eventError\":\"\",\"resultGen\":0,\"resultOk\":false,\"resultType\":0,\"resultTypeName\":\"None\",\"errorCode\":0,\"httpStatus\":0,\"resultTime\":0,\"lastError\":\"\",\"statusTrail\":\"\",\"sendPath\":\"\",\"sendStatus\":0,\"sendStatusName\":\"Disconnected\",\"sendStatusError\":0,\"sendStatusErrorName\":\"None\",\"sendStatusDetail\":0,\"sendTime\":0,\"activityFields\":\"\",\"sendTrail\":\"\",\"signedInFailure\":\"\",\"lastStep\":\"\"}".to_string()
     }
 }
 
@@ -190,7 +190,7 @@ mod imp {
         Discord_Activity_Init: fn(*mut Opaque) -> ();
         Discord_Activity_Drop: fn(*mut Opaque) -> ();
         Discord_Activity_SetType: fn(*mut Opaque, c_int) -> ();
-        Discord_Activity_SetName: fn(*mut Opaque, *mut DiscordString) -> ();
+        Discord_Activity_SetName: fn(*mut Opaque, DiscordString) -> ();
         Discord_Activity_SetDetails: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetState: fn(*mut Opaque, *mut DiscordString) -> ();
         Discord_Activity_SetSupportedPlatforms: fn(*mut Opaque, c_int) -> ();
@@ -280,6 +280,8 @@ mod imp {
         send_time: u64,
         last_activity: String,
         send_trail: Vec<String>,
+        marker_path: String,
+        last_step: String,
     }
 
     impl State {
@@ -322,6 +324,8 @@ mod imp {
                 send_time: 0,
                 last_activity: String::new(),
                 send_trail: Vec::new(),
+                marker_path: String::new(),
+                last_step: String::new(),
             }
         }
     }
@@ -341,6 +345,24 @@ mod imp {
 
     fn hhmmss(epoch: u64) -> String {
         format!("{:02}:{:02}:{:02}", (epoch / 3600) % 24, (epoch / 60) % 60, epoch % 60)
+    }
+
+    fn write_step(st: &mut State, step: &str) {
+        if st.last_step == step {
+            return;
+        }
+        st.last_step = step.to_string();
+        if !st.marker_path.is_empty() {
+            let _ = std::fs::write(&st.marker_path, step.as_bytes());
+        }
+    }
+
+    fn mark_step(step: &str) {
+        if let Ok(mut guard) = STATE.lock() {
+            if let Some(st) = guard.as_mut() {
+                write_step(st, step);
+            }
+        }
     }
 
     fn status_name(status: i32) -> &'static str {
@@ -615,7 +637,7 @@ mod imp {
         }
     }
 
-    pub fn start(app_id: u64, token: &str) -> String {
+    pub fn start(app_id: u64, token: &str, marker_path: &str) -> String {
         if app_id == 0 {
             return "{\"ok\":false,\"error\":\"Enter a Discord Application ID first.\"}".to_string();
         }
@@ -642,6 +664,7 @@ mod imp {
                 None
             };
             *st = State::new(Some(lib));
+            st.marker_path = marker_path.to_string();
             if !token.trim().is_empty() {
                 st.token = token.trim().to_string();
             }
@@ -652,6 +675,7 @@ mod imp {
             }
             st.client = client;
             st.inited = true;
+            write_step(st, "SDK constructed");
             (lib, client, old_client)
         };
         // Release the state lock before SDK calls so a synchronous callback cannot deadlock.
@@ -960,8 +984,10 @@ mod imp {
         (lib.Discord_Activity_SetType)(&mut activity, ACTIVITY_TYPE_PLAYING);
         (lib.Discord_Activity_SetSupportedPlatforms)(&mut activity, PLATFORM_ANDROID);
         if let Some(name) = prepared.name.as_deref() {
-            let mut s = dstring(name);
-            (lib.Discord_Activity_SetName)(&mut activity, &mut s);
+            let s = dstring(name);
+            // The C wrapper for SetName takes Discord_String by value (data pointer + length),
+            // unlike SetDetails/SetState which take a pointer to the struct.
+            (lib.Discord_Activity_SetName)(&mut activity, s);
         }
         if let Some(details) = prepared.details.as_deref() {
             let mut s = dstring(details);
@@ -1000,7 +1026,7 @@ mod imp {
 
     fn diagnostics_json(st: &State, live_status: i32) -> String {
         format!(
-            "{{\"ok\":true,\"status\":{},\"statusName\":\"{}\",\"statusError\":{},\"statusErrorName\":\"{}\",\"statusDetail\":{},\"installed\":{},\"path\":\"{}\",\"authState\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\",\"resultGen\":{},\"resultOk\":{},\"resultType\":{},\"resultTypeName\":\"{}\",\"errorCode\":{},\"httpStatus\":{},\"resultTime\":{},\"lastError\":\"{}\",\"statusTrail\":\"{}\",\"sendPath\":\"{}\",\"sendStatus\":{},\"sendStatusName\":\"{}\",\"sendStatusError\":{},\"sendStatusErrorName\":\"{}\",\"sendStatusDetail\":{},\"sendTime\":{},\"activityFields\":\"{}\",\"sendTrail\":\"{}\",\"signedInFailure\":\"{}\"}}",
+            "{{\"ok\":true,\"status\":{},\"statusName\":\"{}\",\"statusError\":{},\"statusErrorName\":\"{}\",\"statusDetail\":{},\"installed\":{},\"path\":\"{}\",\"authState\":{},\"eventGen\":{},\"eventOk\":{},\"eventError\":\"{}\",\"resultGen\":{},\"resultOk\":{},\"resultType\":{},\"resultTypeName\":\"{}\",\"errorCode\":{},\"httpStatus\":{},\"resultTime\":{},\"lastError\":\"{}\",\"statusTrail\":\"{}\",\"sendPath\":\"{}\",\"sendStatus\":{},\"sendStatusName\":\"{}\",\"sendStatusError\":{},\"sendStatusErrorName\":\"{}\",\"sendStatusDetail\":{},\"sendTime\":{},\"activityFields\":\"{}\",\"sendTrail\":\"{}\",\"signedInFailure\":\"{}\",\"lastStep\":\"{}\"}}",
             live_status,
             status_name(live_status),
             st.status_error,
@@ -1030,7 +1056,8 @@ mod imp {
             st.send_time,
             json_escape(&st.last_activity),
             json_escape(&st.send_trail.join(" | ")),
-            json_escape(&st.signed_in_failure)
+            json_escape(&st.signed_in_failure),
+            json_escape(&st.last_step)
         )
     }
 
@@ -1050,6 +1077,7 @@ mod imp {
             match action {
                 Action::None => {}
                 Action::UpdateToken(token) => {
+                    mark_step("UpdateToken");
                     let attempt = STATE.lock().ok().and_then(|g| g.as_ref().map(|s| s.token_attempt)).unwrap_or(0);
                     (lib.Discord_Client_UpdateToken)(
                         &mut client,
@@ -1061,9 +1089,15 @@ mod imp {
                     );
                 }
                 Action::Connect => {
+                    mark_step("Connect");
                     (lib.Discord_Client_Connect)(&mut client);
                 }
                 Action::Send(req) => {
+                    let is_ready = STATE.lock().ok().and_then(|g| g.as_ref().map(|s| s.status == STATUS_READY)).unwrap_or(false);
+                    if is_ready {
+                        mark_step("Ready");
+                    }
+                    mark_step("send");
                     let prepared = prepare_activity(&req, now_sec());
                     if let Ok(mut guard) = STATE.lock() {
                         if let Some(st) = guard.as_mut() {
@@ -1102,6 +1136,13 @@ mod imp {
             }
         }
         unsafe { (lib.Discord_RunCallbacks)(); }
+        if let Ok(mut guard) = STATE.lock() {
+            if let Some(st) = guard.as_mut() {
+                if st.status == STATUS_READY && st.last_step != "send" && st.last_step != "Ready" {
+                    write_step(st, "Ready");
+                }
+            }
+        }
         post_process();
         let guard = match STATE.lock() {
             Ok(g) => g,

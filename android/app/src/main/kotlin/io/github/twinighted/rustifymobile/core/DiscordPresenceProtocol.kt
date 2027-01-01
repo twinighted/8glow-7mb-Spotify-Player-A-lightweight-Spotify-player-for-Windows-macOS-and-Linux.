@@ -1,5 +1,8 @@
 package io.github.twinighted.rustifymobile.core
 
+import android.content.Context
+import java.io.File
+
 /**
  * Tiny Messenger protocol between the main UI process and the isolated
  * :discord process. No SDK classes are referenced here.
@@ -25,6 +28,9 @@ object DiscordPresenceProtocol {
     const val KEY_ATTEMPT_ID = "attemptId"
     const val KEY_APP_ID = "appId"
     const val KEY_PUBLIC_KEY = "publicKey"
+    /** 0 = real host Activity that finishes at once; 1 = one-time retry that keeps the host Activity alive. */
+    const val KEY_STRATEGY = "strategy"
+    const val KEY_HOST_KEEP = "hostKeepAlive"
     const val KEY_OK = "ok"
     const val KEY_STATUS = "status"
     const val KEY_TRANSPORT_READY = "transportReady"
@@ -50,6 +56,9 @@ object DiscordPresenceProtocol {
     const val KEY_DIAG_SEND_STATUS = "diagSendStatus"
     const val KEY_DIAG_ACTIVITY = "diagActivity"
     const val KEY_DIAG_SIGNED_IN = "diagSignedIn"
+    const val KEY_DIAG_STEP = "diagStep"
+
+    const val STEP_FILE = "discord-last-step.txt"
 
     /** Plain-English diagnostics; read-only and updated only when the service reports a change. */
     data class Diagnostics(
@@ -60,7 +69,8 @@ object DiscordPresenceProtocol {
         val path: String = "Not sent yet.",
         val sendStatus: String = "No send yet.",
         val activity: String = "No activity sent yet.",
-        val signedInAttempt: String = "Not tried."
+        val signedInAttempt: String = "Not tried.",
+        val lastStep: String = "No step recorded yet."
     ) {
         fun text(): String =
             "Discord app installed: $installed\n" +
@@ -70,11 +80,27 @@ object DiscordPresenceProtocol {
                 "Last update result: $lastResult\n" +
                 "Activity fields sent: $activity\n" +
                 "Signed-in attempt: $signedInAttempt\n" +
+                "Last recorded Discord step: $lastStep\n" +
                 "Last error message: $lastError"
     }
 
     @Volatile
     private var diagnostics = Diagnostics()
+
+    /** Small last-step file in the app's own files dir. It is written only when the step changes. */
+    fun readStepText(dir: File): String =
+        runCatching {
+            val f = File(dir, STEP_FILE)
+            if (f.isFile && f.length() in 1L..200L) f.readText(Charsets.UTF_8).trim().take(80) else ""
+        }.getOrDefault("")
+
+    fun readLastStep(context: Context): String = readStepText(context.filesDir)
+
+    fun writeStepFile(dir: File, step: String) {
+        val clean = step.trim().take(80)
+        if (clean.isEmpty() || readStepText(dir) == clean) return
+        runCatching { File(dir, STEP_FILE).writeText(clean, Charsets.UTF_8) }
+    }
 
     /** Read-only diagnostics kept outside DiscordRichPresence so cold-start Settings stays SDK-free. */
     fun diagnosticsSnapshot(): Diagnostics = diagnostics

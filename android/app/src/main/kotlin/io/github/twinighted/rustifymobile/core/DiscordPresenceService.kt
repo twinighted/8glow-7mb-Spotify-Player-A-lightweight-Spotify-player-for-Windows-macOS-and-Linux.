@@ -1,6 +1,5 @@
 package io.github.twinighted.rustifymobile.core
 
-import android.app.Activity
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,7 +11,6 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
-import com.discord.socialsdk.DiscordSocialSdkInit
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -24,8 +22,8 @@ import java.util.Locale
  * declared in AndroidManifest.xml. Everything that touches the Discord Social
  * SDK native library, builds the card or updates status lives here and nowhere
  * else in the app:
- * - System.loadLibrary("discord_partner_sdk")
- * - DiscordSocialSdkInit engine context
+ * - the SDK native library load, done once by the SDK class in DiscordHostActivity
+ * - engine activity context (set in DiscordHostActivity)
  * - DiscordCard payload building from raw track state and saved card settings
  * - Core.discordAvailable / Start / SetToken / Update / Clear / Pump / Shutdown
  * - the 80 ms callback pump while a card is active in front
@@ -50,13 +48,6 @@ class DiscordPresenceService : Service() {
         val durationMs: Long,
         val positionMs: Long
     )
-
-    /** Context shell for DiscordSocialSdkInit.setEngineActivity (no UI is shown). */
-    private class EngineHostActivity : Activity() {
-        fun attachEngine(context: Context) {
-            attachBaseContext(context)
-        }
-    }
 
     private val handler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
@@ -95,6 +86,14 @@ class DiscordPresenceService : Service() {
     private var status = DiscordPresenceProtocol.STATUS_OFF
     private var pumpPosted = false
     private var diagnostics = DiscordPresenceProtocol.Diagnostics()
+    private var hostStarting = false
+    private var strategy = 0
+    private var currentStep = ""
+    private val hostTimeout = Runnable {
+        if (hostStarting && !activated) {
+            failActivation("The Discord host activity did not start in time.")
+        }
+    }
 
     private val pumpTick = object : Runnable {
         override fun run() {
@@ -153,7 +152,16 @@ class DiscordPresenceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // Deliberately empty: no SDK load, no native library, no timer.
+        // No SDK load, no native library and no timer here. Only a small step marker.
+        markStep("service created")
+    }
+
+    /** Saved only on step change; costs nothing while idle. */
+    private fun markStep(step: String) {
+        if (step == currentStep) return
+        currentStep = step
+        diagnostics = diagnostics.copy(lastStep = step)
+        DiscordPresenceProtocol.writeStepFile(filesDir, step)
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
@@ -181,6 +189,7 @@ class DiscordPresenceService : Service() {
         data.putString(DiscordPresenceProtocol.KEY_DIAG_SEND_STATUS, diagnostics.sendStatus)
         data.putString(DiscordPresenceProtocol.KEY_DIAG_ACTIVITY, diagnostics.activity)
         data.putString(DiscordPresenceProtocol.KEY_DIAG_SIGNED_IN, diagnostics.signedInAttempt)
+        data.putString(DiscordPresenceProtocol.KEY_DIAG_STEP, diagnostics.lastStep)
     }
 
     private fun onActivate(msg: Message) {
@@ -195,15 +204,35 @@ class DiscordPresenceService : Service() {
             if (pendingState != null) evaluateState()
             return
         }
+        if (hostStarting) return
+        if (!publicKey.matches(Regex("[0-9a-f]{64}"))) {
+            failActivation("Discord public key is not valid.")
+            return
+        }
+        strategy = data.getInt(DiscordPresenceProtocol.KEY_STRATEGY, 0)
+        hostStarting = true
+        // The SDK needs a real Activity in this process. Start the transparent host first;
+        // it loads the SDK class, loads the native library once and calls setEngineActivity
+        // on its main thread. Only after it reports ready do we touch the native bridge.
+        DiscordHostActivity.onReady = { handler.post { onHostReady() } }
+        DiscordHostActivity.onFailed = { err -> handler.post { failActivation(err) } }
+        val intent = Intent(this, DiscordHostActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(DiscordPresenceProtocol.KEY_HOST_KEEP, strategy == 1)
+        val ok = runCatching { startActivity(intent) }.isSuccess
+        if (!ok) {
+            failActivation("Could not start the Discord host activity on this phone.")
+        } else {
+            // One-shot activation guard only, removed on ready/failure/teardown. No idle timer.
+            handler.postDelayed(hostTimeout, HOST_READY_TIMEOUT_MS)
+        }
+    }
+
+    private fun onHostReady() {
+        if (!hostStarting || activated) return
+        handler.removeCallbacks(hostTimeout)
+        hostStarting = false
         try {
-            if (!publicKey.matches(Regex("[0-9a-f]{64}"))) {
-                throw IllegalArgumentException("Discord public key is not valid")
-            }
-            // The only native SDK load in the whole app. Runs in the :discord process.
-            System.loadLibrary("discord_partner_sdk")
-            val host = EngineHostActivity()
-            host.attachEngine(applicationContext)
-            DiscordSocialSdkInit.setEngineActivity(host)
             if (!Core.discordAvailable()) {
                 throw IllegalStateException("Discord Social SDK bridge is not available")
             }
@@ -224,21 +253,37 @@ class DiscordPresenceService : Service() {
                 path = "Not sent yet.",
                 sendStatus = "No send yet.",
                 activity = "No activity sent yet.",
-                signedInAttempt = "Not tried."
+                signedInAttempt = "Not tried.",
+                lastStep = DiscordPresenceProtocol.readStepText(filesDir).ifEmpty { "SDK constructed" }
             )
             sendActivateResult(true)
             // Wait for the client's first state message; do not emit an empty-state status here.
             if (pendingState != null) evaluateState()
         } catch (t: Throwable) {
-            val target = replyTo
-            teardown()
-            status = DiscordPresenceProtocol.STATUS_FAILED
-            replyTo = target
+            failActivation(t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    private fun failActivation(error: String) {
+        handler.removeCallbacks(hostTimeout)
+        hostStarting = false
+        val target = replyTo
+        teardown()
+        status = "Discord Social SDK could not start: $error"
+        val failedStep = DiscordPresenceProtocol.readStepText(filesDir)
+        diagnostics = DiscordPresenceProtocol.Diagnostics(
+            clientState = "Not started",
+            lastResult = "No update sent yet.",
+            lastError = error,
+            lastStep = failedStep.ifEmpty { "No step recorded yet." }
+        )
+        replyTo = target
+        if (target != null) {
             sendActivateResult(false)
             sendStatus()
-            replyTo = null
-            stopSelf()
         }
+        replyTo = null
+        stopSelf()
     }
 
     private fun onSetSignIn(msg: Message) {
@@ -338,7 +383,8 @@ class DiscordPresenceService : Service() {
         }
         if (!clientStarted) {
             val token = if (signedIn) authToken else ""
-            val start = runCatching { Core.discordStart(appId, token) }.getOrDefault(JSONObject())
+            val markerPath = File(filesDir, DiscordPresenceProtocol.STEP_FILE).absolutePath
+            val start = runCatching { Core.discordStart(appId, token, markerPath) }.getOrDefault(JSONObject())
             if (!start.optBoolean("ok", false)) {
                 val err = start.optString("error", "could not start the Discord SDK client")
                 status = "Discord Social SDK could not start: $err"
@@ -445,9 +491,11 @@ class DiscordPresenceService : Service() {
             }
         }
         val lastError = res.optString("lastError", "").trim().ifEmpty { "None." }.take(300)
+        val lastStep = res.optString("lastStep", "").trim().take(80).ifEmpty { diagnostics.lastStep }
         return DiscordPresenceProtocol.Diagnostics(
             installed, clientState, lastResult, lastError,
-            sendPathLabel, sendStatusLabel, activityFields.take(500), signedInAttempt.take(300)
+            sendPathLabel, sendStatusLabel, activityFields.take(500), signedInAttempt.take(300),
+            lastStep
         )
     }
 
@@ -473,6 +521,11 @@ class DiscordPresenceService : Service() {
 
     private fun teardown() {
         stopPump()
+        handler.removeCallbacks(hostTimeout)
+        hostStarting = false
+        DiscordHostActivity.onReady = null
+        DiscordHostActivity.onFailed = null
+        DiscordHostActivity.finishIfAlive()
         if (clientStarted) {
             runCatching { Core.discordClear() }
             runCatching { Core.discordPump() }
@@ -527,5 +580,6 @@ class DiscordPresenceService : Service() {
 
     companion object {
         private const val PUMP_MS = 80L
+        private const val HOST_READY_TIMEOUT_MS = 5000L
     }
 }

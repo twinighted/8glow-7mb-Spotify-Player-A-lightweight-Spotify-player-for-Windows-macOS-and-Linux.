@@ -824,7 +824,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             DiscordPresenceProtocol.diagnosticsSnapshot().text(),
             12.5f, Color.WHITE, 0.78f
         ).apply {
-            maxLines = 16
+            maxLines = 18
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
@@ -1256,7 +1256,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         about.addView(labelRow("Rustify Mobile ${RustifyApp.VERSION_NAME}", "Version code ${RustifyApp.VERSION_CODE} · Package io.github.twinighted.rustifymobile"))
         about.addView(labelRow(
             "Patch notes · ${RustifyApp.VERSION_NAME}",
-            "0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Known issue: Discord card still may not appear on some phones; the diagnostics now show which path sent and the exact fields and client state.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
+            "0.2.7.5: Fixed the native :discord process death from 0.2.7.4. The Discord Activity name was passed with the wrong C ABI, so the SDK aborted before the card was sent; it now passes the string correctly. Added a small saved last-step marker (service created, SDK class loaded, host activity attached, native library loaded, SDK constructed, UpdateToken, Connect, Ready, send) shown in diagnostics and Copy Discord info on the next start. A transparent host Activity now runs inside :discord, the SDK native library loads once, and a single automatic retry runs with a different strategy; never a loop.\n\n0.2.7.4: Discord send path made the signed-in SDK client primary: UpdateToken, then Connect, then wait for Status::Ready before sending. Local RPC is now only a fallback because on the test phone it reported Success while Discord showed nothing. Activity fields are validated and invalid details, state or future start time are dropped; the Discord app name is sent for the built-in app id; diagnostics now show the send path, client status at each send, exact activity fields sent, last callback result with error code and time, signed-in attempt and last error. Known issue: Discord card still may not appear on some phones; the diagnostics now show which path sent and the exact fields and client state.\n\n0.2.7.3: Discord card send path fixed. Activity type is Playing and keeps Listening to ... in the details line; SupportedPlatforms is Android; every UpdateRichPresence callback result, error code and time is stored; local RPC without sign-in is tried first and the signed-in SDK client is the fallback; timestamps are sent in Unix seconds and raw cover URLs are omitted; Settings and the Crash log row show read-only diagnostics.\n\n0.2.7.2: Discord SDK isolated in its own :discord process, started only from the Share playing song switch; crashes there keep the app alive with the switch off and an honest line; no SDK load at cold start.\n\n0.2.7.1: Launch crash fixed by lazy-loading the Discord SDK and bundling the WebRTC helper jar."
         ))
         about.addView(labelRow(
             "Rust core ${Core.version()}",
@@ -1264,7 +1264,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ))
         about.addView(labelRow(
             "Discord status",
-            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app. It first tries the signed-in SDK client with the saved token on this phone: UpdateToken, then Connect, then waits for Status::Ready before sending. If that fails, it falls back to local RPC without sign-in through the Discord app installed and signed in on this phone. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
+            "Rich Presence uses the official Discord Social SDK (arm64) bundled in this app inside its own :discord process, with a transparent host Activity that runs only while the switch is on. It first tries the signed-in SDK client with the saved token on this phone: UpdateToken, then Connect, then waits for Status::Ready before sending. If that fails, it falls back to local RPC without sign-in through the Discord app installed and signed in on this phone; local RPC success is marked unconfirmed. If the :discord process dies, the app retries once with a different strategy, then stays off if it dies again. A small saved step marker shows the last step reached. Optional sign-in uses Discord's device flow and its token stays on this phone; no client secret is used. Rustify sends only real song data, clears when paused (unless Idle text is set) and never fakes a status."
         ))
         val crash = crashText
         val watchdog = watchdogText
@@ -1284,7 +1284,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             crashSummary + "\n\n" + DiscordPresenceProtocol.diagnosticsSnapshot().text(),
             12.5f, Color.WHITE, 0.78f
         ).apply {
-            maxLines = 26
+            maxLines = 28
             ellipsize = null
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f * Ui.textScale)
             setLineSpacing(1f * dm, 1f)
