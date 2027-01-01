@@ -1,4 +1,5 @@
 use crate::bpm::BeatEstimator;
+use crate::timing::TimingMap;
 use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
 use crate::mix::{Blend, Blender, Phrase, Tempo};
 #[cfg(target_os = "linux")]
@@ -339,6 +340,9 @@ struct Song {
     treble: Arc<AtomicU32>,
     /// Beat grid phase relative to track start, in ms.
     beat_phase: Arc<AtomicU32>,
+    /// Whole-track timing map, loaded from disk on later plays or filled by
+    /// the first-play background scan.
+    timing: Arc<Mutex<Option<TimingMap>>>,
 }
 impl Song {
     fn of(reader: &StreamDecoder, rate: u32, channels: usize, duration_ms: u64) -> Self {
@@ -378,10 +382,27 @@ impl Song {
             mid: Arc::new(AtomicU32::new(0)),
             treble: Arc::new(AtomicU32::new(0)),
             beat_phase: Arc::new(AtomicU32::new(0)),
+            timing: Arc::new(Mutex::new(None)),
         }
     }
     fn bpm(&self) -> f32 {
+        if let Ok(map) = self.timing.lock() {
+            if let Some(m) = map.as_ref() {
+                return m.bpm;
+            }
+        }
         f32::from_bits(self.bpm.load(Ordering::Relaxed))
+    }
+    fn timing_text(&self) -> Option<String> {
+        self.timing.lock().ok()?.as_ref().map(|m| m.encode())
+    }
+    fn set_timing(&self, map: Option<TimingMap>) {
+        if let Ok(mut slot) = self.timing.lock() {
+            *slot = map;
+        }
+    }
+    fn timing_handle(&self) -> Arc<Mutex<Option<TimingMap>>> {
+        self.timing.clone()
     }
     fn levels(&self) -> (f32, f32, f32) {
         (
@@ -391,6 +412,11 @@ impl Song {
         )
     }
     fn beat_phase_ms(&self) -> f32 {
+        if let Ok(map) = self.timing.lock() {
+            if let Some(m) = map.as_ref() {
+                return m.phase_ms;
+            }
+        }
         f32::from_bits(self.beat_phase.load(Ordering::Relaxed))
     }
     fn take(&self, q: &mut StreamQueue, out: &mut [f32], channels: usize) -> usize {
@@ -798,11 +824,13 @@ fn run_stream_producer(
             let from = rebuild.map_or(tempo.position(sent) as u64, |(leave, _)| leave);
             if !beat.is_done() {
                 beat.reset_at(from as f32 * 1000. / src_rate.max(1) as f32);
-                bpm_shared.store(0, Ordering::Relaxed);
+                if song.timing.lock().ok().is_none_or(|m| m.is_none()) {
+                    bpm_shared.store(0, Ordering::Relaxed);
+                    phase_shared.store(0, Ordering::Relaxed);
+                }
                 bass_shared.store(0, Ordering::Relaxed);
                 mid_shared.store(0, Ordering::Relaxed);
                 treble_shared.store(0, Ordering::Relaxed);
-                phase_shared.store(0, Ordering::Relaxed);
             }
             start = Start::new(&mut reader, from, tempo, sent, shift, target);
         }
@@ -821,10 +849,13 @@ fn run_stream_producer(
                 treble_shared.store(hi.to_bits(), Ordering::Relaxed);
                 // Publish the phase before the tempo, so a reader that sees a new
                 // BPM never pairs it with the previous (or zero) phase.
-                phase_shared.store(beat.beat_phase_ms().to_bits(), Ordering::Relaxed);
-                let b = beat.bpm();
-                if b > 0. && bpm_shared.load(Ordering::Relaxed) != b.to_bits() {
-                    bpm_shared.store(b.to_bits(), Ordering::Relaxed);
+                let has_timing = song.timing.lock().ok().is_some_and(|m| m.is_some());
+                if !has_timing {
+                    phase_shared.store(beat.beat_phase_ms().to_bits(), Ordering::Relaxed);
+                    let b = beat.bpm();
+                    if b > 0. && bpm_shared.load(Ordering::Relaxed) != b.to_bits() {
+                        bpm_shared.store(b.to_bits(), Ordering::Relaxed);
+                    }
                 }
             }
             buf.extend_from_slice(decoded);
@@ -1717,6 +1748,31 @@ impl Player {
         match &self.inner {
             PlayerInner::Stream(s) => s.shared.mix.lock().map_or(0., |mix| mix.shown().beat_phase_ms()),
             PlayerInner::Full(_) => 0.,
+        }
+    }
+
+    /// Whole-track timing map text for the audible song, when ready.
+    pub fn timing_map_text(&self) -> Option<String> {
+        match &self.inner {
+            PlayerInner::Stream(s) => s.shared.mix.lock().ok()?.shown().timing_text(),
+            PlayerInner::Full(_) => None,
+        }
+    }
+
+    /// Attaches a loaded whole-track map to the audible song.
+    pub fn set_timing_map(&self, map: Option<TimingMap>) {
+        if let PlayerInner::Stream(s) = &self.inner {
+            if let Ok(mix) = s.shared.mix.lock() {
+                mix.shown().set_timing(map);
+            }
+        }
+    }
+
+    /// Handle that a first-play background scan writes the finished map into.
+    pub fn timing_handle(&self) -> Option<Arc<Mutex<Option<TimingMap>>>> {
+        match &self.inner {
+            PlayerInner::Stream(s) => s.shared.mix.lock().ok().map(|mix| mix.shown().timing_handle()),
+            PlayerInner::Full(_) => None,
         }
     }
 

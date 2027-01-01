@@ -13,7 +13,7 @@ pub use paces::{Paces, SONG_PACE};
 pub use transpose::{Transpose, MAX_TRANSPOSE};
 
 use loader::{Load, Loaded, Loader};
-use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
+use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder, TimingMap};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
@@ -96,7 +96,7 @@ async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +194,8 @@ pub struct PlayerState {
     pub treble: f32,
     /// Beat grid phase relative to track start, in ms.
     pub beat_phase_ms: f32,
+    /// Whole-track timing map text (few KB), empty until the map is ready.
+    pub timing_text: String,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
 
@@ -245,6 +247,7 @@ impl Default for PlayerState {
             mid: 0.,
             treble: 0.,
             beat_phase_ms: 0.,
+            timing_text: String::new(),
             upcoming: Arc::new(Vec::new()),
         }
     }
@@ -475,6 +478,16 @@ impl Player {
             tracks,
             start,
         });
+    }
+
+    /// Saved or freshly scanned whole-track timing map of the audible song.
+    pub fn timing_map_text(&self) -> Option<String> {
+        let snap = self.snapshot();
+        if snap.timing_text.is_empty() {
+            None
+        } else {
+            Some(snap.timing_text.clone())
+        }
     }
 
     pub fn play_track(&self, track: Track) {
@@ -1634,6 +1647,52 @@ struct Engine {
     clip: Option<preview::Clip>,
     /// The preview paused the main output and has not resumed it yet.
     preview_holds_main: bool,
+    /// Handle of the current song's timing map for the first-play background scan.
+    timing_handle: Option<Arc<Mutex<Option<TimingMap>>>>,
+}
+
+/// Cancels older first-play scan threads when a new track starts.
+static TIMING_SCAN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// First-play whole-track scan. Waits for the finished cache entry (or reads a
+/// local file), streams the decode through the scanner and saves the small map.
+fn scan_timing_map(uri: String, cache: AudioCache, handle: Arc<Mutex<Option<TimingMap>>>, gen: u64) {
+    if rustify_audio::timing::load_map(cache.dir(), &uri).is_some() {
+        return;
+    }
+    for _ in 0..600 {
+        if TIMING_SCAN_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let map = if rustify_core::local_files::is_local_uri(&uri) {
+            rustify_core::local_files::path_for_uri(&uri)
+                .and_then(|p| rustify_audio::analyze_timing_file(&p))
+        } else {
+            cache
+                .get(&uri)
+                .and_then(|(_, data)| rustify_audio::analyze_timing_bytes(Arc::new(data)))
+        };
+        if TIMING_SCAN_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if let Some(map) = map {
+            rustify_audio::timing::save_map(cache.dir(), &uri, &map);
+            if TIMING_SCAN_GEN.load(Ordering::SeqCst) == gen {
+                if let Ok(mut slot) = handle.lock() {
+                    *slot = Some(map);
+                }
+            }
+            return;
+        }
+        if !rustify_core::local_files::is_local_uri(&uri) && cache.open(&uri).is_some() {
+            // The file is there but could not be decoded or had no usable beat.
+            return;
+        }
+        if rustify_core::local_files::is_local_uri(&uri) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// Changes that a system media client needs to hear even when the window gets no frames.
@@ -1703,6 +1762,7 @@ impl Engine {
             preview: None,
             clip: None,
             preview_holds_main: false,
+            timing_handle: None,
         }
     }
 
@@ -2514,9 +2574,38 @@ impl Engine {
     fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
         let sample_rate = audio.sample_rate();
         self.measure(&track.uri);
+        // Later plays reuse the saved whole-track timing map and never rescan.
+        let scan_gen = TIMING_SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let loaded = rustify_audio::timing::load_map(self.cache.dir(), &track.uri);
+        let had_loaded = loaded.is_some();
         let output = AudioOutput::play_decoder(
             audio.transposed(self.transpose.shift(&track)).paced(self.paces.pace(&track)).levelled(self.gain(&track.uri)), track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),
         );
+        if let Ok(p) = &output {
+            if had_loaded {
+                if let Some(map) = loaded.as_ref() {
+                    self.state.timing_text = map.encode();
+                    self.state.bpm = map.bpm;
+                    self.state.beat_phase_ms = map.phase_ms;
+                }
+                p.set_timing_map(loaded);
+            }
+            let handle = p.timing_handle();
+            self.timing_handle = handle.clone();
+            if !had_loaded {
+                // First play: scan the whole track in the background and save the map.
+                let uri = track.uri.clone();
+                let cache = self.cache.clone();
+                let handle = handle.or_else(|| Some(Arc::new(Mutex::new(None))));
+                if let Some(handle) = handle {
+                    std::thread::spawn(move || {
+                        scan_timing_map(uri, cache, handle, scan_gen);
+                    });
+                }
+            }
+        } else {
+            self.timing_handle = None;
+        }
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
 
@@ -2591,6 +2680,8 @@ impl Engine {
         self.state.mid = 0.;
         self.state.treble = 0.;
         self.state.beat_phase_ms = 0.;
+        self.state.timing_text.clear();
+        self.timing_handle = None;
         self.state.now_playing = Some(track.clone());
         self.state.audio_loading = true;
         self.state.playing = false;
@@ -3464,6 +3555,19 @@ impl Engine {
             }
             if !self.dj_levels.is_empty() {
                 self.state.dj_level = self.dj_levels.get((pos / 25) as usize).copied().unwrap_or_default();
+            }
+            if let Some(handle) = self.timing_handle.as_ref() {
+                if let Ok(slot) = handle.try_lock() {
+                    if let Some(map) = slot.as_ref() {
+                        let text = map.encode();
+                        if text != self.state.timing_text {
+                            self.state.timing_text = text;
+                            self.state.bpm = map.bpm;
+                            self.state.beat_phase_ms = map.phase_ms;
+                            changed = true;
+                        }
+                    }
+                }
             }
             let bpm = player.bpm();
             if (self.state.bpm - bpm).abs() > 0.05 {

@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
@@ -50,7 +49,6 @@ class ArtView(context: Context) : View(context) {
     private var cachedAccent = 0
     private var cachedOutline = -1f
     private var cachedStrong = false
-    private var glowShader: RadialGradient? = null
     private var bgShader: LinearGradient? = null
     private var topShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
@@ -111,26 +109,29 @@ class ArtView(context: Context) : View(context) {
         val outline = settings.outlineOpacity
         val strong = settings.strongerOutlines
         val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
-        val beat = if (settings.animations && settings.bpmPulse && settings.pulseThumbnail) BpmPulse.value else 0f
-        // Bass-driven thumbnail pulse is its own switch: the rim and glow swell with
+        val playing = BpmPulse.isRunning
+        val beat = if (playing && settings.animations && settings.bpmPulse && settings.pulseThumbnail) BpmPulse.value else 0f
+        // Bass-driven thumbnail pulse is its own switch: the thin rim glow breathes with
         // the low end of the song, independent of the beat pulse above.
         val vfxOn = settings.glassVfxMode != "off"
-        val bass = if (vfxOn && settings.vfxBassRim) BpmPulse.bass else 0f
-        val energy = maxOf(beat * 0.55f, bass * 0.95f)
-        if (glowShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedOutline != outline || cachedStrong != strong) {
+        val bass = if (playing && vfxOn && settings.vfxBassRim) BpmPulse.bass else 0f
+        val energy = maxOf(beat * 0.60f, bass * 0.90f)
+        if (bgShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedOutline != outline || cachedStrong != strong) {
             cachedW = width; cachedH = height; cachedAccent = accent; cachedOutline = outline; cachedStrong = strong
-            glowShader = RadialGradient(rect.centerX(), rect.centerY(), rect.width() * 0.85f, intArrayOf(Ui.withAlpha(accent, 0.55f), Ui.withAlpha(accent, 0.16f), Color.TRANSPARENT), floatArrayOf(0.55f, 0.8f, 1f), Shader.TileMode.CLAMP)
             bgShader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, intArrayOf(Ui.lighten(accent, 0.25f), Ui.darken(accent, 0.45f), Ui.darken(accent, 0.72f)), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             topShader = LinearGradient(rect.left, rect.top, rect.left, rect.centerY(), intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
             rimShader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, intArrayOf(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(Color.WHITE, 0.30f * rimAlpha), Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.82f * rimAlpha)), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         }
-        // Fine glow behind the art: a soft song-colour halo that breathes with the
-        // beat and pumps with the low end when the bass switch is on.
-        glow.shader = glowShader
-        glow.alpha = (255f * (0.40f + 0.22f * beat + 0.30f * bass + if (strong) 0.10f else 0f)).coerceIn(0f, 1f).toInt()
-        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() * (0.81f + 0.020f * beat + 0.035f * bass), glow)
-        glow.shader = null
+        // Thin soft rim glow just outside the art edge, never a fat halo. It sits
+        // one stroke wide and breathes smoothly with the beat and bass.
+        glow.style = Paint.Style.STROKE
         glow.alpha = 255
+        if (energy > 0.01f) {
+            glow.strokeWidth = ((2.0f + 0.9f * energy) * dm).coerceAtMost(3.4f * dm)
+            glow.color = Ui.withAlpha(accent, ((0.11f + 0.12f * energy) * (if (strong) 1.2f else 1f)).coerceIn(0f, 0.26f))
+            val out = (0.9f + 0.5f * energy) * dm
+            canvas.drawRoundRect(rect.left - out, rect.top - out, rect.right + out, rect.bottom + out, r + out, r + out, glow)
+        }
         val save = canvas.save()
         clipPath.reset()
         clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
@@ -157,14 +158,14 @@ class ArtView(context: Context) : View(context) {
         canvas.drawRect(rect, bg)
         bg.shader = null
         canvas.restoreToCount(save)
-        // One thin clean rim. Solid white when idle; beat and bass add a gentle
-        // song-colour breath without any thick blocky outline.
-        rim.strokeWidth = (if (strong) 1.3f else 0.95f) * dm + 0.30f * beat * dm + 0.45f * bass * dm
+        // One thin sharp rim. Solid clear white when idle; beat and bass add only
+        // a gentle song-colour breath and almost no width change.
+        rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm + 0.10f * beat * dm
         if (energy > 0.01f) {
             rim.shader = null
             rim.color = Ui.mix(
                 Ui.withAlpha(Color.WHITE, rimAlpha),
-                Ui.withAlpha(accent, (0.26f * energy).coerceIn(0f, 0.30f)),
+                Ui.withAlpha(accent, (0.16f * energy).coerceIn(0f, 0.20f)),
                 0.55f
             )
         } else {

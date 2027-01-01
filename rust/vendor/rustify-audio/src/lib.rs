@@ -15,13 +15,15 @@ mod pulse;
 mod spectrum;
 mod speech;
 pub mod text;
+pub mod timing;
 pub use bpm::BeatEstimator;
+pub use timing::{analyze as analyze_timing, TimingMap};
 pub use spectrum::Spectrum;
 
 pub use eq::{EqShared, EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use flac::decode_flac;
 pub use growing::GrowingAudio;
-pub use local::{decode_file, decode_file_bytes, probe_info, AudioInfo, StreamDecoder, MAX_SHIFT, SONG_PACE};
+pub use local::{analyze_timing_bytes, analyze_timing_file, decode_file, decode_file_bytes, probe_info, AudioInfo, StreamDecoder, MAX_SHIFT, SONG_PACE};
 pub use loudness::measure;
 pub use mix::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use ogg::{decode_ogg_vorbis, vorbis_info, DecodedAudio};

@@ -54,20 +54,23 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         fill.color = Ui.mix(offColor, onColor, knobT)
         canvas.drawRoundRect(rect, r, r, fill)
         val settings = AppState.settings
-        val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val playing = BpmPulse.isRunning
+        val pulse = if (playing && settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val strong = settings.strongerOutlines
         val outline = settings.outlineOpacity
         val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
-        rim.strokeWidth = (if (strong) 1.2f else 0.95f) * dm + 0.25f * pulse * dm
-        rim.color = if (pulse > 0.01f) Ui.mix(
+        // Settings row outlines stay solid clear white and never fade or pulse while
+        // nothing plays. Only an audible song adds the gentle song-colour breath.
+        rim.strokeWidth = (if (strong) 1.2f else 0.95f) * dm + (if (playing) 0.16f * pulse * dm else 0f)
+        rim.color = if (playing && pulse > 0.01f) Ui.mix(
             Ui.withAlpha(Color.WHITE, base),
-            Ui.withAlpha(accent, (0.20f * pulse).coerceIn(0f, 0.25f)),
+            Ui.withAlpha(accent, (0.18f * pulse).coerceIn(0f, 0.22f)),
             0.55f
-        ) else Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(accent, if (knobT > 0.5f) 0.14f else 0f), if (knobT > 0.5f) 0.5f else 0f)
+        ) else Ui.withAlpha(Color.WHITE, base)
         canvas.drawRoundRect(rect, r, r, rim)
         if (strong) {
             rim.strokeWidth = 0.7f * dm
-            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.24f)
+            rim.color = if (playing) Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.24f) else Ui.withAlpha(Color.WHITE, 0.24f)
             rect.set(left + 1.2f * dm, top + 1.2f * dm, left + trackW - 1.2f * dm, top + trackH - 1.2f * dm)
             canvas.drawRoundRect(rect, r - 1.2f * dm, r - 1.2f * dm, rim)
             rect.set(left, top, left + trackW, top + trackH)
@@ -75,9 +78,9 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val knobR = 11f * dm
         val cx = left + knobR + 4f * dm + (trackW - knobR * 2f - 8f * dm) * knobT
         val cy = height / 2f
-        // One soft knob fill and a fine glow; no extra highlight dot or inner ring.
-        knob.color = Ui.withAlpha(accent, (0.22f + 0.10f * pulse) * knobT)
-        canvas.drawCircle(cx, cy, knobR + (if (strong) 3.4f else 2.4f) * dm + 0.8f * pulse * dm, knob)
+        // One soft static knob glow; no pulse or extra ring while idle.
+        knob.color = Ui.withAlpha(accent, (0.22f + (if (playing) 0.08f * pulse else 0f)) * knobT)
+        canvas.drawCircle(cx, cy, knobR + (if (strong) 3.2f else 2.2f) * dm + (if (playing) 0.5f * pulse * dm else 0f), knob)
         knob.color = Color.WHITE
         canvas.drawCircle(cx, cy, knobR, knob)
     }

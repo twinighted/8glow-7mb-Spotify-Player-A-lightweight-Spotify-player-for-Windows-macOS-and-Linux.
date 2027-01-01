@@ -2020,11 +2020,11 @@ private class PlayerSeekBar(context: Context) : View(context) {
             canvas.drawRoundRect(rect, h / 2f, h / 2f, fill)
             fill.shader = null
         }
-        val pulse = if (AppState.settings.bpmPulse) BpmPulse.value else 0f
+        val pulse = if (BpmPulse.isRunning && AppState.settings.bpmPulse) BpmPulse.value else 0f
         val thumbR = (if (thin) (if (dragging) 7f else 5.5f) else (if (dragging) 10.5f else 8f)) * dm
         val maxR = minOf(cy, x, width - x) - 1f * dm
-        val glowR = (thumbR + (5f + 4f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(thumbR)
-        thumb.color = Ui.withAlpha(accent, (0.40f + 0.40f * pulse).coerceIn(0.2f, 0.85f))
+        val glowR = (thumbR + (3.5f + 1.5f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(thumbR)
+        thumb.color = Ui.withAlpha(accent, (0.34f + 0.26f * pulse).coerceIn(0.2f, 0.68f))
         canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
@@ -2136,18 +2136,20 @@ private class ArtRimView(context: Context) : View(context) {
         if (rect.width() <= 4f || rect.height() <= 4f) return
         val r = cornerDp * dm
         // Bass-driven thumbnail pulse: the low end pumps the glow and rim smoothly.
-        val bass = if (s.animations && s.vfxBassRim) BpmPulse.bass else 0f
-        val beat = if (s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
-        val energy = maxOf(bass, beat * 0.35f)
+        val playing = BpmPulse.isRunning
+        val bass = if (playing && s.animations && s.vfxBassRim) BpmPulse.bass else 0f
+        val beat = if (playing && s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
+        val energy = maxOf(bass * 0.9f, beat * 0.45f)
         val strong = s.strongerOutlines
-        val gain = (if (insane) 1.35f else 1f) * (if (strong) 1.25f else 1f)
-        // Fine outer glow: one thin stroke, never a fat chunky ring.
-        glow.strokeWidth = ((1.8f + 1.4f * energy) * dm * gain).coerceAtMost(rect.width() * 0.035f)
-        glow.color = Ui.withAlpha(accent, ((0.10f + 0.16f * energy) * gain).coerceIn(0f, 0.34f))
-        canvas.drawRoundRect(rect, r, r, glow)
-        // Thin rim that breathes with the beat/bass.
-        rim.strokeWidth = ((0.85f + 0.45f * energy) * dm * gain).coerceIn(0.7f * dm, 2.2f * dm)
-        rim.color = Ui.withAlpha(Ui.lighten(accent, 0.35f), (0.42f + 0.38f * energy).coerceIn(0f, 0.88f))
+        val gain = (if (insane) 1.25f else 1f) * (if (strong) 1.2f else 1f)
+        // Fine outer glow: one thin stroke just outside the edge, never a fat halo.
+        glow.strokeWidth = ((1.3f + 0.7f * energy) * dm * gain).coerceAtMost(2.6f * dm)
+        glow.color = Ui.withAlpha(accent, ((0.08f + 0.12f * energy) * gain).coerceIn(0f, 0.24f))
+        val out = (0.7f + 0.4f * energy) * dm
+        canvas.drawRoundRect(rect.left - out, rect.top - out, rect.right + out, rect.bottom + out, r + out, r + out, glow)
+        // Thin sharp rim that breathes gently with the beat/bass.
+        rim.strokeWidth = ((0.78f + 0.22f * energy) * dm * gain).coerceIn(0.7f * dm, 1.5f * dm)
+        rim.color = Ui.withAlpha(Ui.lighten(accent, 0.35f), (0.40f + 0.34f * energy).coerceIn(0f, 0.82f))
         canvas.drawRoundRect(rect, r, r, rim)
     }
 

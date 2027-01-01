@@ -934,6 +934,22 @@ pub fn levels() -> String {
     .to_string()
 }
 
+/// Whole-track pulse timing map for the current song. A few KB of plain text,
+/// empty until the first-play scan finishes.
+pub fn timing_map() -> String {
+    let Some(engine) = ENGINE.get() else {
+        return json!({ "ok": true, "ready": false, "map": "" }).to_string();
+    };
+    let inner = lock_inner(engine);
+    let Some(player) = inner.player.as_ref() else {
+        return json!({ "ok": true, "ready": false, "map": "" }).to_string();
+    };
+    match player.timing_map_text() {
+        Some(map) => json!({ "ok": true, "ready": true, "map": map }).to_string(),
+        None => json!({ "ok": true, "ready": false, "map": "" }).to_string(),
+    }
+}
+
 /// Snapshot of the native player for the Kotlin UI. Cheap and lock-bounded:
 /// the engine never holds its lock during network or audio work.
 pub fn state() -> String {

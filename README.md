@@ -1,11 +1,16 @@
-# Rustify Mobile 0.2.9
+# Rustify Mobile 0.2.9.2
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9` (versionCode `20900`)
+- Version: `0.2.9.2` (versionCode `20902`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk`
+
+## 0.2.9.2 highlights (2027-01-01)
+
+- Pulse-only polish: smooth breath with no flicker, thin soft thumbnail rim glow, per-song timing map saved per track, map-driven pulse with live EQ on top, steady timing up to 600 BPM, solid white idle outlines.
+- Accurate pulses on uses the saved map; off uses the simpler live EQ path. No Spyware logging code from 0.2.9.1 is included.
 
 ## 0.2.9 highlights (2027-01-01)
 
@@ -44,7 +49,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 - **Now playing, headphones and mini pill**: Home, Search, playlist, album, artist, Liked Songs and Library rows show a small accent dot with a tinted title for the current song (no equaliser bars). With "Pause when headphones unplug" on (default), removing headphones pauses playback and plugging them back in resumes if that pause caused it. "Double tap mini pill to skip" is off by default; when on, a single tap still opens the full player without restarting the song.
 - **Translated lyrics**: songs in another language show an English translation under each original lyric line in smaller, dimmer text. Translation uses Google Translate over HTTPS with certificate checks, with no Premium account. Lines are matched one to one; if the service fails or returns a different line count, the original lines show alone and no text is invented. Tapping the 文A button toggles translations; the globe button shows the detected language. The setting "Translated lyrics" turns it on or off, downloads keep translated lyrics, and results are cached per song (failures are remembered briefly, and a tap on 文A retries).
 - **Lyrics sources**: lyrics come from LRCLIB (exact match, then a closest-duration search) and, as a second free source, Lyrics.ovh for plain text. A network error and a song with no lyrics show different clear messages, and failed lyrics are not cached, so "Try again" makes a new request.
-- **BPM reactive outlines**: the Rust player estimates the tempo locally from the decoded audio (100 Hz energy envelope with autocorrelation while the first 16 s decode, then it stops; no FFT or per-sample allocation). Glass pills, sliders, switches, the tab bar and the player pulse their rim and glow in the song colour on the beat, about 30 times a second. The pulse clock runs only while the app is in front, visible, playing, the master Animations switch and the BPM switch are on, and a tempo is known. It stops and clears the glow when paused, hidden or with the screen off. Round glass buttons and the mini pill pulse as one whole piece around their centre (fill, rim, glow and icon together), with glow growth clamped inside the view so nothing clips into shards at fast tempos.
+- **BPM reactive outlines**: on first play the Rust scanner reads the whole track once and saves a small per-song timing map with its tempo, beat origin, strong kicks, bass hits, drops and quiet parts. Later plays load the map and do not scan again. The pulse clock reads the real audio position every display frame, follows the map and the live bass, mid and treble levels, and breathes with a smooth raised cosine shaped wider for slow songs and tighter for fast songs. With Accurate pulses off it keeps the first stable tempo and uses the simpler live equaliser path. Glass pills, sliders, switches, the tab bar, the thin thumbnail rim glow and the player pulse only while the app is in front, visible, playing, and the switches are on. It stops and clears the glow when paused, hidden or with the screen off, and idle outlines stay solid clear white. Round glass buttons and the mini pill pulse as one whole piece around their centre (fill, rim, glow and icon together), with glow growth clamped inside the view so nothing clips into shards at fast tempos.
 - **Icon**: adaptive icon with the same Spotify circle on a transparent background, so the launcher mask gives a round icon (not a rounded-square tile). A monochrome layer is included for themed icons. Render check: `preview/icon-splash-preview.png`.
 - **Full song player** (tap a song): BitChord-inspired layout in Rustify glass: a centred rounded cover with a margin on every side, a tidy title/artist row with the favourite star, one even row of round controls (shuffle, repeat, lyrics, queue, sleep timer moon, more), a thick rounded progress bar with elapsed/remaining times, a balanced prev/play/next row with hold-Next seek, and a full volume slider. The moon button toggles the sleep timer (30 min default) on tap and opens the timer length picker on hold, sharing state with Settings. Everything fits on portrait screens without scrolling the cover away. Swipe left/right on the art to change song, hold Next to seek forward, and drag down to close: the cover shrinks and slides into the mini pill while the wash fades back to the page (250–350 ms, follows the finger). Tapping the song row that is already playing only opens the player and never restarts the song. Round buttons pulse as one whole glass piece around their centre, so fill, rim, glow and icon scale together. All casting code and the old Connect-to-device panel were removed.
 - **Queue**: the queue panel lists upcoming songs and lets you move a song up or down inside its own source group (your up-next queue, the playlist/context order or the autoplay tail). Hold a row and drag vertically to reorder, or swipe it sideways past 30% of the width to remove it; Up/Down and clear buttons stay. Cross-source moves and rows that the player locks (current song and wrapped repeat rows) are disabled. Removing or clearing shows a 4.8 s Undo toast that restores the snapshot. Moves across source groups and rows that the player locks are disabled, and the player reports a short message if a move is refused.
@@ -184,10 +189,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

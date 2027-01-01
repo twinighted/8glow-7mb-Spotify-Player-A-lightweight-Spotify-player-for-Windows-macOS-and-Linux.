@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.9";
+const VERSION: &str = "0.2.9.2";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -2075,6 +2075,23 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
         #[cfg(feature = "engine")]
         {
             engine::levels()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            err("Playback engine is not built in this build")
+        }
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerTiming<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    ffi(&mut env, |_| engine_json(|| {
+        #[cfg(feature = "engine")]
+        {
+            engine::timing_map()
         }
         #[cfg(not(feature = "engine"))]
         {

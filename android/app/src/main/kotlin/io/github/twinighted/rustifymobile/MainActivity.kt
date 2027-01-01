@@ -53,6 +53,7 @@ import io.github.twinighted.rustifymobile.ui.HomeScreen
 import io.github.twinighted.rustifymobile.ui.LibraryScreen
 import io.github.twinighted.rustifymobile.ui.LoginScreen
 import io.github.twinighted.rustifymobile.ui.MiniPlayerBar
+import io.github.twinighted.rustifymobile.ui.PulseMap
 import io.github.twinighted.rustifymobile.ui.Screen
 import io.github.twinighted.rustifymobile.ui.SearchScreen
 import io.github.twinighted.rustifymobile.ui.SettingsScreen
@@ -989,6 +990,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         main.postDelayed(resumeTick, 500L)
     }
 
+    private var pulseMapText = ""
+    private var pulseMap: PulseMap? = null
+
     /** Runs one shared beat clock only while resumed, visible, playing and a tempo is known. */
     private fun updateBpmPulse() {
         val s = controller.state
@@ -998,7 +1002,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val thumbVisual = settings.animations && settings.pulseThumbnail
         val homeVisual = settings.animations && settings.homeVisualizer
         val haptic = settings.pulseHaptic && BeatHaptic.available()
-        val validBpm = s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f
+        val mapText = if (settings.accuratePulses) controller.timingText else ""
+        if (mapText != pulseMapText) {
+            pulseMapText = mapText
+            pulseMap = PulseMap.parse(mapText)
+        }
+        val map = if (settings.accuratePulses) pulseMap else null
+        val mapBpm = map?.bpm ?: 0f
+        val validBpm = (mapBpm.isFinite() && mapBpm >= 40f && mapBpm <= 600f) ||
+            (s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f)
         val levelsNeeded = bassVisual || thumbVisual || homeVisual
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
             (visual || levelsNeeded || haptic) && (validBpm || levelsNeeded)
@@ -1012,7 +1024,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
                 treble = { controller.liveTreble },
                 beatPhaseMs = s.beatPhaseMs,
                 levelsOnly = !validBpm,
-                beatPhase = { controller.liveBeatPhaseMs }
+                beatPhase = { controller.liveBeatPhaseMs },
+                timing = map,
+                trackKey = s.track?.id?.ifEmpty { s.track.uri }.orEmpty()
             )
         } else {
             BpmPulse.stop()

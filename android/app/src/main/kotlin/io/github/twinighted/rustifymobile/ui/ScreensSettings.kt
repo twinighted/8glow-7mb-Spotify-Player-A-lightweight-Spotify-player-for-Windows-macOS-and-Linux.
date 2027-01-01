@@ -357,7 +357,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("bpm_pulse", on)) })
         anim.addView(switchRow(
             "Accurate pulses",
-            "On by default. Re-reads the beat and the bass, mid and treble energy through the song and gently changes the pulse to fit slow songs and fast songs. Off keeps the first stable tempo.",
+            "On by default. The app scans each song once on first play and saves a small timing map with its beats, strong kicks, bass hits, drops and quiet parts. The pulse follows that map and the beat clock, with the live bass, mid and treble levels on top. Off uses the simpler live equaliser path with the first stable tempo.",
             s.accuratePulses
         ) { on -> AppState.update(JSONObject().put("accurate_pulses", on)) })
         anim.addView(switchRow(

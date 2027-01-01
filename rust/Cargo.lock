@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-android-core"
-version = "0.2.9+20900"
+version = "0.2.9+20902"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",

@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.2 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +46,30 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.2",
+            summary = "Pulse-only polish: no flicker, clean thin thumbnail rim glow, per-song timing map with beats, kicks, drops and quiet parts, and steady timing up to 600 BPM.",
+            metrics = listOf(
+                m("ui", 96, "Pulses breathe with a smooth rise and fall. The thumbnail rim is one thin soft glow with no fat halo. Settings row outlines stay solid clear white while nothing plays."),
+                m("stability", 94, "Each song scans once on first play and saves a timing map of a few KB. Later plays load the map without a rescan. The beat clock follows the map and audio position after seeks, pause, track changes and long sessions."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in or local playback. The Accurate pulses switch chooses between the saved map and the simpler live equaliser path."),
+                m("performance", 86, "The scanner runs once in the background after the first play. The beat clock uses the map and live equaliser with low frame work on 120 Hz screens.")
+            ),
+            knownIssues = listOf(
+                "Real phone frame-cost readings for 0.2.9.2 are not measured yet. The scanner and the pulse need a phone check on a 120 Hz AMOLED screen.",
+                "Pulse feel on slow songs, fast breakcore and quiet parts still needs a phone check with headphones and the speaker."
+            )
+        ),
+        Release(
+            version = "0.2.9.1 Spyware",
+            summary = "Separate logging-only test edition of 0.2.9 for one tester. All 0.2.9 features stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
+            metrics = listOf(
+                m("ui", 90, "Adds a Spyware logs card in Settings with Export and Share. No other screen changes."),
+                m("stability", 91, "Keeps the 0.2.9 playback and pulse behaviour and adds event, slowdown, error and crash logging."),
+                m("interconnectivity", 84, "Keeps the same Discord card and Spotify connection as 0.2.9."),
+                m("performance", 78, "Samples phone readings every 0.1 seconds while the app runs, so battery use is higher than the normal build.")
+            )
+        ),
         Release(
             version = "0.2.9",
             summary = "Smooth pulse and haptics rework, Accurate pulses, 600 BPM tests, fine-glow normal player, full-bleed BitChord player, Home visualizer, Insane backgrounds and Discord member-list fix.",
@@ -294,7 +318,7 @@ object PatchNotesScreen {
             gravity = Gravity.CENTER_VERTICAL
         }
         titleRow.addView(Ui.label(context, "Version ${release.version}", 18f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        if (release.knownIssues.isNotEmpty()) {
+        if (release.version == releases.first().version) {
             val badge = TextView(context).apply {
                 text = "Current"
                 textSize = 10f * Ui.textScale

@@ -167,6 +167,31 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio, String> {
     StreamDecoder::file(path)?.decode_all()
 }
 
+/// Streams a local file through the whole-track timing scanner without holding
+/// the full decoded PCM in memory.
+pub fn analyze_timing_file(path: &Path) -> Option<crate::timing::TimingMap> {
+    scan_decoder(StreamDecoder::file(path).ok()?)
+}
+
+/// Same for a compressed audio file in memory (cache entry, a few MB).
+pub fn analyze_timing_bytes(data: Arc<Vec<u8>>) -> Option<crate::timing::TimingMap> {
+    let reader = StreamDecoder::audio(data).ok()?;
+    scan_decoder(reader)
+}
+
+fn scan_decoder(mut decoder: StreamDecoder) -> Option<crate::timing::TimingMap> {
+    let mut scanner = crate::timing::TimingScanner::new(decoder.sample_rate(), decoder.channels);
+    scanner.push(decoder.samples());
+    loop {
+        match decoder.advance() {
+            Ok(true) => scanner.push(decoder.samples()),
+            Ok(false) => break,
+            Err(_) => break,
+        }
+    }
+    scanner.finish()
+}
+
 /// Decodes an in-memory audio file. `ext` is a format hint such as `mp3`,
 /// `m4a`, `flac`, `ogg`, `wav`.
 pub fn decode_file_bytes(data: Vec<u8>, ext: &str) -> Result<DecodedAudio, String> {

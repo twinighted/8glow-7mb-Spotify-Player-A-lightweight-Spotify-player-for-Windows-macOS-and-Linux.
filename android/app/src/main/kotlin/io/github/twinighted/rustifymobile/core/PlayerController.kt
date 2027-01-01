@@ -121,8 +121,32 @@ class PlayerController(private val app: RustifyApp) {
     /** NaN while no valid tempo/phase has been measured (before lock or right after a seek). */
     @Volatile var liveBeatPhaseMs: Float = Float.NaN
         private set
+    /** Whole-track pulse timing map text of the current song (empty until ready). */
+    @Volatile var timingText: String = ""
+        private set
     private var lastLevelPollElapsed = 0L
     private var levelPollInFlight = false
+    private var timingPollInFlight = false
+    private var lastTimingPollElapsed = 0L
+
+    private fun fetchTiming(trackId: String) {
+        if (timingPollInFlight || !app.nativeReady || trackId.isEmpty()) return
+        timingPollInFlight = true
+        lastTimingPollElapsed = SystemClock.elapsedRealtime()
+        Repo.bg {
+            val res = runCatching { Core.playerTiming() }.getOrNull()
+            handler.post {
+                timingPollInFlight = false
+                if (res != null && res.optBoolean("ok", false) && res.optBoolean("ready", false) && state.track?.id == trackId) {
+                    val map = res.optString("map", "")
+                    if (map.isNotEmpty() && map != timingText) {
+                        timingText = map
+                        notifyPlaybackChanged()
+                    }
+                }
+            }
+        }
+    }
 
     private fun pollLevels() {
         if (levelPollInFlight || !app.nativeReady) return
@@ -164,6 +188,9 @@ class PlayerController(private val app: RustifyApp) {
             if (now - lastLevelPollElapsed >= LEVEL_POLL_MS) {
                 lastLevelPollElapsed = now
                 pollLevels()
+            }
+            if (timingText.isEmpty() && now - lastTimingPollElapsed >= TIMING_POLL_MS) {
+                state.track?.id?.let { fetchTiming(it) }
             }
             if (now - lastPollElapsed >= POLL_INTERVAL_MS) {
                 lastPollElapsed = now
@@ -317,6 +344,10 @@ class PlayerController(private val app: RustifyApp) {
         val newTrackId = next.track?.id
         val trackChanged = newTrackId != prevTrackId
         if (trackChanged) {
+            timingText = ""
+            timingPollInFlight = false
+            lastTimingPollElapsed = 0L
+            next.track?.id?.let { fetchTiming(it) }
             if (!backgroundEvent) loadLyrics(next.track) else {
                 lyrics = null
                 lyricsLoading = false
@@ -1103,6 +1134,7 @@ class PlayerController(private val app: RustifyApp) {
         private const val TICK_MS = 250L
         private const val POLL_INTERVAL_MS = 500L
         private const val LEVEL_POLL_MS = 90L
+        private const val TIMING_POLL_MS = 2_000L
         const val FADE_MS = 6_000L
         private const val MAX_QUEUE_EXTENSIONS = 6
     }

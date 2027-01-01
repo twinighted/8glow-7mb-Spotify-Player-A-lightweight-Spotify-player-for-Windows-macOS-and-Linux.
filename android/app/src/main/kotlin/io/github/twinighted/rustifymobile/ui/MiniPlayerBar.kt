@@ -324,16 +324,20 @@ class MiniPlayerBar(context: Context) : View(context) {
                 Icons.draw(canvas, "music", thumb.centerX(), thumb.centerY(), thumb.width() * 0.42f, iconPaint)
             }
             canvas.restoreToCount(saveThumb)
-            val beat = if (s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
-            val bass = if (AppState.settings.glassVfxMode != "off" && s.vfxBassRim) BpmPulse.bass else 0f
-            val energy = maxOf(beat * 0.55f, bass * 0.9f)
+            val playing = BpmPulse.isRunning
+            val beat = if (playing && s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
+            val bass = if (playing && AppState.settings.glassVfxMode != "off" && s.vfxBassRim) BpmPulse.bass else 0f
+            val energy = maxOf(beat * 0.55f, bass * 0.85f)
             if (energy > 0.01f || strong) {
-                glow.color = Ui.withAlpha(accent, (0.14f * energy + if (strong) 0.08f else 0f).coerceIn(0f, 0.24f))
-                val g = (1.2f + 0.6f * energy) * dm
+                glow.style = android.graphics.Paint.Style.STROKE
+                glow.strokeWidth = ((1.4f + 0.6f * energy) * dm).coerceAtMost(2.4f * dm)
+                glow.color = Ui.withAlpha(accent, (0.10f * energy + if (strong) 0.07f else 0f).coerceIn(0f, 0.20f))
+                val g = (0.8f + 0.4f * energy) * dm
                 canvas.drawRoundRect(thumb.left - g, thumb.top - g, thumb.right + g, thumb.bottom + g, 12f * dm + g, 12f * dm + g, glow)
+                glow.style = android.graphics.Paint.Style.FILL
             }
-            rim.strokeWidth = ((if (strong) 1.25f else 0.9f) + 0.25f * beat + 0.35f * bass) * dm
-            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.22f * energy), 0.5f)
+            rim.strokeWidth = ((if (strong) 1.2f else 0.88f) + 0.10f * beat + 0.14f * bass) * dm
+            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.14f * energy), 0.5f)
             canvas.drawRoundRect(thumb, 12f * dm, 12f * dm, rim)
         }
 
