@@ -65,7 +65,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 ## 0.2.8.1 highlights (2027-01-01)
 - **Local music Library**: import audio files from the phone, list and play them without a Spotify session.
 - **App icon picker**: keep the default icon or switch to the glass Spotify logo with activity-aliases; package and app data stay the same.
-- **Start page and Quick startup**: choose Home, Search, Library or Settings as the first page; Quick startup skips the splash and engine warm-up (off by default).
+- **Start page**: choose Home, Search, Library or Settings as the first page. Every fresh launch runs the full splash and engine warm-up.
 - **Second rain design**: Sticky drops stick to glass buttons and move with them; Classic stays the default.
 - **Tab strip blur**: optional blur of only the bottom strip behind the glass tab bar, off by default.
 - **Video fixes**: crisp lyric lines with no left clipping, correct translate caption, no overlapping lyric footer, mini player art and buttons stay visible, and every list has a status-bar fade.

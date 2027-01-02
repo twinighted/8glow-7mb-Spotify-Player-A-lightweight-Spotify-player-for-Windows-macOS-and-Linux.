@@ -84,6 +84,10 @@ class PlayerController(private val app: RustifyApp) {
     private val handler = Handler(Looper.getMainLooper())
     private var ticking = false
     private var fetchedAtElapsed = 0L
+    private var lastAudioProgressAtElapsed = 0L
+    private val likedIds = HashSet<String>()
+    private val likedKnown = HashSet<String>()
+    private val likedTouched = HashSet<String>()
     private var lastPollElapsed = 0L
     private var lyricsTrackId: String? = null
     private var lyricsRequestSeq = 0L
@@ -262,9 +266,31 @@ class PlayerController(private val app: RustifyApp) {
     fun positionMs(): Long {
         val s = state
         if (!s.isPlaying) return s.progressMs
-        val delta = SystemClock.elapsedRealtime() - fetchedAtElapsed
+        val now = SystemClock.elapsedRealtime()
+        // Follow the real audio clock. Extrapolate only while the engine position
+        // keeps moving; a silent output stops the bar instead of running ahead.
+        if (lastAudioProgressAtElapsed == 0L || now - lastAudioProgressAtElapsed > 1100L) return s.progressMs
+        val delta = now - fetchedAtElapsed
         val max = s.track?.durationMs ?: Long.MAX_VALUE
         return (s.progressMs + delta).coerceIn(0L, if (max > 0) max else Long.MAX_VALUE)
+    }
+
+    fun isLiked(id: String?): Boolean = id != null && synchronized(likedIds) { id in likedIds }
+
+    /** Double-tap like/unlike. The UI updates at once; a failed request rolls back. */
+    fun toggleLike(track: Track, onChanged: (Boolean) -> Unit = {}) {
+        val next = !isLiked(track.id)
+        synchronized(likedIds) {
+            likedTouched.add(track.id)
+            if (next) likedIds.add(track.id) else likedIds.remove(track.id)
+        }
+        onChanged(next)
+        Repo.setTrackLike(track.id, next) { result ->
+            if (result.isFailure) {
+                synchronized(likedIds) { if (next) likedIds.remove(track.id) else likedIds.add(track.id) }
+                postNotice("Couldn't update Liked Songs.")
+            }
+        }
     }
 
     // ---- Visibility and ticker ----
@@ -331,9 +357,18 @@ class PlayerController(private val app: RustifyApp) {
         val prevTrack = state.track
         val prevTrackId = prevTrack?.id
         val prevPlaying = state.isPlaying
+        val prevProgress = state.progressMs
         val prevBpm = state.bpm
         val queueChanged = queue != snap.queue
         val next = snap.state
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (next.isPlaying) {
+            if (!prevPlaying || next.track?.id != prevTrackId || next.progressMs != prevProgress) {
+                lastAudioProgressAtElapsed = nowElapsed
+            }
+        } else {
+            lastAudioProgressAtElapsed = 0L
+        }
         state = next
         val elapsedSinceObserved = if (lastObservedElapsed == 0L) 0L else SystemClock.elapsedRealtime() - lastObservedElapsed
         val expected = lastObservedPosition + if (next.isPlaying) elapsedSinceObserved else 0L
@@ -346,6 +381,22 @@ class PlayerController(private val app: RustifyApp) {
         val newTrackId = next.track?.id
         val trackChanged = newTrackId != prevTrackId
         if (trackChanged) {
+            // Read the real liked state for the new song once, so the first double
+            // tap on a song already in Liked Songs unlikes it instead of liking it again.
+            if (!newTrackId.isNullOrEmpty()) {
+                val needFetch = synchronized(likedIds) { likedKnown.add(newTrackId) }
+                if (needFetch) {
+                    Repo.trackLiked(newTrackId) { result ->
+                        result.onSuccess { liked ->
+                            synchronized(likedIds) {
+                                if (newTrackId !in likedTouched) {
+                                    if (liked) likedIds.add(newTrackId) else likedIds.remove(newTrackId)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             timingText = ""
             timingPollInFlight = false
             lastTimingPollElapsed = 0L

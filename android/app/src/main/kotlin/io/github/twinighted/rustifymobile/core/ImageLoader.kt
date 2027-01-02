@@ -480,7 +480,7 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.9")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.10")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null
@@ -522,7 +522,7 @@ object ImageLoader {
 
     private const val MAX_IMAGE_BYTES = 6L * 1024 * 1024
     private const val MAX_DISK_BYTES = 48L * 1024 * 1024
-    private const val MAX_MEM_BYTES = 6 * 1024 * 1024
+    private const val MAX_MEM_BYTES = 4 * 1024 * 1024
     private const val MAX_ART_DIMEN_PX = 1024
     private const val EVICTED_MARKER_LIMIT = 512
 }

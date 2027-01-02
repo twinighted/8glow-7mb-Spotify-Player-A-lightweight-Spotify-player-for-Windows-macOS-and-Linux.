@@ -227,6 +227,7 @@ object GlassBackdrop {
     private var cachedAt = 0L
     private var windowW = 0
     private var windowH = 0
+    private var capturing = false
 
     @Synchronized
     fun noteWindow(w: Int, h: Int) {
@@ -241,10 +242,13 @@ object GlassBackdrop {
     @Synchronized
     fun snapshot(now: Long): Bitmap? {
         val cur = cached
-        if (cur != null && !cur.isRecycled && now - cachedAt < 350L) return cur
-        val fresh = runCatching { provider?.invoke() }.getOrNull()
+        if (cur != null && !cur.isRecycled && now - cachedAt < 650L) return cur
+        // Drawing the backdrop can draw a glass card again. Never capture recursively.
+        if (capturing) return cur?.takeIf { !it.isRecycled }
+        capturing = true
+        val fresh = try { runCatching { provider?.invoke() }.getOrNull() } finally { capturing = false }
         if (fresh == null || fresh.isRecycled) return cur?.takeIf { !it.isRecycled }
-        cur?.let { if (!it.isRecycled) it.recycle() }
+        cur?.let { if (it !== fresh && !it.isRecycled) it.recycle() }
         cached = fresh
         cachedAt = now
         return fresh

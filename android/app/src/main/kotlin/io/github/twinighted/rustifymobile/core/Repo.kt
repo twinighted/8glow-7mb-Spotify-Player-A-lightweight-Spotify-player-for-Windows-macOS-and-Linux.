@@ -154,6 +154,24 @@ object Repo {
         }
     }
 
+    /** Reads whether a song is already in the user's Liked Songs. Callback runs on the main thread. */
+    fun trackLiked(id: String, cb: (Result<Boolean>) -> Unit) {
+        bgResult({
+            val res = api("GET", "/me/tracks/contains?ids=${enc(id)}")
+            if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't read Liked Songs."))
+            val arr = res.data as? org.json.JSONArray
+            arr?.optBoolean(0, false) ?: false
+        }, cb)
+    }
+
+    /** Adds or removes one song from the user's Liked Songs. Callback runs on the main thread. */
+    fun setTrackLike(id: String, liked: Boolean, cb: (Result<Unit>) -> Unit) {
+        bgResult({
+            val res = api(if (liked) "PUT" else "DELETE", "/me/tracks?ids=${enc(id)}")
+            if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't update Liked Songs."))
+        }, cb)
+    }
+
     fun bg(block: () -> Unit) {
         io.execute { runCatching(block).onFailure { Log.w(TAG, "background task failed", it) } }
     }

@@ -1619,6 +1619,10 @@ struct Engine {
     auto_skips: u8,
     dj_levels: Vec<f32>,
     device_losses: Vec<Instant>,
+    /// Silent-output watchdog: last audible sample count, start of the stall and retry count.
+    silent_serial: u64,
+    silent_since: Option<Instant>,
+    silent_retries: u8,
     /// False while the app is in the background on Android.
     foreground: bool,
     coming: Option<ComingSong>,
@@ -1736,6 +1740,9 @@ impl Engine {
             auto_skips: 0,
             dj_levels: Vec::new(),
             device_losses: Vec::new(),
+            silent_serial: 0,
+            silent_since: None,
+            silent_retries: 0,
             foreground: true,
             coming: None,
             bypassed_from: None,
@@ -3374,6 +3381,7 @@ impl Engine {
                 return;
             };
             let mut pos = player.position_ms();
+            let audible_serial = player.audible_serial();
             if self.follow_blend() {
                 duration_ms = self
                     .state
@@ -3382,6 +3390,51 @@ impl Engine {
                     .map_or(duration_ms, |t| if t.duration_ms > 0 { t.duration_ms } else { self.player.as_ref().map_or(duration_ms, |p| p.total_ms()) });
                 warmed = false;
                 pos = self.state.position_ms;
+            }
+            // Silent-output watchdog. Counts output callbacks that carry non-zero
+            // samples, so a running clock with a dead decoder or empty output still
+            // counts as silence. If no sound leaves the output for about one second,
+            // open the audio path again at this position. If it stays silent for
+            // another second, pause at the real position and log why.
+            if self.state.playing && !self.state.paused && !self.state.audio_loading
+                && self.state.ab_repeat == AbRepeat::Off
+            {
+                if audible_serial != self.silent_serial {
+                    self.silent_serial = audible_serial;
+                    self.silent_since = Some(Instant::now());
+                    self.silent_retries = 0;
+                } else {
+                    let since = *self.silent_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(1000) {
+                        if self.silent_retries == 0 {
+                            log::warn!("audio: no sound for 1 s at {pos} ms; restarting the audio path");
+                            self.silent_retries = 1;
+                            self.reopen_output(pos);
+                            // The reopen helper waits about one second for the new
+                            // output. Give the fresh path its own full second before
+                            // deciding that it is still silent.
+                            self.silent_serial = 0;
+                            self.silent_since = Some(Instant::now());
+                            return;
+                        }
+                        log::error!("audio: still silent after restart at {pos} ms; pausing");
+                        if let Some(player) = self.player.as_ref() {
+                            player.pause();
+                        }
+                        self.state.playing = false;
+                        self.state.paused = true;
+                        self.state.position_ms = pos;
+                        self.state.audio_loading = false;
+                        self.silent_since = None;
+                        self.silent_retries = 0;
+                        self.publish();
+                        return;
+                    }
+                }
+            } else {
+                self.silent_serial = audible_serial;
+                self.silent_since = None;
+                self.silent_retries = 0;
             }
             self.prepare_blend(pos);
             self.follow_levels();

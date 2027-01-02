@@ -131,36 +131,37 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             when (intent.action) {
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                     if (!controller.state.isPlaying) return@onReceive
-                    // A real headphone unplug leaves no private output connected. Honour
-                    // the "Pause when headphones unplug" switch: pause and stay paused
-                    // until the headphones return. An output swap between connected
-                    // routes pauses briefly and resumes on the new route.
-                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                    val hasPrivateOutput = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
-                        when (it.type) {
-                            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                            AudioDeviceInfo.TYPE_USB_HEADSET,
-                            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                            AudioDeviceInfo.TYPE_BLE_HEADSET,
-                            AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
-                            else -> false
+                    // Device queries can take hundreds of ms on some phones. Do them
+                    // on a worker thread, then touch playback state on the main thread.
+                    Repo.bg {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        val hasPrivateOutput = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
+                            when (it.type) {
+                                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                                AudioDeviceInfo.TYPE_USB_HEADSET,
+                                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                                AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
+                                else -> false
+                            }
+                        } ?: false
+                        main.post {
+                            if (!controller.state.isPlaying) return@post
+                            if (!hasPrivateOutput) {
+                                if (!AppState.settings.pauseOnUnplug) return@post
+                                routeResumePending?.let { main.removeCallbacks(it) }
+                                routeResumePending = null
+                                routePausedAtMs = 0L
+                                autoPausedByUnplug = true
+                                controller.onMediaPause()
+                            } else {
+                                routePausedAtMs = android.os.SystemClock.elapsedRealtime()
+                                controller.onMediaPause()
+                                scheduleRouteResume(650L)
+                            }
                         }
-                    } ?: false
-                    if (!hasPrivateOutput) {
-                        if (!AppState.settings.pauseOnUnplug) return@onReceive
-                        routeResumePending?.let { main.removeCallbacks(it) }
-                        routeResumePending = null
-                        routePausedAtMs = 0L
-                        autoPausedByUnplug = true
-                        controller.onMediaPause()
-                    } else {
-                        routePausedAtMs = android.os.SystemClock.elapsedRealtime()
-                        controller.onMediaPause()
-                        // Some output switches send no device-added callback, so resume
-                        // once on the new route after a short settle delay.
-                        scheduleRouteResume(650L)
                     }
                 }
                 Intent.ACTION_HEADSET_PLUG -> {
@@ -181,6 +182,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             }
         }
     }
+    private var glassCap: Bitmap? = null
+    private var glassCapW = 0
+    private var glassCapH = 0
     private var lastSnackMessage = ""
     private var playbackDialog: FrameLayout? = null
     private var playbackDialogMessage: TextView? = null
@@ -233,7 +237,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (AppState.profileName.isEmpty()) AppState.profileName = app.store.profileName
         if (AppState.avatarUrl.isEmpty()) AppState.avatarUrl = app.store.profileAvatarUrl
         val freshStart = app.consumeFreshStart()
-        if (savedInstanceState == null && freshStart && !AppState.settings.quickStartup) showSplash()
+        if (savedInstanceState == null && freshStart) showSplash()
         val startTab = when (AppState.settings.startPage) {
             "search" -> 1
             "library" -> 2
@@ -347,6 +351,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             onPlayPause = { controller.togglePlay() }
             onNext = { controller.next() }
             onDoubleTapNext = { controller.next() }
+            onDoubleTapLike = { controller.state.track?.let { t -> controller.toggleLike(t) { liked -> mini.flashLike(liked) } } }
             snapshotProvider = { w, h, top -> captureRegion(w, h, top) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
@@ -463,8 +468,17 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (!::root.isInitialized || root.width <= 0 || root.height <= 0) return null
         GlassBackdrop.noteWindow(root.width, root.height)
         return runCatching {
-            val bmp = Bitmap.createBitmap((root.width + 1) / 2, (root.height + 1) / 2, Bitmap.Config.ARGB_8888)
+            val w = (root.width + 1) / 2
+            val h = (root.height + 1) / 2
+            var bmp = glassCap
+            if (bmp == null || bmp.isRecycled || glassCapW != w || glassCapH != h) {
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                glassCap = bmp
+                glassCapW = w
+                glassCapH = h
+            }
             val canvas = Canvas(bmp)
+            canvas.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
             canvas.scale(0.5f, 0.5f)
             canvas.translate(-root.left.toFloat(), -root.top.toFloat())
             screenBg.draw(canvas)
@@ -1079,6 +1093,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     /** Runs one shared beat clock only while resumed, visible, playing and a tempo is known. */
     private fun updateBpmPulse() {
         val s = controller.state
+        GlassMotion.setPlaying(s.isPlaying)
         val settings = AppState.settings
         val visual = settings.animations && settings.bpmPulse
         val glowVisual = settings.animations && settings.dockGlow

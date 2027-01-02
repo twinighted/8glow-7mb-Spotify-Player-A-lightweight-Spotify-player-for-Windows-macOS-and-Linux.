@@ -41,6 +41,18 @@ class MiniPlayerBar(context: Context) : View(context) {
     var onNext: (() -> Unit)? = null
     /** Optional double tap on the pill body when the setting is on. */
     var onDoubleTapNext: (() -> Unit)? = null
+    /** Double tap on the small cover likes or unlikes the song without opening the player. */
+    var onDoubleTapLike: (() -> Unit)? = null
+    private var likeFlashLiked: Boolean? = null
+    private val clearLikeFlash = Runnable { likeFlashLiked = null; invalidate() }
+
+    /** Short cheap heart confirmation over the mini cover after a double tap. */
+    fun flashLike(liked: Boolean) {
+        likeFlashLiked = liked
+        invalidate()
+        tapHandler.removeCallbacks(clearLikeFlash)
+        tapHandler.postDelayed(clearLikeFlash, 520L)
+    }
     private val tapHandler = Handler(Looper.getMainLooper())
     private var pendingOpen: Runnable? = null
     private var lastBodyTapMs = 0L
@@ -444,6 +456,14 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.restoreToCount(saveContent)
         }
 
+        // Short heart confirmation over the mini cover after a double tap.
+        likeFlashLiked?.let { liked ->
+            iconPaint.color = if (liked) accent else Color.WHITE
+            iconPaint.alpha = 235
+            Icons.draw(canvas, "heart", thumb.centerX(), thumb.centerY(), 24f * dm, iconPaint)
+            iconPaint.alpha = 255
+        }
+
         // 6) One thin glass rim. Solid white when idle; the beat adds a smooth
         // song-colour glow on the same stroke.
         rim.strokeWidth = (((if (strong) 1.25f else 0.95f) * outlineWidth) + 0.06f * pillBeat) * dm
@@ -529,12 +549,36 @@ class MiniPlayerBar(context: Context) : View(context) {
      * waits 320 ms; a single tap still opens the player and never restarts the song.
      */
     private fun handleBodyTap(x: Float, y: Float) {
+        computeRects()
+        val now = SystemClock.uptimeMillis()
+        // The cover thumb always uses double tap to like/unlike, with no skip and no seek.
+        if (thumb.contains(x, y)) {
+            val near = Math.abs(x - lastBodyTapX) < 60f * dm && Math.abs(y - lastBodyTapY) < 60f * dm
+            if (now - lastBodyTapMs in 0..300L && near) {
+                lastBodyTapMs = 0L
+                pendingOpen?.let { tapHandler.removeCallbacks(it) }
+                pendingOpen = null
+                onDoubleTapLike?.invoke()
+                return
+            }
+            lastBodyTapMs = now
+            lastBodyTapX = x
+            lastBodyTapY = y
+            pendingOpen?.let { tapHandler.removeCallbacks(it) }
+            val run = Runnable {
+                pendingOpen = null
+                performClick()
+                onOpen?.invoke()
+            }
+            pendingOpen = run
+            tapHandler.postDelayed(run, 320L)
+            return
+        }
         if (!AppState.settings.doubleTapMiniSkip) {
             performClick()
             onOpen?.invoke()
             return
         }
-        val now = SystemClock.uptimeMillis()
         val near = Math.abs(x - lastBodyTapX) < 48f * dm && Math.abs(y - lastBodyTapY) < 48f * dm
         if (now - lastBodyTapMs in 0..300L && near) {
             lastBodyTapMs = 0L

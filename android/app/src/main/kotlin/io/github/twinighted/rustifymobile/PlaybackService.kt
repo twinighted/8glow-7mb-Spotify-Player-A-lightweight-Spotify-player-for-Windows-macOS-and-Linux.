@@ -10,6 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -18,6 +21,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.PlaybackState as PlayerState
+import java.util.concurrent.Executors
 
 /**
  * Keeps on-device audio alive in the background and with the screen off:
@@ -36,6 +40,18 @@ class PlaybackService : Service() {
     private var lastNotificationKey: String = ""
     private var lastAccent: Int = 0
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-media").apply { isDaemon = true } }
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            // Permanent focus loss: another music app or a call took over for good.
+            AudioManager.AUDIOFOCUS_LOSS -> main.post { controller()?.onMediaPause() }
+            // Short focus loss (TikTok, a notification sound, ducking) keeps music playing.
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {}
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,6 +101,29 @@ class PlaybackService : Service() {
         }
         session = s
         instance = this
+        runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusListener, main)
+                .build()
+        }
+    }
+
+    private fun syncAudioFocus(playing: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (playing) {
+            if (hasAudioFocus) return
+            val req = focusRequest ?: return
+            hasAudioFocus = runCatching { am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
+        } else if (hasAudioFocus) {
+            hasAudioFocus = false
+            focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+        }
     }
 
     private fun controller() = (application as? RustifyApp)?.controller
@@ -159,7 +198,8 @@ class PlaybackService : Service() {
             ACTION_PREV -> main.post { controller()?.previous() }
         }
         setPlayingWake(this, state.isPlaying)
-        runCatching { push(state, position, accent, force = true) }
+        // Notification and metadata refresh go to the service worker, not the UI thread.
+        worker.execute { runCatching { push(state, position, accent, force = true) } }
         pendingState = null
         return START_NOT_STICKY
     }
@@ -192,7 +232,7 @@ class PlaybackService : Service() {
         artUrl = url
         artBitmap = null
         ImageLoader.get(url, 512) { bmp ->
-            main.post {
+            worker.execute {
                 if (artUrl == url && bmp != null) {
                     artBitmap = bmp
                     val st = pendingState ?: controller()?.state
@@ -243,8 +283,11 @@ class PlaybackService : Service() {
         return builder.build()
     }
 
+    @Synchronized
     private fun push(state: PlayerState, position: Long, accent: Int, force: Boolean) {
         if (!foregroundStarted) return
+        // Music keeps playing over a short focus loss (TikTok). A permanent loss pauses.
+        syncAudioFocus(state.isPlaying)
         val t = state.track
         val art = artFor(t?.artUrl.orEmpty())
         val key = listOf(
@@ -306,6 +349,8 @@ class PlaybackService : Service() {
                 nm.cancel(NOTIFICATION_ID)
             }
         }
+        runCatching { worker.shutdownNow() }
+        runCatching { syncAudioFocus(false) }
         main.post { controller()?.onServiceStopped(false) }
         super.onDestroy()
     }
@@ -382,7 +427,9 @@ class PlaybackService : Service() {
             pendingAccent = accent
             val svc = instance
             if (svc != null && active) {
-                svc.push(state, positionMs, accent, force = false)
+                // Notification, metadata and art work run on the service worker,
+                // never on the UI thread.
+                svc.worker.execute { runCatching { svc.push(state, positionMs, accent, force = false) } }
             }
         }
 

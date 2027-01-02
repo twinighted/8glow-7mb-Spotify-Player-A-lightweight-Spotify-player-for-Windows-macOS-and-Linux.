@@ -375,8 +375,6 @@ pub struct Settings {
     pub tab_blur_strength: f32,
     /// Start page: home, search, library or settings.
     pub start_page: String,
-    /// Skip splash and engine warm-up on start (off by default).
-    pub quick_startup: bool,
     /// Launcher icon: default or glass.
     pub launcher_icon: String,
     /// Match quiet songs to Spotify's track loudness.
@@ -477,7 +475,6 @@ impl Default for Settings {
             tab_strip_blur: false,
             tab_blur_strength: 0.30,
             start_page: "home".into(),
-            quick_startup: false,
             launcher_icon: "default".into(),
             volume_normalise: false,
             offline_mode: false,
@@ -749,20 +746,26 @@ fn read_capped(path: &Path, limit: usize) -> String {
     }
 }
 
+/// Loads settings from disk. Missing fields use defaults. Unknown keys from
+/// older builds are ignored. A field with a wrong type is skipped on its own
+/// instead of throwing away every other saved setting.
 fn load_settings(files: &Path) -> Settings {
-    let mut settings = Settings::default();
     let path = files.join("settings.json");
-    if let Ok(text) = fs::read_to_string(&path) {
-        match serde_json::from_str::<Settings>(&text) {
-            Ok(mut loaded) => {
-                loaded.sanitize();
-                return loaded;
-            }
-            Err(_) => {
-                let _ = fs::rename(&path, files.join("settings.corrupt.json"));
+    let loaded = fs::read_to_string(&path).ok().and_then(|text| {
+        let source = serde_json::from_str::<Value>(&text).ok()?;
+        let source = source.as_object()?;
+        let mut merged = serde_json::to_value(Settings::default()).ok()?;
+        let dst = merged.as_object_mut()?;
+        for (key, value) in source {
+            let mut trial = dst.clone();
+            trial.insert(key.clone(), value.clone());
+            if serde_json::from_value::<Settings>(Value::Object(trial)).is_ok() {
+                dst.insert(key.clone(), value.clone());
             }
         }
-    }
+        serde_json::from_value::<Settings>(merged).ok()
+    });
+    let mut settings = loaded.unwrap_or_default();
     settings.sanitize();
     settings
 }
@@ -1545,7 +1548,10 @@ fn local_tracks() -> String {
 }
 
 fn settings_get() -> String {
-    with_core(|c| serde_json::to_string(&c.settings).unwrap_or_else(|_| "{}".to_string()))
+    with_core(|c| {
+        let body = serde_json::to_string(&c.settings).unwrap_or_else(|_| "{}".into());
+        format!("{{\"ok\":true,\"settings\":{body}}}")
+    })
 }
 
 fn settings_set(patch_json: &str) -> String {
@@ -2430,7 +2436,7 @@ mod tests {
         assert_eq!(d.rain_style, "classic");
         assert_eq!(d.start_page, "home");
         assert_eq!(d.launcher_icon, "default");
-        assert!(!d.tab_strip_blur && !d.quick_startup);
+        assert!(!d.tab_strip_blur);
         assert!((d.tab_blur_strength - 0.30).abs() < 0.0001);
         assert!(d.pulse_linear);
         assert!(!d.dock_glow);
@@ -2462,7 +2468,6 @@ mod tests {
         v.start_page = "library".into();
         v.launcher_icon = "glass".into();
         v.tab_strip_blur = true;
-        v.quick_startup = true;
         v.sanitize();
         assert_eq!(v.rain_style, "sticky");
         assert_eq!(v.start_page, "library");
@@ -2481,9 +2486,15 @@ mod tests {
 
     #[test]
     fn old_settings_are_ignored_when_loading() {
-        let s: Result<Settings, _> = serde_json::from_str(r##"{"amoled_idle":false,"custom_css":"body{}","outline_opacity":0.2}"##);
-        let s = s.unwrap();
+        let dir = std::env::temp_dir().join(format!("rustify-settings-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        // Legacy keys, a removed Quick startup key and one wrong-typed field must
+        // not throw away the other saved settings.
+        fs::write(dir.join("settings.json"), r##"{"amoled_idle":false,"custom_css":"body{}","quick_startup":true,"glass_opacity":"bad","outline_opacity":0.2}"##).unwrap();
+        let s = load_settings(&dir);
         assert!(!s.amoled_idle);
+        assert!((s.outline_opacity - 0.2).abs() < 0.001);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2582,9 +2593,10 @@ mod tests {
         assert_eq!(res["settings"]["translate_lyrics"], false);
         assert_eq!(res["settings"]["bpm_pulse"], false);
         let got: Value = serde_json::from_str(&settings_get()).unwrap();
-        assert_eq!(got["transparent_glass"], true);
-        assert_eq!(got["translate_lyrics"], false);
-        assert_eq!(got["bpm_pulse"], false);
+        assert_eq!(got["ok"], true);
+        assert_eq!(got["settings"]["transparent_glass"], true);
+        assert_eq!(got["settings"]["translate_lyrics"], false);
+        assert_eq!(got["settings"]["bpm_pulse"], false);
         let defaults = Settings::default();
         assert!(!defaults.transparent_glass);
         assert!(defaults.translate_lyrics);

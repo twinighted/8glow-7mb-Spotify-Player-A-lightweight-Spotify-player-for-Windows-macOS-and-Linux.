@@ -909,10 +909,17 @@ pub fn set_repeat(mode: &str) -> String {
 
 /// Turns Spotify track loudness matching on or off for the running player.
 pub fn set_normalize(on: bool) -> String {
-    with_player(|p| {
-        p.normalize(if on { Some(VolumeLevel::Normal) } else { None });
-        Ok(())
-    })
+    // Before the first play there is no player yet. The stored setting is
+    // applied when the player is created, so this call is a successful no-op.
+    let Some(engine) = ENGINE.get() else {
+        return json!({ "ok": true }).to_string();
+    };
+    let inner = lock_inner(engine);
+    let Some(player) = inner.player.as_ref() else {
+        return json!({ "ok": true }).to_string();
+    };
+    player.normalize(if on { Some(VolumeLevel::Normal) } else { None });
+    json!({ "ok": true }).to_string()
 }
 
 /// Lightweight playback levels for fast visual ticks: tempo, beat phase and

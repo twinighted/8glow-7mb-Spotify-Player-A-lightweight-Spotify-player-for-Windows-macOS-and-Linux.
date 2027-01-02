@@ -391,6 +391,7 @@ object BpmPulse {
         if (!active) {
             active = true
             isRunning = true
+        GlassMotion.onSettingsChanged()
             locked = false
             lastBeatIndex = Long.MIN_VALUE
             lastTickAtMs = 0L
@@ -532,6 +533,7 @@ object BpmPulse {
         runCatching { BeatHaptic.cancel() }
         active = false
         isRunning = false
+        GlassMotion.onSettingsChanged()
         value = 0f
         bass = 0f
         mid = 0f

@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.9 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.10 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.10",
+            summary = "Stability and battery fix round: paused screens no longer stall the main thread, effects stop drawing while paused, silent playback recovers or pauses, music keeps playing over TikTok, old settings load again, Quick startup is removed, and double tap on the cover likes or unlikes the song. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The look stays the same. Double tap on the full player cover and on the mini player cover now likes or unlikes the song with a short heart confirmation, and a double tap never seeks. The Quick startup switch is removed from App & startup. Every other screen, button and effect keeps its existing design."),
+                m("stability", 98, "Idle glass motion no longer redraws the app while playback is paused, and frosted glass capture no longer runs into itself or allocates a new bitmap each time. Audio device checks run off the main thread. When playing produces no audible progress for about one second, the audio path opens again at the current position, and if it stays silent the app pauses at the real position and writes the reason to the log. Audio focus now obeys only a permanent loss, so music keeps playing over TikTok and other short focus changes."),
+                m("interconnectivity", 86, "Cold start settings load works again: settingsGet returns a proper reply and old settings files load even when a removed key or one wrong-typed field is present. Normalize no longer fails before the first song. The app version is 0.2.9.10 with versionCode 20910."),
+                m("performance", 97, "Paused settings and player screens draw no idle frames and stop the frosted glass redraw loop that caused long freezes and heavy garbage collection. The shared frosted backdrop reuses one bitmap. Music keeps playing without a new setting, and the progress bar follows the real audio clock instead of running ahead when the output is silent.")
+            ),
+            knownIssues = listOf(
+                "Frame rate, CPU, memory and the double tap like gesture on a phone need a check on real hardware. Host checks and the app build only cover the code paths."
+            )
+        ),
         Release(
             version = "0.2.9.9",
             summary = "Visual polish round: the full player cover and title morph into the mini player and back, the like star is removed from the player, the dock glow is one continuous rim around the whole dock, and small spacing fixes are included. Clean edition only.",

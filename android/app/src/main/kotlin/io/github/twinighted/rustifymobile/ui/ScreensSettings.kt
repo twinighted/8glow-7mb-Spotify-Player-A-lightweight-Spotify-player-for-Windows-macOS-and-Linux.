@@ -415,11 +415,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             })
         }
         startup.addView(wrapChipRow(startRow))
-        startup.addView(switchRow(
-            "Quick startup",
-            "Off by default. Skips the splash screen and the engine warm-up so the app opens faster. Warning: the intro is skipped and the first song may take a moment longer to start.",
-            s.quickStartup
-        ) { on -> AppState.update(JSONObject().put("quick_startup", on)) })
         addCard(startup)
 
         // ---- Animations ----
@@ -558,24 +553,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "Restores the last playing song, its queue and the playback position, paused, when the app opens again. Off by default.",
             s.resumeLast
         ) { on -> AppState.update(JSONObject().put("resume_last", on)) })
-        playback.addView(switchRow(
-            "Double tap to seek",
-            "Off by default. Double tap the left or right side of the full player cover to jump back or forward the chosen number of seconds. A small label shows how far you jumped.",
-            s.doubleTapSeek
-        ) { on -> AppState.update(JSONObject().put("double_tap_seek", on)) })
-        if (s.doubleTapSeek) {
-            playback.addView(labelRow(
-                "Double tap seconds",
-                "How far a double tap on the cover jumps back or forward."
-            ))
-            val secRow = ArrayList<GlassButton>()
-            for (sec in listOf(5, 10, 15, 30)) {
-                secRow.add(chipButton("$sec s", s.doubleTapSeekSeconds == sec) {
-                    AppState.update(JSONObject().put("double_tap_seek_seconds", sec))
-                })
-            }
-            playback.addView(chipRow(secRow))
-        }
         playback.addView(switchRow(
             "Pause when headphones unplug",
             "Stops the music when headphones or earbuds disconnect, and resumes when wired headphones plug back in. Bluetooth reconnection does not auto-resume because it would need Bluetooth permission. On by default.",
@@ -1890,7 +1867,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                 t.contains("petals") || t.contains("bass-driven") ||
                 t.contains("beat-bouncing") || t.contains("play/pause fade") ||
                 t.contains("cover-colour drift") || t.contains("thumbnail outline") ||
-                t.contains("lyrics pulse") || t.contains("quick startup") ||
+                t.contains("lyrics pulse") ||
                 t.contains("volume normalise") -> Impact("High", Color.parseColor("#EF4444"))
             // Medium: network, storage, playback behaviour and account features.
             t.contains("discord") || t.contains("rich presence") || t.contains("share playing") ||

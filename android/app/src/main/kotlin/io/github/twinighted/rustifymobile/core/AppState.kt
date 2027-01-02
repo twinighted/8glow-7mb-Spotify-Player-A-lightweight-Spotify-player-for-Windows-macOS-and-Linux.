@@ -124,7 +124,6 @@ object AppState {
         tabStripBlur = o.optBoolean("tab_strip_blur", false),
         tabBlurStrength = o.optDouble("tab_blur_strength", 0.30).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.30f },
         startPage = o.optString("start_page", "home").let { if (it == "search" || it == "library" || it == "settings") it else "home" },
-        quickStartup = o.optBoolean("quick_startup", false),
         launcherIcon = o.optString("launcher_icon", "default").let { if (it == "glass") "glass" else "default" },
         volumeNormalise = o.optBoolean("volume_normalise", false),
         offlineMode = o.optBoolean("offline_mode", false),
@@ -151,9 +150,11 @@ object AppState {
 
     fun loadFromCore() {
         val res = Core.settingsGet()
-        if (res.optBoolean("ok", true) && res.has("amoled_idle")) {
-            rawSettings = JSONObject(res.toString())
-            settings = parse(res)
+        if (!res.optBoolean("ok", false)) return
+        val obj = res.optJSONObject("settings") ?: res
+        if (obj.has("amoled_idle") || obj.length() > 0) {
+            rawSettings = JSONObject(obj.toString())
+            settings = parse(rawSettings)
         }
     }
 

@@ -23,6 +23,8 @@ object GlassMotion {
 
     private val targets = WeakHashMap<View, Boolean>()
     private var foreground = false
+    @Volatile
+    private var playing = false
     private var posted = false
     private var lastFrameNs = 0L
     private var lastTickNs = 0L
@@ -41,7 +43,9 @@ object GlassMotion {
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!active()) {
+            // Idle glass motion runs only while music plays. A paused app keeps the
+            // exact same still look and draws no idle frames.
+            if (!idleActive()) {
                 posted = false
                 return
             }
@@ -61,6 +65,17 @@ object GlassMotion {
 
     private fun active(): Boolean = foreground && RenderGate.screenOn && AppState.settings.animations
 
+    private fun idleActive(): Boolean = active() && playing
+
+    /** Main thread: playback starts or stops, independent of the pulse switches. */
+    fun setPlaying(on: Boolean) {
+        if (playing == on) return
+        playing = on
+        sync()
+        if (!on) notifyStopped()
+        else invalidateTargets()
+    }
+
     /** Main thread: called from onResume/onPause/onStop and settings changes. */
     fun setForeground(on: Boolean) {
         foreground = on
@@ -77,7 +92,7 @@ object GlassMotion {
     fun onSettingsChanged() {
         sync()
         if (!active()) notifyStopped()
-        invalidateTargets()
+        if (idleActive()) invalidateTargets()
     }
 
     private fun notifyStopped() {
@@ -86,7 +101,7 @@ object GlassMotion {
     }
 
     private fun sync() {
-        if (active()) {
+        if (idleActive()) {
             if (!posted) {
                 posted = true
                 lastFrameNs = 0L
@@ -110,6 +125,7 @@ object GlassMotion {
     private val visibleRects = android.graphics.Rect()
 
     private fun invalidateTargets() {
+        if (!idleActive()) return
         synchronized(targets) {
             for (v in targets.keys) {
                 if (v is MotionAware && !v.needsIdleFrame()) continue
@@ -134,5 +150,7 @@ object GlassMotion {
     /** Scales a base duration by the speed setting (2x speed = half duration). */
     fun duration(ms: Long): Long = (ms / speed()).toLong().coerceAtLeast(16L)
 
-    private const val TICK_NS = 32_000_000L
+    // 64 ms = about 16 updates per second. Slow sheen and breathing look the same
+    // and halve the redraw work while music plays.
+    private const val TICK_NS = 64_000_000L
 }

@@ -187,7 +187,7 @@ class FullPlayer(
     private var lastElapsedSec = -1L
     private var lastRemainingSec = -1L
 
-    // Double tap to seek on the cover (off by default in Settings > Playback).
+    // Double tap on the cover likes or unlikes the song; it never seeks.
     private var lastCoverTapMs = 0L
     private var lastCoverTapX = 0f
     private var lastCoverTapY = 0f
@@ -196,6 +196,16 @@ class FullPlayer(
         gravity = Gravity.CENTER
     }
     private val hideSeekHint = Runnable { seekHint.visibility = View.GONE }
+
+    // Cheap heart confirmation shown after a double tap on the cover.
+    private val likeHint = TextView(context).apply {
+        text = "♥"
+        setTextColor(Color.WHITE)
+        textSize = 34f
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+    }
+    private val hideLikeHint = Runnable { likeHint.visibility = View.GONE }
 
     // Swipe state: 1:1 drag with no jump at touch down.
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -286,6 +296,7 @@ class FullPlayer(
         val lpHint = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START)
         lpHint.leftMargin = (14f * dm).toInt()
         coverHost.addView(seekHint, lpHint)
+        coverHost.addView(likeHint, FrameLayout.LayoutParams((72f * dm).toInt().coerceAtLeast(1), (72f * dm).toInt().coerceAtLeast(1), Gravity.CENTER))
         coverHost.addView(bcClose, FrameLayout.LayoutParams((48f * dm).toInt(), (48f * dm).toInt(), Gravity.TOP or Gravity.START).apply {
             leftMargin = (10f * dm).toInt()
             topMargin = (8f * dm).toInt()
@@ -1840,31 +1851,20 @@ class FullPlayer(
         backdrop.alpha = 1f
     }
 
-    /** Jumps back on the left half or forward on the right half; shows a small label on that side. */
-    private fun performDoubleTapSeek(tapX: Float) {
-        val sec = AppState.settings.doubleTapSeekSeconds.coerceIn(5, 30)
-        val dur = controller.state.track?.durationMs ?: 0L
-        val cur = controller.positionMs()
-        val forward = tapX >= width / 2f
-        val step = sec * 1000L
-        val target = if (forward) {
-            if (dur > 0) (cur + step).coerceAtMost(dur) else cur + step
-        } else {
-            (cur - step).coerceAtLeast(0L)
+    /** Double tap on the cover likes or unlikes the song; it never seeks. */
+    private fun toggleLikeFromCover() {
+        val track = controller.state.track ?: return
+        controller.toggleLike(track) { liked ->
+            likeHint.text = if (liked) "♥" else "♡"
+            likeHint.visibility = View.VISIBLE
+            likeHint.alpha = 1f
+            likeHint.scaleX = 0.85f
+            likeHint.scaleY = 0.85f
+            likeHint.animate().cancel()
+            likeHint.animate().scaleX(1.08f).scaleY(1.08f).alpha(1f).setDuration(90L).start()
+            mainHandler.removeCallbacks(hideLikeHint)
+            mainHandler.postDelayed(hideLikeHint, 480L)
         }
-        if (target == cur) return
-        controller.seekTo(target)
-        val lp = seekHint.layoutParams as? FrameLayout.LayoutParams ?: return
-        lp.gravity = Gravity.CENTER_VERTICAL or if (forward) Gravity.END else Gravity.START
-        lp.leftMargin = (14f * dm).toInt()
-        lp.rightMargin = (14f * dm).toInt()
-        seekHint.layoutParams = lp
-        seekHint.text = if (forward) "+$sec s" else "−$sec s"
-        seekHint.visibility = View.VISIBLE
-        seekHint.animate().cancel()
-        seekHint.alpha = 1f
-        mainHandler.removeCallbacks(hideSeekHint)
-        mainHandler.postDelayed(hideSeekHint, 750L)
     }
 
     /** Re-applies the Settings text size to the player's labels. */
@@ -1887,14 +1887,14 @@ class FullPlayer(
                 draggingDown = false
                 horizontalDrag = false
                 downInArt = touchInCoverArt(ev)
-                if (downInArt && AppState.settings.doubleTapSeek) {
+                if (downInArt) {
                     val now = SystemClock.uptimeMillis()
                     if (now - lastCoverTapMs <= 320L &&
                         Math.abs(ev.x - lastCoverTapX) < 90f * dm &&
                         Math.abs(ev.y - lastCoverTapY) < 90f * dm) {
                         lastCoverTapMs = 0L
                         tracking = false
-                        performDoubleTapSeek(ev.x)
+                        toggleLikeFromCover()
                         return true
                     }
                     lastCoverTapMs = now

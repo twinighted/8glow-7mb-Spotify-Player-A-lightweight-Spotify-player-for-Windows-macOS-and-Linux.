@@ -523,8 +523,8 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             .put("browser_user_agent", "Rustify Mobile")
             .put("browser_version", CLIENT_VERSION)
             .put("client_version", CLIENT_VERSION)
-            .put("client_build_number", 20909)
-            .put("native_build_number", 20909)
+            .put("client_build_number", 20910)
+            .put("native_build_number", 20910)
             .put("release_channel", "unknown")
         val data = JSONObject()
             .put("token", tokenField)
@@ -1113,7 +1113,7 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         const val PORT = 443
         const val PATH = "/?v=10&encoding=json"
         const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        const val CLIENT_VERSION = "0.2.9.9"
+        const val CLIENT_VERSION = "0.2.9.10"
 
         const val OP_DISPATCH = 0
         const val OP_HEARTBEAT = 1

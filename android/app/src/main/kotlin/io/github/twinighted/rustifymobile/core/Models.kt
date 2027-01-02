@@ -242,7 +242,6 @@ data class Settings(
     /** Page opened first: home, search, library or settings. */
     val startPage: String = "home",
     /** Skip the splash and engine warm-up on app start (off by default). */
-    val quickStartup: Boolean = false,
     /** Launcher icon style: default or glass. */
     val launcherIcon: String = "default",
     val volumeNormalise: Boolean = false,

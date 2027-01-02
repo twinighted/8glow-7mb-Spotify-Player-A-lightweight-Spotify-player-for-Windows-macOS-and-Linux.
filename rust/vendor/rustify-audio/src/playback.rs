@@ -188,6 +188,8 @@ struct FullInner {
     volume: Arc<AtomicU32>,
     gain: Arc<AtomicU32>,
     eq: Arc<EqShared>,
+    /// Counts output callbacks that carried non-zero samples (audible sound).
+    sound: Arc<AtomicU64>,
 }
 
 /// Fixed-capacity ring for decoded samples. Reading never shifts the rest of
@@ -633,6 +635,8 @@ struct StreamShared {
     volume: AtomicU32,
     gain: AtomicU32,
     eq: Arc<EqShared>,
+    /// Counts output callbacks that carried non-zero samples (audible sound).
+    sound: AtomicU64,
 }
 
 struct StreamInner {
@@ -1273,6 +1277,8 @@ impl Player {
         let volume = Arc::new(AtomicU32::new(amplitude(initial_volume).to_bits()));
         let gain = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let heard = Arc::new(Mutex::new(Heard::default()));
+        let sound = Arc::new(AtomicU64::new(0));
+        let sound_serial = sound.clone();
         let pos = position.clone();
         let ears = heard.clone();
         let plying = playing.clone();
@@ -1340,6 +1346,8 @@ impl Player {
             if played < frames {
                 splice.cut();
                 splice.silence(&mut output[played * out_ch..]);
+            } else if output[..played * out_ch].iter().any(|s| *s != 0.0) {
+                sound_serial.fetch_add(1, Ordering::Relaxed);
             }
             next = frame;
             pos.store(frame, Ordering::Relaxed);
@@ -1361,6 +1369,7 @@ impl Player {
                 volume,
                 gain,
                 eq,
+                sound,
             }),
             lost,
         })
@@ -1446,6 +1455,7 @@ impl Player {
             volume: AtomicU32::new(amplitude(initial_volume).to_bits()),
             gain: AtomicU32::new(0.0f32.to_bits()),
             eq,
+            sound: AtomicU64::new(0),
         });
         let sh = shared.clone();
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
@@ -1490,6 +1500,9 @@ impl Player {
                 fade = 0.;
             }
             let count = mix.fill(&mut output[..wanted * out_ch], &mut blender);
+            if output[..count].iter().any(|s| *s != 0.0) {
+                sh.sound.fetch_add(1, Ordering::Relaxed);
+            }
             let mut join = std::mem::replace(&mut edits, mix.edits) != mix.edits;
             // A handover publishes the incoming position and overlap together.
             if let Ok(mut heard) = sh.heard.try_lock() {
@@ -1791,6 +1804,14 @@ impl Player {
         match &self.inner {
             PlayerInner::Stream(s) => s.shared.mix.lock().ok().map(|mix| mix.shown().timing_handle()),
             PlayerInner::Full(_) => None,
+        }
+    }
+
+    /// Number of output callbacks that carried audible (non-zero) samples.
+    pub fn audible_serial(&self) -> u64 {
+        match &self.inner {
+            PlayerInner::Full(f) => f.sound.load(Ordering::Relaxed),
+            PlayerInner::Stream(s) => s.shared.sound.load(Ordering::Relaxed),
         }
     }
 
