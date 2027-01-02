@@ -285,6 +285,13 @@ object SpyLogger {
                     frameTimes.clear()
                     frameWindowBuckets.clear()
                 }
+                synchronized(perfLock) {
+                    glowFrameCount = 0L; glowTotalNs = 0L; glowMaxNs = 0L; glowOutlineTotal = 0L
+                    glowPendingNs = 0L; glowPendingOutlines = 0; glowFrameToken = -1L
+                    glassCardCount = 0L; glassTotalNs = 0L; glassMaxNs = 0L
+                    tabBlurCount = 0L; tabBlurTotalNs = 0L; tabBlurMaxNs = 0L
+                    lastVfxWindowLogAt = 0L
+                }
                 if (!playbackActive) stopSampler()
             }
         }
