@@ -511,7 +511,7 @@ object SpyLogger {
         val delta = now - lastTapAt
         val sameTarget = lastTapTarget == target
         tapsTotal++
-        if (sameTarget && delta < 120L) {
+        if (sameTarget && delta < 80L) {
             rageTapCount++
             event("UI", "rage_tap count=$rageTapCount deltaMs=$delta screen=${currentScreen ?: "?"} target=$target")
         } else if (sameTarget && delta < 320L) {

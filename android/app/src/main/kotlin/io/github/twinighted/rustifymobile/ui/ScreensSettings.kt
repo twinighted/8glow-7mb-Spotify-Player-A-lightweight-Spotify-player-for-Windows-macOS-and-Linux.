@@ -57,7 +57,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var spyTotalView: TextView? = null
     private val spyRefreshTick = object : Runnable {
         override fun run() {
-            if (!isVisible) return
+            if (!isVisible || !isAttachedToWindow) return
             refreshSpyCard()
             mainHandler.postDelayed(this, 2500L)
         }
@@ -68,6 +68,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     }
 
     override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(spyRefreshTick)
         AppState.removeListener(listener)
         if (discordListenerBound) {
             DiscordGatewayPresence.setStatusListener(null)
