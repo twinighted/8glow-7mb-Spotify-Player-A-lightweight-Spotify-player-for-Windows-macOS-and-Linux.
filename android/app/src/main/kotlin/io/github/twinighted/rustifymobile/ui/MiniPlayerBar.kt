@@ -433,6 +433,8 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.drawRoundRect(drawPill.left + 1.4f * dm, drawPill.top + 1.4f * dm, drawPill.right - 1.4f * dm, drawPill.bottom - 1.4f * dm, (r - 1.4f * dm).coerceAtLeast(0f), (r - 1.4f * dm).coerceAtLeast(0f), rim)
         }
 
+        // Optional moving song-colour light along the mini player outline.
+        DockGlow.draw(canvas, drawPill, r, dm, accent, this, 1)
         if (pressed) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
             canvas.drawRoundRect(drawPill, r, r, fill)
@@ -544,6 +546,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         super.onAttachedToWindow()
         BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
         BpmPulse.registerLevel(this) { AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
+        BpmPulse.registerGlow(this) { AppState.settings.animations && AppState.settings.dockGlow }
         EffectSurfaces.register(this)
     }
 
@@ -551,6 +554,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         pendingOpen?.let { tapHandler.removeCallbacks(it) }
         pendingOpen = null
         BpmPulse.unregister(this)
+        BpmPulse.unregisterGlow(this)
         EffectSurfaces.unregister(this)
         snapshot?.let { if (!it.isRecycled) it.recycle() }
         snapshot = null

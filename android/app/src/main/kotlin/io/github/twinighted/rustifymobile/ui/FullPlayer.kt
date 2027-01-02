@@ -138,6 +138,17 @@ class FullPlayer(
     private val transportRow = LinearLayout(context)
     private val volumeRow = LinearLayout(context)
     private val timesRow = LinearLayout(context)
+    private val normalControls = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
+    private val controlPanel = GlassCard(context).apply {
+        cornerDp = 22f
+        glowStrength = 0.65f
+        frosted = true
+        clipChildren = false
+    }
 
     private val sheetScrim = FrameLayout(context)
     private val sheetCard = GlassCard(context).apply {
@@ -379,7 +390,7 @@ class FullPlayer(
         seek.onSeek = { ms -> controller.seekTo(ms) }
         val lpSeek = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (42f * dm).toInt())
         lpSeek.topMargin = (2f * dm).toInt()
-        content.addView(seek, lpSeek)
+        normalControls.addView(seek, lpSeek)
         timesRow.orientation = LinearLayout.HORIZONTAL
         elapsedView.gravity = Gravity.START
         remainingView.gravity = Gravity.END
@@ -391,12 +402,12 @@ class FullPlayer(
         timesRow.addView(remainingView, lpRemaining)
         val lpTimes = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpTimes.topMargin = (-4f * dm).toInt().coerceAtLeast((-10f * dm).toInt())
-        content.addView(timesRow, lpTimes)
+        normalControls.addView(timesRow, lpTimes)
 
         val lpNotice = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpNotice.gravity = Gravity.CENTER_HORIZONTAL
         lpNotice.topMargin = (2f * dm).toInt()
-        content.addView(noticeView, lpNotice)
+        normalControls.addView(noticeView, lpNotice)
 
         // Balanced transport row: previous, large play/pause, next.
         transportRow.orientation = LinearLayout.HORIZONTAL
@@ -421,7 +432,13 @@ class FullPlayer(
         val lpTransport = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (82f * dm).toInt())
         lpTransport.gravity = Gravity.CENTER_HORIZONTAL
         lpTransport.topMargin = (6f * dm).toInt()
-        content.addView(transportRow, lpTransport)
+        normalControls.addView(transportRow, lpTransport)
+        val panelPad = (10f * dm).toInt()
+        controlPanel.setPadding(panelPad, (6f * dm).toInt(), panelPad, (4f * dm).toInt())
+        controlPanel.addView(normalControls, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        val lpPanel = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lpPanel.topMargin = (2f * dm).toInt()
+        content.addView(controlPanel, lpPanel)
 
         // BitChord transport: plain white previous, play/pause, next, with an optional glass circle.
         bcTransportRow.orientation = LinearLayout.HORIZONTAL
@@ -805,6 +822,7 @@ class FullPlayer(
         noteRow.visibility = if (bc) View.VISIBLE else View.GONE
         actionRow.visibility = if (bc) View.GONE else View.VISIBLE
         transportRow.visibility = if (bc) View.GONE else View.VISIBLE
+        applyControlPanelStyle(bc, sheetOpen && activePanel == "lyrics")
         bcTransportRow.visibility = if (bc) View.VISIBLE else View.GONE
         bcBottomRow.visibility = if (bc) View.VISIBLE else View.GONE
         bcClose.visibility = if (bc) View.VISIBLE else View.GONE
@@ -936,11 +954,46 @@ class FullPlayer(
         }
     }
 
+    /** Keeps normal progress and transport in the glass panel, while BitChord keeps them plain. */
+    private fun applyControlPanelStyle(bc: Boolean, lyricsHidden: Boolean = false) {
+        controlPanel.drawGlassBackground = !bc
+        (controlPanel.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            val m = if (bc) 0 else (2f * dm).toInt()
+            if (lp.topMargin != m) {
+                lp.topMargin = m
+                controlPanel.layoutParams = lp
+            }
+        }
+        val ph = (10f * dm).toInt()
+        controlPanel.setPadding(if (bc) 0 else ph, if (bc) 0 else (6f * dm).toInt(), if (bc) 0 else ph, if (bc) 0 else (4f * dm).toInt())
+        controlPanel.visibility = if (lyricsHidden) View.INVISIBLE else View.VISIBLE
+        controlPanel.invalidate()
+    }
+
+    /** Draws the player backdrop into a glass-card snapshot canvas, including open/close fade. */
+    fun drawBackdropForGlass(canvas: Canvas) {
+        val a = backdrop.alpha
+        if (a <= 0.01f) return
+        runCatching {
+            val save = canvas.save()
+            canvas.translate(backdrop.translationX, backdrop.translationY)
+            if (a < 0.999f) {
+                val layer = canvas.saveLayerAlpha(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), (a * 255f).toInt().coerceIn(0, 255))
+                backdrop.draw(canvas)
+                canvas.restoreToCount(layer)
+            } else {
+                backdrop.draw(canvas)
+            }
+            canvas.restoreToCount(save)
+        }
+    }
+
     /** Restores transport and volume rows after a sheet closes. */
     private fun restoreControlsAfterSheet() {
         volumeRow.visibility = View.VISIBLE
         val bc = AppState.settings.bitchordPlayer
         transportRow.visibility = if (bc) View.GONE else View.VISIBLE
+        applyControlPanelStyle(bc)
         bcTransportRow.visibility = if (bc) View.VISIBLE else View.GONE
         actionRow.visibility = if (bc) View.GONE else View.VISIBLE
         bcBottomRow.visibility = if (bc) View.VISIBLE else View.GONE
@@ -1179,6 +1232,7 @@ class FullPlayer(
         val bc = AppState.settings.bitchordPlayer
         volumeRow.visibility = if (lyrics) View.INVISIBLE else View.VISIBLE
         transportRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.GONE; else -> View.VISIBLE }
+        applyControlPanelStyle(bc, lyrics)
         bcTransportRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.VISIBLE; else -> View.GONE }
         actionRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.GONE; else -> View.VISIBLE }
         bcBottomRow.visibility = when { lyrics -> View.INVISIBLE; bc -> View.VISIBLE; else -> View.GONE }
@@ -1700,6 +1754,7 @@ class FullPlayer(
                 sheetScrim.alpha = 0.24f
                 volumeRow.visibility = View.INVISIBLE
                 transportRow.visibility = View.INVISIBLE
+                applyControlPanelStyle(AppState.settings.bitchordPlayer, lyricsHidden = true)
                 bcTransportRow.visibility = View.INVISIBLE
                 actionRow.visibility = View.INVISIBLE
                 bcBottomRow.visibility = View.INVISIBLE

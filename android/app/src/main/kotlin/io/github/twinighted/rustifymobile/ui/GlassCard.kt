@@ -1,12 +1,17 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.Shader
+import android.os.SystemClock
 import io.github.twinighted.rustifymobile.core.AppState
 
 class GlassCard(context: Context) : android.widget.FrameLayout(context) {
@@ -15,6 +20,11 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     var glowStrength: Float = 0.5f
     /** False hides the glass fill, rim and sheen (used for the transparent lyrics sheet). */
     var drawGlassBackground: Boolean = true
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+    /** True adds a capped blurred backdrop inside this card only (Settings and player controls). */
+    var frosted: Boolean = false
         set(value) {
             if (field != value) { field = value; invalidate() }
         }
@@ -39,6 +49,12 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     private var rimShader: LinearGradient? = null
     private var sheetHighlightShader: LinearGradient? = null
     private var cachedSheetH = 0
+    private val loc = IntArray(2)
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val blurNode = RenderNode("glassCardBlur")
+    private val clipPath = Path()
+    private var blurEffect: RenderEffect? = null
+    private var blurRadiusPx = -1f
 
     init {
         setWillNotDraw(false)
@@ -49,6 +65,45 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
             accent = color
             invalidate()
         }
+    }
+
+    /**
+     * Capped frosted blur behind this card only. It shares one throttled
+     * half-size window backdrop between all cards, uses the tab-bar blur
+     * strength and RenderEffect pattern, and stops when the app is hidden.
+     */
+    private fun drawFrosted(canvas: Canvas, r: Float, dm: Float) {
+        if (!RenderGate.effectsAllowed(this)) return
+        val strength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
+        if (strength <= 0.001f) return
+        val bmp = GlassBackdrop.snapshot(SystemClock.uptimeMillis()) ?: return
+        if (bmp.isRecycled) return
+        val radiusPx = (strength * 14f * dm).coerceAtLeast(0.5f)
+        if (blurRadiusPx != radiusPx) {
+            blurRadiusPx = radiusPx
+            blurEffect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+        }
+        getLocationInWindow(loc)
+        clipPath.reset()
+        clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+        val save = canvas.save()
+        canvas.clipPath(clipPath)
+        blurPaint.alpha = 255
+        val full = RectF(0f, 0f, bmp.width * 2f, bmp.height * 2f)
+        val drew = runCatching {
+            blurNode.setRenderEffect(blurEffect)
+            val rec = blurNode.beginRecording(width, height)
+            rec.translate(-loc[0].toFloat(), -loc[1].toFloat())
+            rec.drawBitmap(bmp, null, full, blurPaint)
+            blurNode.endRecording()
+            canvas.drawRenderNode(blurNode)
+            true
+        }.getOrDefault(false)
+        if (!drew) {
+            canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
+            canvas.drawBitmap(bmp, null, full, blurPaint)
+        }
+        canvas.restoreToCount(save)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -78,6 +133,7 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         }
         val r = cornerDp * dm
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
+        if (frosted) drawFrosted(canvas, r, dm)
         val glass = AppState.settings.glassOpacity
         val outline = Ui.outlineStrength(AppState.settings.outlineOpacity)
         val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
@@ -160,5 +216,37 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
             rim.color = Color.WHITE
         }
+    }
+}
+
+/** Shared throttled half-size window backdrop for frosted GlassCards. Set once by MainActivity. */
+object GlassBackdrop {
+    @Volatile
+    var provider: (() -> Bitmap?)? = null
+    private var cached: Bitmap? = null
+    private var cachedAt = 0L
+    private var windowW = 0
+    private var windowH = 0
+
+    @Synchronized
+    fun noteWindow(w: Int, h: Int) {
+        if (w > 0 && h > 0 && (w != windowW || h != windowH)) {
+            windowW = w
+            windowH = h
+            cached?.let { if (!it.isRecycled) it.recycle() }
+            cached = null
+        }
+    }
+
+    @Synchronized
+    fun snapshot(now: Long): Bitmap? {
+        val cur = cached
+        if (cur != null && !cur.isRecycled && now - cachedAt < 350L) return cur
+        val fresh = runCatching { provider?.invoke() }.getOrNull()
+        if (fresh == null || fresh.isRecycled) return cur?.takeIf { !it.isRecycled }
+        cur?.let { if (!it.isRecycled) it.recycle() }
+        cached = fresh
+        cachedAt = now
+        return fresh
     }
 }

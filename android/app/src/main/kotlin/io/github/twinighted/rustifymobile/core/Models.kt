@@ -176,6 +176,8 @@ data class Settings(
     val pulseLyrics: Boolean = true,
     val pulseAllText: Boolean = false,
     val pulseThumbnail: Boolean = true,
+    /** Soft linear pulse: straight-line rise and fall per beat. On by default. */
+    val pulseLinear: Boolean = true,
     /** Soft haptic tick in time with the beat (on by default, stronger than earlier builds). */
     val pulseHaptic: Boolean = true,
     /** Haptic strength from light (0f) to strong (1f). */
@@ -184,6 +186,12 @@ data class Settings(
     val hapticEverywhere: Boolean = false,
     /** Glass VFX level: \"off\", \"normal\" or \"insane\". */
     val glassVfxMode: String = "normal",
+    /** Moving song-colour glow around the dock, mini player and dock icons. Off by default. */
+    val dockGlow: Boolean = false,
+    /** Moving glow speed from slow (0) to fast (1), default low 0.25. */
+    val dockGlowSpeed: Float = 0.25f,
+    /** Moving glow opacity from clear (0) to strong (1), default 0.5. */
+    val dockGlowOpacity: Float = 0.5f,
     /** Bass-driven art rim and glow. */
     val vfxBassRim: Boolean = true,
     /** Beat-bouncing dock icons. */

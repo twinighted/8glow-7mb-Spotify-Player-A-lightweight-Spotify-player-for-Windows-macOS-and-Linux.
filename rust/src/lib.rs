@@ -296,6 +296,8 @@ pub struct Settings {
     pub pulse_all_text: bool,
     /// Beat pulse on the song thumbnail outline.
     pub pulse_thumbnail: bool,
+    /// Soft linear pulse: straight-line rise and fall per beat (on by default).
+    pub pulse_linear: bool,
     /// Soft haptic tick in time with the beat (on by default).
     pub pulse_haptic: bool,
     /// Haptic strength from light (0.0) to strong (1.0).
@@ -304,6 +306,12 @@ pub struct Settings {
     pub haptic_everywhere: bool,
     /// Glass VFX level: off, normal or insane.
     pub glass_vfx_mode: String,
+    /// Moving song-colour glow around the dock, mini player and dock icons (off by default).
+    pub dock_glow: bool,
+    /// Moving glow speed from slow (0.0) to fast (1.0), default 0.25.
+    pub dock_glow_speed: f32,
+    /// Moving glow opacity (0.0 to 1.0), default 0.5.
+    pub dock_glow_opacity: f32,
     /// Bass-driven art rim and glow.
     pub vfx_bass_rim: bool,
     /// Beat-bouncing dock icons.
@@ -435,10 +443,14 @@ impl Default for Settings {
             pulse_lyrics: true,
             pulse_all_text: false,
             pulse_thumbnail: true,
+            pulse_linear: true,
             pulse_haptic: true,
             haptic_strength: 0.9,
             haptic_everywhere: false,
             glass_vfx_mode: "normal".into(),
+            dock_glow: false,
+            dock_glow_speed: 0.25,
+            dock_glow_opacity: 0.5,
             vfx_bass_rim: true,
             vfx_dock_bounce: true,
             vfx_play_fade: true,
@@ -515,6 +527,14 @@ impl Settings {
             self.tab_blur_strength = 0.30;
         }
         self.tab_blur_strength = self.tab_blur_strength.clamp(0.0, 1.0);
+        if !self.dock_glow_speed.is_finite() {
+            self.dock_glow_speed = 0.25;
+        }
+        self.dock_glow_speed = self.dock_glow_speed.clamp(0.0, 1.0);
+        if !self.dock_glow_opacity.is_finite() {
+            self.dock_glow_opacity = 0.5;
+        }
+        self.dock_glow_opacity = self.dock_glow_opacity.clamp(0.0, 1.0);
         if !matches!(self.double_tap_seek_seconds, 5 | 10 | 15 | 30) {
             self.double_tap_seek_seconds = 10;
         }
@@ -2382,6 +2402,10 @@ mod tests {
     #[test]
     fn settings_defaults_are_safe() {
         let mut s = Settings::default();
+        s.pulse_linear = false;
+        s.sanitize();
+        assert!(!s.pulse_linear);
+        s.pulse_linear = true;
         s.glass_opacity = 9.0;
         s.anim_speed = 99.0;
         s.cache_limit_mb = 0;
@@ -2420,6 +2444,21 @@ mod tests {
         assert_eq!(d.launcher_icon, "default");
         assert!(!d.tab_strip_blur && !d.quick_startup);
         assert!((d.tab_blur_strength - 0.30).abs() < 0.0001);
+        assert!(d.pulse_linear);
+        assert!(!d.dock_glow);
+        assert!((d.dock_glow_speed - 0.25).abs() < 0.0001);
+        assert!((d.dock_glow_opacity - 0.5).abs() < 0.0001);
+        let mut dg = Settings::default();
+        dg.dock_glow_speed = 9.0;
+        dg.dock_glow_opacity = -2.0;
+        dg.sanitize();
+        assert_eq!(dg.dock_glow_speed, 1.0);
+        assert_eq!(dg.dock_glow_opacity, 0.0);
+        dg.dock_glow_speed = f32::NAN;
+        dg.dock_glow_opacity = f32::NAN;
+        dg.sanitize();
+        assert!((dg.dock_glow_speed - 0.25).abs() < 0.0001);
+        assert!((dg.dock_glow_opacity - 0.5).abs() < 0.0001);
         let mut bl = Settings::default();
         bl.tab_blur_strength = 9.0;
         bl.sanitize();

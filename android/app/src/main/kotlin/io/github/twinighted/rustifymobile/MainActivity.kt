@@ -45,6 +45,7 @@ import io.github.twinighted.rustifymobile.core.WrappedStats
 import io.github.twinighted.rustifymobile.ui.BpmPulse
 import io.github.twinighted.rustifymobile.ui.DetailScreen
 import io.github.twinighted.rustifymobile.ui.FullPlayer
+import io.github.twinighted.rustifymobile.ui.GlassBackdrop
 import io.github.twinighted.rustifymobile.ui.GlassButton
 import io.github.twinighted.rustifymobile.ui.GlassCard
 import io.github.twinighted.rustifymobile.ui.GlassMotion
@@ -361,6 +362,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             }
         }
         root.addView(tabBar)
+        GlassBackdrop.provider = { captureGlassWindow() }
 
         player = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
         player.onSheetChanged = { open ->
@@ -453,6 +455,22 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             canvas.translate(-(root.left.toFloat()), -top.toFloat())
             screenBg.draw(canvas)
             contentHost.draw(canvas)
+            bmp
+        }.getOrNull()
+    }
+
+    /** Captures one half-size full-window backdrop shared by frosted glass cards. */
+    private fun captureGlassWindow(): Bitmap? {
+        if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
+        if (!::root.isInitialized || root.width <= 0 || root.height <= 0) return null
+        GlassBackdrop.noteWindow(root.width, root.height)
+        return runCatching {
+            val bmp = Bitmap.createBitmap((root.width + 1) / 2, (root.height + 1) / 2, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.scale(0.5f, 0.5f)
+            canvas.translate(-root.left.toFloat(), -root.top.toFloat())
+            screenBg.draw(canvas)
+            if (::player.isInitialized && player.isOpen) player.drawBackdropForGlass(canvas)
             bmp
         }.getOrNull()
     }
@@ -1004,6 +1022,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val s = controller.state
         val settings = AppState.settings
         val visual = settings.animations && settings.bpmPulse
+        val glowVisual = settings.animations && settings.dockGlow
         val bassVisual = settings.animations && settings.vfxBassRim
         val thumbVisual = settings.animations && settings.pulseThumbnail
         val homeVisual = settings.animations && settings.homeVisualizer
@@ -1024,7 +1043,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             (s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f)
         val levelsNeeded = bassVisual || thumbVisual || homeVisual
         val on = resumed && controller.visible && splash == null && s.isPlaying &&
-            (visual || levelsNeeded || haptic) && (validBpm || levelsNeeded)
+            (visual || glowVisual || levelsNeeded || haptic) && (validBpm || levelsNeeded || glowVisual)
         if (on) {
             BpmPulse.start(
                 if (validBpm) s.bpm else 0f,

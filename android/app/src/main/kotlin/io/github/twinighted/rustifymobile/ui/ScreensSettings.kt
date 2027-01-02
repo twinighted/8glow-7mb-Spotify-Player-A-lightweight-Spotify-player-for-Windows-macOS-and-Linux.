@@ -465,6 +465,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             s.bpmPulse
         ) { on -> AppState.update(JSONObject().put("bpm_pulse", on)) })
         anim.addView(switchRow(
+            "Soft linear pulse",
+            "On by default. The pulse rises and falls in a straight line with no bounce, spring or extra overshoot. Off brings back the older curved pulse style with the same beat timing and haptics.",
+            s.pulseLinear
+        ) { on -> AppState.update(JSONObject().put("pulse_linear", on)) })
+        anim.addView(switchRow(
             "Accurate pulses",
             "On by default. The app scans each song once on first play and saves a small timing map with its beats, strong kicks, bass hits, drops and quiet parts. The pulse follows that map and the beat clock, with the live bass, mid and treble levels on top. Off uses the simpler live equaliser path with the first stable tempo.",
             s.accuratePulses
@@ -642,6 +647,31 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             "The selected bottom tab gets a soft song-colour glow in time with the beat. Icons stay still. Off keeps the dock glow steady.",
             s.vfxDockBounce
         ) { on -> AppState.update(JSONObject().put("vfx_dock_bounce", on)) })
+        vfx.addView(switchRow(
+            "Dock glow",
+            "Off by default. A soft band of light moves slowly around the bottom dock, the mini player and the dock icon outlines, using colours from the song's cover art. Colours blend when the track changes. It pauses when the app is hidden, in the background or the screen is off, and does not run when no song plays. It costs some frames on low-end phones. Battery saver halves the speed automatically.",
+            s.dockGlow
+        ) { on -> AppState.update(JSONObject().put("dock_glow", on)) })
+        vfx.addView(explainedSlider(
+            title = "Dock glow speed",
+            subtitle = "Sets how fast the light travels around the dock, mini player and dock icon outlines. Low is slow and calm; high moves faster and costs more frames on low-end phones. Battery saver halves the speed automatically.",
+            fraction = s.dockGlowSpeed.coerceIn(0f, 1f),
+            valueText = "${(s.dockGlowSpeed.coerceIn(0f, 1f) * 100f).roundToInt()}",
+            contentDescription = "Dock glow speed",
+            valueFor = { f -> (f.coerceIn(0f, 1f) * 100f).roundToInt().toString() }
+        ) { fraction ->
+            AppState.update(JSONObject().put("dock_glow_speed", fraction.coerceIn(0f, 1f).toDouble()))
+        })
+        vfx.addView(explainedSlider(
+            title = "Dock glow opacity",
+            subtitle = "Sets how bright the moving glow looks. Low stays faint; high makes the light stronger on the dock, mini player and dock icon outlines.",
+            fraction = s.dockGlowOpacity.coerceIn(0f, 1f),
+            valueText = "${(s.dockGlowOpacity.coerceIn(0f, 1f) * 100f).roundToInt()}",
+            contentDescription = "Dock glow opacity",
+            valueFor = { f -> (f.coerceIn(0f, 1f) * 100f).roundToInt().toString() }
+        ) { fraction ->
+            AppState.update(JSONObject().put("dock_glow_opacity", fraction.coerceIn(0f, 1f).toDouble()))
+        })
         vfx.addView(switchRow(
             "Soft play/pause fade",
             "The play and pause symbol fades and scales softly when playback changes, instead of switching hard.",
@@ -1787,6 +1817,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val c = GlassCard(context).apply {
             cornerDp = 26f
             accent = accent
+            frosted = true
         }
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1827,6 +1858,17 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     /** Plain impact label shown next to every setting title: Low, Medium, High or Massive. */
     private fun impactFor(title: String): Impact {
         val t = title.lowercase()
+        if (t.contains("soft linear pulse") || t.contains("dock glow opacity")) {
+            return Impact("Low", Color.parseColor("#34D399"))
+        }
+        if (t.contains("dock glow")) {
+            val sp = AppState.settings.dockGlowSpeed.coerceIn(0f, 1f)
+            return when {
+                sp >= 0.75f -> Impact("High", Color.parseColor("#EF4444"))
+                sp >= 0.5f -> Impact("Medium", Color.parseColor("#FB923C"))
+                else -> Impact("Low", Color.parseColor("#34D399"))
+            }
+        }
         return when {
             // Massive: heavy frame work, battery warning shown in red.
             t.contains("shader effects") || t.contains("weather effects") ||

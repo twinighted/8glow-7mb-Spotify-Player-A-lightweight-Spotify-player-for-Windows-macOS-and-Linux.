@@ -20,10 +20,11 @@ import kotlin.math.pow
  * stays locked after seeks, pauses, tempo changes and long sessions.
  *
  * Pulse systems (written from scratch in 0.2.9.3):
- * - Normal pulse: beat filler off. The visual pulse peaks on the same real beats
- *   the haptic engine ticks on (every other beat), with a smooth wide rise and
- *   fall. It follows the saved timing map when Accurate pulses is on, or a simple
- *   live tempo and equaliser path when Accurate pulses is off.
+ * - Normal pulse: beat filler off. Soft linear mode (default) pulses once per
+ *   beat with a straight-line rise and fall. The old style peaks on the same
+ *   real beats the haptic engine ticks on (every other beat) with a curved wide
+ *   swell. Both follow the saved timing map when Accurate pulses is on, or a
+ *   simple live tempo and equaliser path when Accurate pulses is off.
  * - Filler pulse: beat filler on. The normal haptic engine stays the same and
  *   adds lighter ticks on the beats between the real ticks. The filler visual
  *   pulse peaks on every beat, softer on the filled beats, and lifts on real
@@ -36,6 +37,7 @@ import kotlin.math.pow
 object BpmPulse {
     private val targets = WeakHashMap<View, () -> Boolean>()
     private val levelTargets = WeakHashMap<View, () -> Boolean>()
+    private val glowTargets = WeakHashMap<View, () -> Boolean>()
     private val alwaysOn: () -> Boolean = { true }
     private val textTargets = WeakHashMap<View, Boolean>()
     private val visibleRects = android.graphics.Rect()
@@ -166,6 +168,7 @@ object BpmPulse {
                 invalidateTargets()
             }
             if (levelsChanged) invalidateLevelTargets()
+            if (s.animations && s.dockGlow) invalidateGlowTargets()
             fireBeatIfNeeded(position)
             if (filler) fireFillerHapticsIfNeeded(position)
             choreographer.postFrameCallback(this)
@@ -309,6 +312,16 @@ object BpmPulse {
     fun unregister(view: View) {
         synchronized(targets) { targets.remove(view) }
         synchronized(levelTargets) { levelTargets.remove(view) }
+        synchronized(glowTargets) { glowTargets.remove(view) }
+    }
+
+    /** Registers a view that redraws every beat-clock frame while the moving dock glow is on. */
+    fun registerGlow(view: View, gate: (() -> Boolean)? = null) {
+        synchronized(glowTargets) { glowTargets[view] = gate ?: alwaysOn }
+    }
+
+    fun unregisterGlow(view: View) {
+        synchronized(glowTargets) { glowTargets.remove(view) }
     }
 
     /** Registers a view that also redraws on bass/mid/treble changes (thumbnail, rim, visualizer). */
@@ -547,6 +560,17 @@ object BpmPulse {
         }
         invalidateTargets(forceAll = true)
         invalidateLevelTargets()
+        invalidateGlowTargets(forceAll = true)
+    }
+
+    private fun invalidateGlowTargets(forceAll: Boolean = false) {
+        synchronized(glowTargets) {
+            for ((v, gate) in glowTargets) {
+                if (!forceAll && !gate()) continue
+                if (!forceAll && !RenderGate.canAnimate(v)) continue
+                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+            }
+        }
     }
 
     private fun invalidateLevelTargets() {
@@ -601,6 +625,13 @@ object BpmPulse {
 
     /** Shapes the wave: slow songs get calm wide pulses, fast songs tight ones. */
     private fun shaped(phase: Double, bpm: Float): Float {
+        // Soft linear pulse: one straight ramp down and up per cycle, peak on the
+        // beat. No cosine, power, spring or overshoot, so it is also cheaper.
+        if (AppState.settings.pulseLinear) {
+            val p = phase.coerceIn(0.0, 1.0)
+            val tri = minOf(p, 1.0 - p)
+            return (1.0 - 2.0 * tri).toFloat().coerceIn(0f, 1f)
+        }
         val base = wave(phase)
         if (bpm != shapeBpm) {
             shapeBpm = bpm
@@ -618,15 +649,18 @@ object BpmPulse {
 
     // ---- Normal pulse (beat filler off) ----
 
-    /** Normal pulse with the saved map: peaks only on the real beats the haptic engine ticks on. */
+    /** Normal pulse with the saved map: one per beat in linear mode, every other beat in old style. */
     private fun pulseNormalMap(positionMs: Long): Float {
         val m = map ?: return pulseNormalLive(positionMs)
         val beatMs = m.beatMs
         if (beatMs <= 0.0) return 0f
-        // Real haptic ticks land every other beat: one wide raised-cosine swell per two beats.
-        // Use the same normalised origin the haptic scheduler uses so peaks land on its ticks.
+        // Soft linear mode pulses once per beat; the old style keeps one wide
+        // raised-cosine swell per two beats on the real haptic ticks. Both use
+        // the same normalised origin as the haptic scheduler.
         val origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(m.phaseMs, m.bpm)
-        val cycles = (positionMs.toDouble() - origin) * m.invBeatMs * 0.5
+        // Soft linear mode pulses once per beat; the old style keeps its every-other-beat swell.
+        val beatScale = if (AppState.settings.pulseLinear) 1.0 else 0.5
+        val cycles = (positionMs.toDouble() - origin) * m.invBeatMs * beatScale
         val phase = cycles - floor(cycles)
         val w = shaped(phase, m.bpm)
         val pos = positionMs.toDouble()
@@ -649,7 +683,8 @@ object BpmPulse {
     private fun pulseNormalLive(positionMs: Long): Float {
         if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return 0f
         if (anchorBeatMs <= 0.0) return 0f
-        val cycles = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs * 0.5
+        val beatScale = if (AppState.settings.pulseLinear) 1.0 else 0.5
+        val cycles = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs * beatScale
         val phase = cycles - floor(cycles)
         val w = shaped(phase, anchorBpm)
         val live = maxOf(bass, mid * 0.75f, treble * 0.55f)

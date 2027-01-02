@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.6 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.7 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.7",
+            summary = "Soft linear pulse on by default with the old pulse style behind a switch, an optional moving cover-colour glow around the dock, mini player and dock icon outlines, and frosted glass cards on Settings and the player control panel. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "Adds a Soft linear pulse switch in Animations, on by default. The pulse rises and falls once per beat in a straight line with no bounce, spring or overshoot; off keeps the old curved every-other-beat style and the haptics stay the same. Adds a Dock glow switch in Glass VFX, off by default, with speed and opacity sliders; the glow follows the cover palette, crossfades on track change and shows a Low green impact label at the default speed, Medium orange at mid speed and High red at high speed. Settings groups and the player control panel now sit on quiet frosted glass cards with the tab-bar rim highlight and capped blur."),
+                m("stability", 97, "Beat timing, the beat map, BPM data and haptics stay exactly as in 0.2.9.6. The moving glow pauses when the app is hidden, in the background or the screen is off, does not run when no song plays, and halves its speed while battery saver is on. Glass card blur stops when hidden and is capped to the card area only, with no full-screen blur. Settings layout, order and wording stay the same."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback or downloads. New settings save through the Rust settings JSON and follow named profiles. The app version is 0.2.9.7 with versionCode 20907."),
+                m("performance", 95, "The soft linear pulse uses a straight-line ramp with no cosine or power step, so its tick cost is lower than the old wave in host tests. Frosted cards share one throttled window snapshot, and the moving glow caches its gradients per outline and adds no draw work when off. Glass cards reuse the existing glass shader, rim code and capped RenderNode blur path.")
+            ),
+            knownIssues = listOf(
+                "Phone frame-cost, battery and visual readings for 0.2.9.7 are not checked yet; host benchmarks and app build checks only. Pulse feel at 600 BPM, the moving glow motion, battery saver speed and the frosted glass look still need a phone check on a 120 Hz screen."
+            )
+        ),
         Release(
             version = "0.2.9.6",
             summary = "Performance pass with a baseline profile, art memory limits, blur and glow limits and fewer redraws, plus a blur strength slider for the tab strip and named settings profiles. Clean edition only.",
