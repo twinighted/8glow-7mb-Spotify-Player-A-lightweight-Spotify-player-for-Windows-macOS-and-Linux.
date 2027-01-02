@@ -37,7 +37,7 @@ Built from the clean 0.2.9.8 branch `apk/0.2.9.8` commit `ed79598c` on branch `a
 - The player progress and transport glass card now uses equal 6 dp top and bottom padding, so the transport row no longer sits tighter against the lower edge.
 
 ## Verification
-- APK size: 23,463,921 bytes; SHA-256: `4b637dff18fb0e7db6fd77498623486a3a8eeff09a599fa66264efb4bb7fb143`.
+- APK size: 23,463,921 bytes; SHA-256: `275776c1e8b7d570aba59f35045dcd431d0a281a42406b6f69ebd96f5e793b95`.
 - Rust tests: 24/24 pass (`cargo test --no-default-features`).
 - Full release build and `scripts/verify-apk.sh` pass, including the clean-edition guard.
 - Strict and ultra audit rounds run until clean.

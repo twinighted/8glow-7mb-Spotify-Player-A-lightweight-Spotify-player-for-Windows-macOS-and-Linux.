@@ -606,6 +606,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         // Insert just below the first weather layer, matching the original build order.
         val playerIndex = if (weatherViews.isNotEmpty()) root.indexOfChild(weatherViews[0]).coerceAtLeast(0) else root.childCount
         root.addView(p, playerIndex, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Keep the new player invisible instead of GONE until its first layout, so the
+        // first open can measure the real cover geometry and grow out of the mini thumb.
+        p.visibility = View.INVISIBLE
         player = p
         return true
     }

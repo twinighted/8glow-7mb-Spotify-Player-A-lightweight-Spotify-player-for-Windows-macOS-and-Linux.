@@ -1820,7 +1820,8 @@ class FullPlayer(
         backdrop.alpha = 1f
         // Reveal the page and glass pill behind the player while the finger drags, so
         // the backdrop fades to the page and the pill forms around the art in real time.
-        if (!AppState.settings.bitchordPlayer && GlassMotion.transitions() && controller.state.track != null) {
+        if (!AppState.settings.bitchordPlayer && GlassMotion.transitions() && controller.state.track != null &&
+            miniMorphTarget(translationY, FloatArray(4))) {
             setMorphStaticHidden(true)
             host?.onArtMorphStart(0f)
             host?.onPlayerDragStart()
