@@ -72,6 +72,7 @@ object BeatHaptic {
                 amplitudeControl = false
             }
             ready = true
+            SpyLogger.event("HAPTIC", "init usable=$usable amplitudeControl=$amplitudeControl tickMs=$TICK_MS minAmp=$MIN_AMPLITUDE maxAmp=$MAX_AMPLITUDE hasVibrator=${vibrator?.hasVibrator() == true}")
         }
     }
 
@@ -95,13 +96,26 @@ object BeatHaptic {
      * the default 1f is the exact normal tick used by the beat engine.
      */
     fun tick(strengthScale: Float): Boolean {
-        if (!usable || !screenOn()) return false
-        val v = vibrator ?: return false
+        if (!usable) {
+            SpyLogger.hapticSkipped("unsupported")
+            return false
+        }
+        if (!screenOn()) {
+            SpyLogger.hapticSkipped("screen_off")
+            return false
+        }
+        val v = vibrator ?: run {
+            SpyLogger.hapticSkipped("unsupported")
+            return false
+        }
         return runCatching {
             val strength = AppState.settings.hapticStrength.coerceIn(0f, 1f)
+            if (strength <= 0f) SpyLogger.hapticSkipped("strength_zero")
             val scale = strengthScale.coerceIn(0.35f, 1f)
             val light = scale < 0.999f
             val duration = if (light) (TICK_MS - 6L).coerceAtLeast(8L) else TICK_MS
+            val baseAmp = (MIN_AMPLITUDE + (MAX_AMPLITUDE - MIN_AMPLITUDE) * strength).toInt().coerceIn(1, 255)
+            var appliedAmp = -1
             if (amplitudeControl) {
                 val cached = cachedEffect
                 val effect = if (cached != null && cachedStrength == strength && cachedScale == scale) {
@@ -116,11 +130,15 @@ object BeatHaptic {
                     }
                 }
                 v.vibrate(effect)
+                appliedAmp = (baseAmp * scale).toInt().coerceIn(1, 255)
             } else {
                 v.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE))
             }
+            SpyLogger.hapticCall(baseAmp, TICK_MS, appliedAmp, duration, true)
             true
         }.onFailure {
+            SpyLogger.hapticCall(0, TICK_MS, 0, TICK_MS, false, it.javaClass.simpleName)
+            SpyLogger.error("HAPTIC", "FAIL tick type=${it.javaClass.name}", it)
             Log.w(TAG, "Beat tick failed: ${it.javaClass.simpleName}")
         }.getOrDefault(false)
     }

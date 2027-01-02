@@ -69,8 +69,10 @@ object ImageLoader {
 
     /** Clears all in-memory and on-disk artwork plus the saved song palettes. Returns freed bytes. */
     fun clearCache(): Long {
+        SpyLogger.event("CACHE", "kind=art clear_request note=log_files_untouched")
         memory.evictAll()
         palettes.clear()
+        softGlows.clear()
         var freed = 0L
         runCatching {
             cacheDir?.listFiles()?.forEach { f ->
@@ -89,14 +91,18 @@ object ImageLoader {
 
     fun get(url: String, targetPx: Int, cb: (Bitmap?) -> Unit) {
         if (url.isEmpty()) {
+            SpyLogger.noteCache("art", false, "reason=no_url targetPx=$targetPx")
             cb(null)
             return
         }
         val key = "$url|$targetPx"
         memory.get(key)?.let {
+            SpyLogger.noteCache("art", true, "tier=memory targetPx=$targetPx")
             cb(it)
             return
         }
+        SpyLogger.noteCache("art", false, "tier=memory targetPx=$targetPx")
+        imageDecodeLog(url, targetPx)
         val ready: Boolean
         synchronized(lock) {
             val pending = inFlight[key]
@@ -115,7 +121,11 @@ object ImageLoader {
                 memory.put(key, bmp)
                 // Extract each song palette once per artwork URL, whatever size was requested.
                 synchronized(paletteLock) {
-                    if (palettes[url] == null) runCatching { extractPalette(url, bmp) }
+                    if (palettes[url] == null) runCatching {
+                        val pAt = android.os.SystemClock.elapsedRealtime()
+                        val pal = extractPalette(url, bmp)
+                        SpyLogger.event("ART", "palette_extract ms=${android.os.SystemClock.elapsedRealtime() - pAt} ok=true dominant=${Integer.toHexString(pal.dominant)} cacheSize=${palettes.size}")
+                    }.onFailure { SpyLogger.warn("ART", "palette_extract ok=false fallback=neutral") }
                 }
             }
             val callbacks: List<(Bitmap?) -> Unit>
@@ -329,8 +339,17 @@ object ImageLoader {
     }
 
     private fun load(key: String, url: String, targetPx: Int): Bitmap? {
-        val bytes = readSource(url) ?: return null
-        decode(bytes, targetPx)?.let { return it }
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val bytes = readSource(url) ?: run {
+            SpyLogger.warn("IMAGE", "load_failed url=${safeUrl(url)} targetPx=$targetPx ms=${android.os.SystemClock.elapsedRealtime() - t0}")
+            return null
+        }
+        val readMs = android.os.SystemClock.elapsedRealtime() - t0
+        val decAt = android.os.SystemClock.elapsedRealtime()
+        decode(bytes, targetPx)?.let {
+            SpyLogger.event("IMAGE", "decode url=${safeUrl(url)} bytes=${bytes.size} targetPx=$targetPx shown=${it.width}x${it.height} readMs=$readMs decodeMs=${android.os.SystemClock.elapsedRealtime() - decAt}")
+            return it
+        }
         // A truncated cache file fails to decode: drop it and fetch once more.
         if (url.startsWith("https://")) {
             diskFile(url)?.delete()
@@ -338,6 +357,13 @@ object ImageLoader {
             return decode(fresh, targetPx)
         }
         return null
+    }
+
+    private fun safeUrl(url: String): String = url.substringBefore('?').substringBefore('#').take(140)
+
+    private fun imageDecodeLog(url: String, targetPx: Int) {
+        // Decode timing is logged inside load(); this marks the requested shown size for cache analysis.
+        if (targetPx > 0) SpyLogger.event("IMAGE", "request url=${safeUrl(url)} targetPx=$targetPx")
     }
 
     private fun decode(bytes: ByteArray, targetPx: Int): Bitmap? {
@@ -402,15 +428,26 @@ object ImageLoader {
 
     fun downloadBytes(url: String): ByteArray? {
         if (!url.startsWith("https://")) return null
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val parsed = runCatching { URL(url) }.getOrNull()
+        val host = parsed?.host ?: "unknown"
+        val path = (parsed?.path ?: "").take(140)
         return runCatching {
             val conn = URL(url).openConnection() as HttpsURLConnection
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.3")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.4")
             try {
-                if (conn.responseCode !in 200..299) return null
-                if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    SpyLogger.network(host, path, "GET", code, 0L, 0L, android.os.SystemClock.elapsedRealtime() - t0, kind = "art", error = "http_$code")
+                    return null
+                }
+                if (conn.contentLengthLong > MAX_IMAGE_BYTES) {
+                    SpyLogger.warn("IMAGE", "download_too_large host=$host path=$path bytes=${conn.contentLengthLong}")
+                    return null
+                }
                 val out = java.io.ByteArrayOutputStream()
                 conn.inputStream.use { input ->
                     val buf = ByteArray(16 * 1024)
@@ -423,11 +460,13 @@ object ImageLoader {
                         out.write(buf, 0, n)
                     }
                 }
-                out.toByteArray()
+                val result = out.toByteArray()
+                SpyLogger.network(host, path, "GET", code, 0L, result.size.toLong(), android.os.SystemClock.elapsedRealtime() - t0, kind = "art")
+                result
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        }.onFailure { SpyLogger.error("IMAGE", "download_failed host=$host path=$path ms=${android.os.SystemClock.elapsedRealtime() - t0}", it) }.getOrNull()
     }
 
     private fun pruneDisk() {

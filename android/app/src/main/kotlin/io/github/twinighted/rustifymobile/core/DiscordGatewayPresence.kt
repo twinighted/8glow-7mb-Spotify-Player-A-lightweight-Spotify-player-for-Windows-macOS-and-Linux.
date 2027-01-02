@@ -61,6 +61,7 @@ object DiscordGatewayPresence {
     private val client = DiscordGatewayClient(object : DiscordGatewayClient.Listener {
         override fun onSocketState(session: Long, state: String) {
             if (!isCurrentSession(session)) return
+            SpyLogger.event("DISCORD", "socket_state hash=${Integer.toHexString(state.hashCode())} len=${state.length}")
             handleSocketState(state)
         }
 
@@ -76,6 +77,7 @@ object DiscordGatewayPresence {
                 initFailed = false
                 authRetryUsed = false
                 AppState.discordInitFailed = false
+                SpyLogger.event("DISCORD", "session_ready")
                 scheduleTokenRefresh()
                 setStatus(STATUS_CONNECTED)
                 updateDiagnostics {
@@ -90,6 +92,7 @@ object DiscordGatewayPresence {
         override fun onPresenceResult(session: Long, result: String, activity: String) {
             main.post {
                 if (!runtimeOn || !isCurrentSession(session)) return@post
+                SpyLogger.event("DISCORD", "presence_result hash=${Integer.toHexString(result.hashCode())} len=${result.length} activityLen=${activity.length}")
                 updateDiagnostics {
                     it.withToken().copy(
                         lastPresenceResult = result,
@@ -103,6 +106,7 @@ object DiscordGatewayPresence {
         }
 
         override fun onPresenceCleared(session: Long, result: String) {
+            SpyLogger.event("DISCORD", "presence_cleared hash=${Integer.toHexString(result.hashCode())} len=${result.length}")
             main.post {
                 if (!isCurrentSession(session)) return@post
                 updateDiagnostics {
@@ -117,6 +121,7 @@ object DiscordGatewayPresence {
         }
 
         override fun onError(session: Long, message: String) {
+            SpyLogger.warn("DISCORD", "error hash=${Integer.toHexString(message.hashCode())} len=${message.length}")
             main.post {
                 if (!isCurrentSession(session)) return@post
                 updateDiagnostics { it.withToken().copy(lastError = message) }

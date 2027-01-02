@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.4-spyware-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,7 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20903' versionName='0.2.9.3'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20904' versionName='0.2.9.4 Spyware'" "Unexpected package name or version in APK"
 require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
@@ -195,6 +195,37 @@ if ! grep -q 'status_display_type' "$ROOT/android/app/src/main/kotlin/io/github/
 fi
 if ! grep -q 'activity.put("type", 2)' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayClient.kt"; then
   echo "Discord activity type is not Listening (2)" >&2
+  exit 1
+fi
+
+echo "== Spyware logging edition guard rails =="
+SPY_LOGGER="$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/SpyLogger.kt"
+if [ ! -f "$SPY_LOGGER" ]; then
+  echo "SpyLogger.kt is missing from the logging edition" >&2
+  exit 1
+fi
+if ! grep -q 'class SpyLogProvider' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/SpyLogProvider.kt"; then
+  echo "SpyLogProvider.kt is missing from the logging edition" >&2
+  exit 1
+fi
+if ! grep -q 'SpyLogProvider' "$ROOT/android/app/src/main/AndroidManifest.xml"; then
+  echo "SpyLogProvider is missing from AndroidManifest.xml" >&2
+  exit 1
+fi
+if ! grep -q 'MAX_FILE_BYTES = 25L \* 1024L \* 1024L' "$SPY_LOGGER"; then
+  echo "SpyLogger 25 MB split constant is missing" >&2
+  exit 1
+fi
+if grep -nE 'delete\(\)|deleteOnExit|renameTo\(|Files\.delete' "$SPY_LOGGER" >/dev/null; then
+  echo "SpyLogger must never delete, rename or trim log files" >&2
+  exit 1
+fi
+if grep -nE 'SpyLogger\.(event|warn|error|network|noteLyrics|mark)\([^)]*(access_token|refresh_token|password|Authorization|Cookie|client_secret|Bearer )' "$ROOT/android/app/src/main/kotlin" -r >/dev/null; then
+  echo "Possible secret value passed to SpyLogger" >&2
+  exit 1
+fi
+if ! printf '%s\n' "$DEXDUMP" | grep -a 'Lio/github/twinighted/rustifymobile/core/SpyLogger;' >/dev/null; then
+  echo "SpyLogger is missing from the logging edition APK dex" >&2
   exit 1
 fi
 

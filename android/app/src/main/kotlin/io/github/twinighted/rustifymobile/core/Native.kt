@@ -174,15 +174,35 @@ data class ApiResult(
 
 /** Safe wrappers around the native calls. No wrapper throws. */
 object Core {
+    private fun callerName(): String {
+        val st = Throwable().stackTrace
+        return st.firstOrNull { it.className.endsWith(".Core") && it.methodName != "call" && it.methodName != "callerName" }?.methodName
+            ?: st.getOrNull(1)?.methodName ?: "?"
+    }
+
     private fun call(block: () -> String): JSONObject {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         if (!Native.ensureLoaded()) {
-            return JSONObject().put("ok", false).put("error", Native.loadError ?: "Rust core is not loaded")
+            val err = Native.loadError ?: "Rust core is not loaded"
+            SpyLogger.error("RUST", "FAIL call=${callerName()} ms=${android.os.SystemClock.elapsedRealtime() - t0} errorHash=${Integer.toHexString(err.hashCode())} errorLen=${err.length}")
+            return JSONObject().put("ok", false).put("error", err)
         }
-        return try {
+        val res = try {
             JSONObject(block())
         } catch (t: Throwable) {
+            SpyLogger.error("RUST", "FAIL call=${callerName()} exception=${t.javaClass.name}", t)
             JSONObject().put("ok", false).put("error", t.message ?: "Native call failed")
         }
+        val ms = android.os.SystemClock.elapsedRealtime() - t0
+        val ok = res.optBoolean("ok", false)
+        SpyLogger.noteRustCall(callerName(), ms, ok)
+        if (!ok) {
+            val err = res.optString("error", "unknown Rust error").take(200)
+            SpyLogger.error("RUST", "FAIL call=${callerName()} ms=$ms errorHash=${Integer.toHexString(err.hashCode())} errorLen=${err.length}")
+        } else if (ms >= 300L) {
+            SpyLogger.slow("rustCall", callerName(), ms, "ok=true")
+        }
+        return res
     }
 
     fun version(): String {

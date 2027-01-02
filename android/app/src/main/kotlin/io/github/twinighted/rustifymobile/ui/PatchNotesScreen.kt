@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.3 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.4 Spyware down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +46,20 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.4 Spyware",
+            summary = "Logging-only test edition of 0.2.9.3 for one tester. Every 0.2.9.3 feature stays the same and full capture of all telemetry parts A, B, C and D is added.",
+            metrics = listOf(
+                m("ui", 97, "No screen changes except the Spyware logs card in Settings, which lists each log file, the file count and the total size, with Export and Share actions."),
+                m("stability", 96, "Same 0.2.9.3 build and behavior. Long press adds a MARK bookmark line. Log files split at 25 MB, old files are never deleted, and Clear cache leaves the logs untouched. Only uninstall removes them."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in or local playback. Network lines carry host, path without query, method, status, bytes, timing and retries only."),
+                m("performance", 87, "Same performance as 0.2.9.3. The logger records its own cost each minute: CPU milliseconds, bytes written, disk write time, dropped lines and battery use.")
+            ),
+            knownIssues = listOf(
+                "Phone readings that Android does not allow without root or unsafe access are logged once at start as unsupported and listed in the tester report.",
+                "The tester build still needs a real phone check with the friend tester and a normal day of use before the logs are reviewed."
+            )
+        ),
         Release(
             version = "0.2.9.3",
             summary = "New pulse systems written from scratch, a Beat filler switch off by default, a soft song-palette glow around the thumbnail, steady dock and buttons, and fixes for the lyrics sheet opening and BitChord album art.",

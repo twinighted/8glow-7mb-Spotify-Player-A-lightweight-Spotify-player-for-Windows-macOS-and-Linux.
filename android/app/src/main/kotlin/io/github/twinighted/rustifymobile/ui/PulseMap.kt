@@ -23,6 +23,12 @@ class PulseMap(
     private val kickTimes = LongArray(kicks.size) { kicks[it].first }
     private val kickLevels = FloatArray(kicks.size) { kicks[it].second }
 
+    /** Counts for the logging edition: beats, quiet beats, strong kicks and drops found in this map. */
+    val beatCount: Int get() = energy.size
+    val quietCount: Int get() = quiet.count { it }
+    val kickCount: Int get() = kickTimes.size
+    val dropCount: Int get() = dropTimes.size
+
     private fun lowerBound(times: LongArray, value: Long): Int {
         var lo = 0
         var hi = times.size
