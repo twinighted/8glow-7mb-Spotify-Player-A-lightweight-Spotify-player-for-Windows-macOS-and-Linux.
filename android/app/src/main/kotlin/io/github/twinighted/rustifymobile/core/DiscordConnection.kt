@@ -786,7 +786,7 @@ object DiscordConnection {
             readTimeout = 20000
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "RustifyMobile/0.2.9.8")
+            setRequestProperty("User-Agent", "RustifyMobile/0.2.9.9")
             setFixedLengthStreamingMode(body.size)
         }
         return try {

@@ -37,7 +37,7 @@ import io.github.twinighted.rustifymobile.core.Track
 /**
  * BitChord-style full song player in Rustify's glass style:
  * - a clean centred cover with rounded corners and a margin on every side;
- * - one tidy title/artist row with the favourite star on the right;
+ * - one tidy title/artist row;
  * - one even row of round controls (shuffle, repeat, lyrics, queue, sleep timer, more);
  * - a thick rounded progress bar with elapsed/remaining times under it;
  * - a balanced transport row (previous, large play/pause, next) and a full volume slider.
@@ -115,7 +115,6 @@ class FullPlayer(
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val likeBtn = GlassButton(context)
     private val seek = PlayerSeekBar(context)
     private val elapsedView = Ui.label(context, "0:00", 12f, Color.WHITE, 0.8f)
     private val remainingView = Ui.label(context, "-0:00", 12f, Color.WHITE, 0.8f)
@@ -161,7 +160,6 @@ class FullPlayer(
     private val sheetHost = FrameLayout(context)
     private val lyricsPanel = LyricsPanel(
         context, controller,
-        onLike = { toggleLike() },
         onMore = { openSheet("more") },
         onTranslateToggle = { toggleTranslation() },
         onInfo = { onToast(it) }
@@ -177,8 +175,9 @@ class FullPlayer(
     )
 
     private var accent: Int = Color.WHITE
-    private var liked = false
     private var downloaded = false
+    private var artRimMorphVisible = false
+    private val morphLoc = IntArray(2)
     private var trackKey = ""
     private var topInsetPx = 0
     private var bottomInsetPx = 0
@@ -317,7 +316,7 @@ class FullPlayer(
         noteRow.visibility = View.GONE
         content.addView(noteRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Tidy title/artist row with the favourite star on the right.
+        // Tidy title/artist row.
         titleRow.orientation = LinearLayout.HORIZONTAL
         titleRow.gravity = Gravity.CENTER_VERTICAL
         titleRow.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -332,17 +331,14 @@ class FullPlayer(
         lpArtist.topMargin = (1f * dm).toInt()
         titleCol.addView(artistView, lpArtist)
         val lpTitleCol = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        lpTitleCol.setMargins(0, 0, (6f * dm).toInt(), 0)
         titleRow.addView(titleCol, lpTitleCol)
-        likeBtn.configure("star", null, 42f, false, accent, 18f)
-        likeBtn.contentDescription = "Favourite"
-        likeBtn.action = { toggleLike() }
-        titleRow.addView(likeBtn)
         bcMore.configure("more", 38f, 18f, false)
         bcMore.contentDescription = "More options"
         bcMore.action = { openSheet("more") }
         bcMore.visibility = View.GONE
-        titleRow.addView(bcMore)
+        titleRow.addView(bcMore, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = (6f * dm).toInt()
+        })
         content.addView(titleRow, titleRow.layoutParams)
 
         // One even row of round controls: shuffle, repeat, lyrics, queue, sleep moon, more.
@@ -434,7 +430,7 @@ class FullPlayer(
         lpTransport.topMargin = (6f * dm).toInt()
         normalControls.addView(transportRow, lpTransport)
         val panelPad = (10f * dm).toInt()
-        controlPanel.setPadding(panelPad, (6f * dm).toInt(), panelPad, (4f * dm).toInt())
+        controlPanel.setPadding(panelPad, (6f * dm).toInt(), panelPad, (6f * dm).toInt())
         controlPanel.addView(normalControls, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         val lpPanel = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lpPanel.topMargin = (2f * dm).toInt()
@@ -741,19 +737,8 @@ class FullPlayer(
         applyStyle()
         applyAccent()
         trackKey = t?.id ?: ""
-        liked = t != null && Repo.liked(t)
         downloaded = t != null && t.id in app.store.downloadIds
-        updateLike()
         updateVolume()
-        if (t != null) {
-            val key = t.id
-            Repo.refreshLiked(t) { value ->
-                if (key == trackKey) {
-                    liked = value
-                    updateLike()
-                }
-            }
-        }
         if (sheetOpen) {
             when (activePanel) {
                 "lyrics" -> bindLyrics()
@@ -778,7 +763,6 @@ class FullPlayer(
 
     private fun applyAccent() {
         closeBtn.setAccentColor(accent)
-        likeBtn.setAccentColor(accent)
         seek.accent = accent
         shuffleBtn.setAccentColor(accent)
         repeatBtn.setAccentColor(accent)
@@ -965,7 +949,7 @@ class FullPlayer(
             }
         }
         val ph = (10f * dm).toInt()
-        controlPanel.setPadding(if (bc) 0 else ph, if (bc) 0 else (6f * dm).toInt(), if (bc) 0 else ph, if (bc) 0 else (4f * dm).toInt())
+        controlPanel.setPadding(if (bc) 0 else ph, if (bc) 0 else (6f * dm).toInt(), if (bc) 0 else ph, if (bc) 0 else (6f * dm).toInt())
         controlPanel.visibility = if (lyricsHidden) View.INVISIBLE else View.VISIBLE
         controlPanel.invalidate()
     }
@@ -1134,7 +1118,7 @@ class FullPlayer(
 
     private fun bindLyrics() {
         val showLyrics = isOpen && sheetOpen && activePanel == "lyrics"
-        lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent, translationOn, liked, downloaded, controller.state.track)
+        lyricsPanel.bind(controller.lyrics, controller.lyricsLoading, accent, translationOn, downloaded, controller.state.track)
         lyricsPanel.highlight(controller.positionMs(), showLyrics)
     }
 
@@ -1145,25 +1129,6 @@ class FullPlayer(
             controller.reloadLyrics(true, force = true)
         } else {
             bindLyrics()
-        }
-    }
-
-    private fun updateLike() {
-        likeBtn.setActiveState(liked)
-        likeBtn.contentDescription = if (liked) "Remove from Liked Songs" else "Add to Liked Songs"
-        lyricsPanel.setLiked(liked)
-    }
-
-    private fun toggleLike() {
-        val t = controller.state.track ?: return
-        Repo.toggleLike(t) { result ->
-            result.onSuccess {
-                liked = it
-                updateLike()
-                onToast(if (it) "Added to Liked Songs" else "Removed from Liked Songs")
-            }.onFailure {
-                onToast(it.message ?: "Couldn't update Liked Songs.")
-            }
         }
     }
 
@@ -1409,6 +1374,51 @@ class FullPlayer(
     private fun defaultInsetDp(): Float = if (AppState.settings.bitchordPlayer) 0f else 8f
     private fun defaultCornerDp(): Float = if (AppState.settings.bitchordPlayer) 0f else 26f
 
+    /** Hides both static covers, the full-cover rim and text while the shared overlay morph runs. */
+    private fun setMorphStaticHidden(hidden: Boolean) {
+        coverArt.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        if (hidden) {
+            if (artRim.visibility == View.VISIBLE) {
+                artRimMorphVisible = true
+                artRim.visibility = View.INVISIBLE
+            }
+        } else if (artRim.visibility == View.INVISIBLE) {
+            artRim.visibility = if (artRimMorphVisible) View.VISIBLE else View.GONE
+        }
+        titleView.alpha = if (hidden) 0f else 1f
+        artistView.alpha = if (hidden) 0f else 1f
+    }
+
+    /** Copies the current full-player cover geometry and title/artist layout for the morph overlay. */
+    internal fun fillMorphState(state: MorphState) {
+        if (width <= 0 || height <= 0 || coverArt.width <= 0 || coverArt.height <= 0) return
+        state.bitmap = coverArt.sharedBitmap()
+        state.accent = accent
+        coverHost.getLocationInWindow(morphLoc)
+        state.baseX = morphLoc[0].toFloat() + coverArt.left
+        state.baseY = morphLoc[1].toFloat() + coverArt.top
+        state.coverW = coverArt.width
+        state.coverH = coverArt.height
+        state.scale = coverArt.scaleX
+        state.tx = coverArt.translationX
+        state.ty = coverArt.translationY
+        state.insetDp = coverArt.insetDp
+        state.cornerDp = coverArt.cornerDp
+        if (titleView.width > 0 && artistView.width > 0) {
+            titleView.getLocationInWindow(morphLoc)
+            state.fullTitleX = morphLoc[0].toFloat()
+            state.fullTitleY = morphLoc[1] + titleView.baseline.toFloat()
+            state.fullTitleSize = titleView.textSize
+            state.fullMaxW = titleView.width.toFloat()
+            artistView.getLocationInWindow(morphLoc)
+            state.fullArtistY = morphLoc[1] + artistView.baseline.toFloat()
+            state.fullArtistSize = artistView.textSize
+            state.title = titleView.text.toString()
+            state.artist = artistView.text.toString()
+            state.hasFull = true
+        }
+    }
+
     private fun resetMorphVisuals() {
         coverArt.scaleX = 1f
         coverArt.scaleY = 1f
@@ -1420,6 +1430,7 @@ class FullPlayer(
         coverArt.cornerDp = defaultCornerDp()
         backdrop.alpha = 1f
         setControlsState(1f, 0f)
+        setMorphStaticHidden(false)
     }
 
     private fun resetTransforms() {
@@ -1437,6 +1448,7 @@ class FullPlayer(
         backdrop.alpha = 1f
         backdrop.translationX = 0f
         setControlsState(1f, 0f)
+        setMorphStaticHidden(false)
     }
 
     fun open() {
@@ -1502,7 +1514,7 @@ class FullPlayer(
             // Opening starts with the full pill visible at the thumb (progress 1)
             // and the cover already at the mini thumb size/corners, so the very
             // first drawn frame matches the pill and no full player can flash.
-            host?.onArtMorphStart(1f)
+            setMorphStaticHidden(true)
             coverArt.pivotX = coverArt.width / 2f
             coverArt.pivotY = coverArt.height / 2f
             coverArt.scaleX = target[0]
@@ -1515,6 +1527,7 @@ class FullPlayer(
             coverArt.cornerDp = target[3]
             backdrop.alpha = 0f
             setControlsState(0f, 18f * dm)
+            host?.onArtMorphStart(1f)
             val dur = morphDuration()
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = dur
@@ -1622,8 +1635,11 @@ class FullPlayer(
         val target = FloatArray(4)
         // Final target assumes the root translation settles back to 0, so the art
         // lands exactly on the mini thumb even after a finger drag moved the sheet.
-        val canMorph = GlassMotion.transitions() && controller.state.track != null && miniMorphTarget(0f, target)
-        if (canMorph) host?.onArtMorphStart(dragMorph)
+        val canMorph = !AppState.settings.bitchordPlayer && GlassMotion.transitions() && controller.state.track != null && miniMorphTarget(0f, target)
+        if (canMorph) {
+            setMorphStaticHidden(true)
+            host?.onArtMorphStart(dragMorph)
+        }
         onMinimize()
         cancelAllMotion()
         if (AppState.settings.bitchordPlayer) {
@@ -1804,7 +1820,8 @@ class FullPlayer(
         backdrop.alpha = 1f
         // Reveal the page and glass pill behind the player while the finger drags, so
         // the backdrop fades to the page and the pill forms around the art in real time.
-        if (GlassMotion.transitions() && controller.state.track != null) {
+        if (!AppState.settings.bitchordPlayer && GlassMotion.transitions() && controller.state.track != null) {
+            setMorphStaticHidden(true)
             host?.onArtMorphStart(0f)
             host?.onPlayerDragStart()
         }
@@ -1955,6 +1972,7 @@ class FullPlayer(
                             // Finger moved back above the start point: hide the pill and
                             // page again so the next downward move starts cleanly.
                             host?.onPlayerDragCancel()
+                            setMorphStaticHidden(false)
                         }
                     }
                 }
@@ -2031,6 +2049,7 @@ class FullPlayer(
                 coverArt.cornerDp = fromCorner + (26f - fromCorner) * q
                 setControlsState(fromContent + (1f - fromContent) * q, 0f)
                 backdrop.alpha = fromWash + (1f - fromWash) * q
+                host?.onArtMorphProgress((fromP * (1f - q)).coerceIn(0f, 1f))
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {

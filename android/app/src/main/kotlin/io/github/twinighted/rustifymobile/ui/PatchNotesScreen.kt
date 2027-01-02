@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.8 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.9 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.9",
+            summary = "Visual polish round: the full player cover and title morph into the mini player and back, the like star is removed from the player, the dock glow is one continuous rim around the whole dock, and small spacing fixes are included. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The full player cover now glides and shrinks into the mini player cover on close and grows back out of it on open, using the real cover bitmap with matching position, size and corner radius motion. The two static covers and the title and artist text stay hidden while the shared cover and text travel, so nothing snaps or shows twice. The favourite star button beside the track title and the like state are gone from the full player and the lyrics sheet, while every other button stays. Dock glow is now one continuous rim around the whole dock outline, including the rounded ends, and its colours drift around the full rim. There is no glow on dock tabs, dock icons or the mini player, and the dock glow descriptions now describe the rim in plain words."),
+                m("stability", 97, "Beat timing, playback, Discord, downloads and profiles stay as in 0.2.9.8. The shared cover morph runs on one overlay layer with the existing cached cover bitmap and no new decode. Dock glow keeps its pauses when the app is hidden, in the background or the screen is off, does not run without a song, and halves its speed under battery saver. Stored values for the Dock glow switch, speed and opacity stay the same."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads or profiles. Unused like state storage and like requests are removed with the star button. The app version is 0.2.9.9 with versionCode 20909."),
+                m("performance", 96, "The cover morph draws one cover and one text pass per frame and reuses the existing cover bitmap. Dock glow now draws one rotating sweep rim on the dock only, so the removed mini player and icon glow passes reduce draw work. The mini player leaves more room above its shadow over Settings lists.")
+            ),
+            knownIssues = listOf(
+                "The cover and text morph at 120 Hz, the new dock rim, the mini player clearance over Settings and the spacing fixes need a visual check on a phone screen. Phone frame-cost readings for 0.2.9.9 are not measured; host tests and app build checks only."
+            )
+        ),
         Release(
             version = "0.2.9.8",
             summary = "Performance and culling pass with a search shader fix: effects keep running while the search bar is active, hidden work is skipped, and unused legacy settings are removed. Clean edition only.",

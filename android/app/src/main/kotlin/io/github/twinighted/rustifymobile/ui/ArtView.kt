@@ -58,6 +58,20 @@ class ArtView(context: Context) : View(context) {
     private val drawMatrix = Matrix()
     private var artShader: BitmapShader? = null
 
+    /** Current real cover bitmap, reused by the open/close morph without a new decode. */
+    fun sharedBitmap(): Bitmap? = bitmap
+
+    /** Sets a bitmap directly for the shared morph cover without changing the track URL. */
+    fun setMorphBitmap(bmp: Bitmap?, color: Int) {
+        if (bitmap !== bmp) {
+            bitmap = bmp
+            artShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+            cachedW = 0
+        }
+        accent = color
+        invalidate()
+    }
+
     fun setTrack(track: Track?, accentColor: Int) {
         accent = accentColor
         val url = track?.artUrl.orEmpty()

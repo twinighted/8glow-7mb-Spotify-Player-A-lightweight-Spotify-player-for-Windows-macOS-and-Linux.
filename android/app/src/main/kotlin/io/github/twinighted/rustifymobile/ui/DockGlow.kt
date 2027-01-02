@@ -16,24 +16,23 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.SongPalette
 
 /**
- * Optional moving song-colour light around the dock bar, mini player and each
- * dock icon outline. It draws one soft travelling sweep along each outline,
- * crossfades colours when the track changes, pauses when hidden or no song
- * plays, and runs at half speed while battery saver is on. Default off, so it
- * adds no draw cost unless the user turns it on.
+ * Optional full-rim song-colour glow around the dock pill only. The whole outer
+ * outline glows at once as one continuous rim, including the rounded ends, and
+ * its colours drift and travel around the full rim. It pauses when hidden, in
+ * the background or the screen is off, does not run when no song plays, and
+ * runs at half speed while battery saver is on. Default off.
  */
 object DockGlow {
     private const val FADE_MS = 420L
 
-    private const val SLOTS = 8
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val matrix = Matrix()
-    private val shaders = arrayOfNulls<SweepGradient>(SLOTS)
-    private val slotC1 = IntArray(SLOTS)
-    private val slotC2 = IntArray(SLOTS)
-    private val slotAlpha = FloatArray(SLOTS) { -1f }
-    private val slotCx = FloatArray(SLOTS) { Float.NaN }
-    private val slotCy = FloatArray(SLOTS) { Float.NaN }
+    private var shader: SweepGradient? = null
+    private var shaderC1 = 0
+    private var shaderC2 = 0
+    private var shaderOpacity = -1f
+    private var shaderCx = Float.NaN
+    private var shaderCy = Float.NaN
 
     private var phase = 0.0
     private var lastMs = 0L
@@ -55,8 +54,8 @@ object DockGlow {
     private var powerManager: PowerManager? = null
     private var powerContext: Context? = null
 
-    /** Draws the moving light along [rect] with rounded corners of [radius]. */
-    fun draw(canvas: Canvas, rect: RectF, radius: Float, dm: Float, accent: Int, view: View, slot: Int) {
+    /** Draws the full continuous rim around the dock [rect] with rounded corners of [radius]. */
+    fun draw(canvas: Canvas, rect: RectF, radius: Float, dm: Float, accent: Int, view: View) {
         val s = AppState.settings
         if (!s.animations || !s.dockGlow) return
         if (!BpmPulse.isRunning || !RenderGate.effectsAllowed(view) || !view.isShown) {
@@ -65,8 +64,6 @@ object DockGlow {
             return
         }
         if (rect.width() <= 1f || rect.height() <= 1f) return
-        // All outlines of one view draw in the same millisecond: advance phase,
-        // palette and battery state once per frame, then reuse them.
         val now = SystemClock.elapsedRealtime()
         if (now != lastPrepareMs || accent != lastAccent) {
             lastPrepareMs = now
@@ -84,33 +81,32 @@ object DockGlow {
         val opacity = frameOpacity
         val cx = rect.centerX()
         val cy = rect.centerY()
-        val i = slot.coerceIn(0, SLOTS - 1)
-        var sweep = shaders[i]
-        if (sweep == null || slotC1[i] != shown1 || slotC2[i] != shown2 || slotAlpha[i] != opacity ||
-            slotCx[i] != cx || slotCy[i] != cy) {
-            slotC1[i] = shown1
-            slotC2[i] = shown2
-            slotAlpha[i] = opacity
-            slotCx[i] = cx
-            slotCy[i] = cy
-            sweep = SweepGradient(
+        if (shader == null || shaderC1 != shown1 || shaderC2 != shown2 || shaderOpacity != opacity ||
+            shaderCx != cx || shaderCy != cy) {
+            shaderC1 = shown1
+            shaderC2 = shown2
+            shaderOpacity = opacity
+            shaderCx = cx
+            shaderCy = cy
+            val mid12 = Ui.mix(shown1, shown2, 0.5f)
+            val mid21 = Ui.mix(shown2, shown1, 0.5f)
+            shader = SweepGradient(
                 cx, cy,
                 intArrayOf(
-                    Color.TRANSPARENT,
-                    Ui.withAlpha(shown1, 0.85f * opacity),
+                    Ui.withAlpha(shown1, opacity),
+                    Ui.withAlpha(mid12, opacity),
                     Ui.withAlpha(shown2, opacity),
-                    Ui.withAlpha(shown1, 0.30f * opacity),
-                    Color.TRANSPARENT,
-                    Color.TRANSPARENT
+                    Ui.withAlpha(mid21, opacity),
+                    Ui.withAlpha(shown1, opacity)
                 ),
-                floatArrayOf(0f, 0.10f, 0.19f, 0.30f, 0.40f, 1f)
+                floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
             )
-            shaders[i] = sweep
         }
+        val sweep = shader ?: return
         matrix.setRotate((phase * 360.0).toFloat(), cx, cy)
         sweep.setLocalMatrix(matrix)
         stroke.shader = sweep
-        // Soft wide halo plus a thin bright core: two strokes, no extra blur pass.
+        // Soft wide halo plus a thin bright core: the whole rim glows together.
         stroke.strokeWidth = 5.0f * dm
         stroke.alpha = (150f * opacity).toInt().coerceIn(0, 255)
         canvas.drawRoundRect(rect, radius, radius, stroke)

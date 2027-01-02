@@ -86,14 +86,13 @@ internal object PanelUi {
 }
 
 /**
- * Reference-style lyrics sheet: small art/title/artist/star/dots header,
+ * Reference-style lyrics sheet: small art/title/artist/dots header,
  * large left-aligned lines with bright current lines and smooth scrolling,
  * English translations under original lines, globe and 文A buttons and a caption.
  */
 class LyricsPanel(
     context: Context,
     private val controller: PlayerController,
-    private val onLike: () -> Unit,
     private val onMore: () -> Unit,
     private val onTranslateToggle: () -> Unit,
     private val onInfo: (String) -> Unit
@@ -102,7 +101,6 @@ class LyricsPanel(
     private val headerArt = ArtView(context).apply { cornerDp = 12f; insetDp = 3f }
     private val titleView = Ui.label(context, "", 16f, Color.WHITE).apply { maxLines = 1 }
     private val artistView = Ui.label(context, "", 12f, Color.WHITE, 0.68f).apply { maxLines = 1 }
-    private val starBtn = GlassButton(context)
     private val moreBtn = GlassButton(context)
     private val linesScroll = ScrollView(context).apply {
         isFillViewport = true
@@ -158,10 +156,6 @@ class LyricsPanel(
         val lpTexts = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         lpTexts.setMargins((10f * dm).toInt(), 0, (4f * dm).toInt(), 0)
         header.addView(texts, lpTexts)
-        starBtn.configure("star", null, 40f, false, accent, 18f)
-        starBtn.contentDescription = "Favourite"
-        starBtn.action = { onLike() }
-        header.addView(starBtn)
         moreBtn.configure("more", null, 40f, false, accent, 18f)
         moreBtn.contentDescription = "More options"
         moreBtn.action = { onMore() }
@@ -198,7 +192,7 @@ class LyricsPanel(
         addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
-    fun bindHeader(track: Track?, accentColor: Int, liked: Boolean) {
+    fun bindHeader(track: Track?, accentColor: Int) {
         accent = accentColor
         val key = (track?.id ?: "") + "|" + (track?.artUrl ?: "")
         headerArt.accent = accentColor
@@ -208,16 +202,9 @@ class LyricsPanel(
         }
         titleView.text = track?.title ?: "Nothing playing"
         artistView.text = track?.artist ?: ""
-        starBtn.setAccentColor(accentColor)
         moreBtn.setAccentColor(accentColor)
         globeBtn.setAccentColor(accentColor)
         translateBtn.setAccentColor(accentColor)
-        setLiked(liked)
-    }
-
-    fun setLiked(liked: Boolean) {
-        starBtn.setActiveState(liked)
-        starBtn.invalidate()
     }
 
     fun setDownloaded(value: Boolean) {
@@ -226,11 +213,11 @@ class LyricsPanel(
         updateFooter()
     }
 
-    fun bind(lyrics: Lyrics?, loading: Boolean, accentColor: Int, translationOn: Boolean, liked: Boolean, downloaded: Boolean, track: Track?) {
+    fun bind(lyrics: Lyrics?, loading: Boolean, accentColor: Int, translationOn: Boolean, downloaded: Boolean, track: Track?) {
         val translationChanged = this.translationOn != translationOn
         this.translationOn = translationOn
         this.downloaded = downloaded
-        bindHeader(track, accentColor, liked)
+        bindHeader(track, accentColor)
         val centerWanted = AppState.settings.lyricsCentered
         if (needsRebuild || boundLyrics !== lyrics || boundLoading != loading || centered != centerWanted) {
             centered = centerWanted

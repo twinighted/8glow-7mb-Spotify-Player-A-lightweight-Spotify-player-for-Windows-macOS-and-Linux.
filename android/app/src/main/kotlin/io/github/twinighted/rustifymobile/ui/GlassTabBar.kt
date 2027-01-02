@@ -81,7 +81,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
     private val barRect = RectF()
     private val bubbleRect = RectF()
-    private val iconGlowRect = RectF()
     private val blurRect = RectF()
 
     private var bubbleCenterX = Float.NaN
@@ -536,8 +535,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         }
         rim.color = Color.WHITE
 
-        // Optional moving song-colour light along the dock outline.
-        DockGlow.draw(canvas, barRect, r, dm, accent, this, 0)
+        // Optional full-rim song-colour glow around the dock outline only.
+        DockGlow.draw(canvas, barRect, r, dm, accent, this)
 
         // 3) Sliding bubble (accent glass) under the active tab.
         val idleOn = GlassMotion.enabled()
@@ -633,12 +632,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
         }
         bubbleRim.color = Color.WHITE
-        // Optional moving light around every dock icon outline, one outline per tab.
-        for (i in screens.indices) {
-            val cellCx = innerLeft + cw * (i + 0.5f)
-            iconGlowRect.set(cellCx - bubbleW / 2f, bcy - bubbleH / 2f, cellCx + bubbleW / 2f, bcy + bubbleH / 2f)
-            DockGlow.draw(canvas, iconGlowRect, bubbleH / 2f, dm, accent, this, 2 + i)
-        }
         // Expanding light ripple from the touched tab.
         if (!seeThrough && rippleT > 0.001f && rippleT < 0.999f) {
             val rt = rippleT.coerceIn(0f, 1f)

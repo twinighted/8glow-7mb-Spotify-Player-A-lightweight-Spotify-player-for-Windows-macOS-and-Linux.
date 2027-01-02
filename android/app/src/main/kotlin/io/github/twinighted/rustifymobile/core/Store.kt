@@ -45,10 +45,6 @@ class Store(context: Context) {
         get() = prefs.getFloat("sleep_volume", 0.8f)
         set(value) = prefs.edit().putFloat("sleep_volume", value).apply()
 
-    var likedIds: MutableSet<String>
-        get() = HashSet(prefs.getStringSet("liked_ids", emptySet()) ?: emptySet())
-        set(value) = prefs.edit().putStringSet("liked_ids", HashSet(value)).apply()
-
     var downloadIds: MutableSet<String>
         get() = HashSet(prefs.getStringSet("download_ids", emptySet()) ?: emptySet())
         set(value) = prefs.edit().putStringSet("download_ids", HashSet(value)).apply()

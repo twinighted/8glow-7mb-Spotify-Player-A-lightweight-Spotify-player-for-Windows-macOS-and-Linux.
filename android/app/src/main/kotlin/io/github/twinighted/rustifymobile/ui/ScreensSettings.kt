@@ -649,12 +649,12 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("vfx_dock_bounce", on)) })
         vfx.addView(switchRow(
             "Dock glow",
-            "Off by default. A soft band of light moves slowly around the bottom dock, the mini player and the dock icon outlines, using colours from the song's cover art. Colours blend when the track changes. It pauses when the app is hidden, in the background or the screen is off, and does not run when no song plays. It costs some frames on low-end phones. Battery saver halves the speed automatically.",
+            "Off by default. The whole outer edge of the bottom dock glows at the same time as one continuous rim, using colours from the song's cover art. The colours drift and travel around the full rim, including the rounded ends. It applies to the dock only, not the mini player or dock icons. It pauses when the app is hidden, in the background or the screen is off, and does not run when no song plays. It costs some frames on low-end phones. Battery saver halves the speed automatically.",
             s.dockGlow
         ) { on -> AppState.update(JSONObject().put("dock_glow", on)) })
         vfx.addView(explainedSlider(
             title = "Dock glow speed",
-            subtitle = "Sets how fast the light travels around the dock, mini player and dock icon outlines. Low is slow and calm; high moves faster and costs more frames on low-end phones. Battery saver halves the speed automatically.",
+            subtitle = "Sets how fast the colours travel around the full dock rim. Low is slow and calm; high moves faster and costs more frames on low-end phones. Battery saver halves the speed automatically.",
             fraction = s.dockGlowSpeed.coerceIn(0f, 1f),
             valueText = "${(s.dockGlowSpeed.coerceIn(0f, 1f) * 100f).roundToInt()}",
             contentDescription = "Dock glow speed",
@@ -664,7 +664,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         vfx.addView(explainedSlider(
             title = "Dock glow opacity",
-            subtitle = "Sets how bright the moving glow looks. Low stays faint; high makes the light stronger on the dock, mini player and dock icon outlines.",
+            subtitle = "Sets how bright the full dock rim glow looks. Low stays faint; high makes the rim glow stronger on the dock.",
             fraction = s.dockGlowOpacity.coerceIn(0f, 1f),
             valueText = "${(s.dockGlowOpacity.coerceIn(0f, 1f) * 100f).roundToInt()}",
             contentDescription = "Dock glow opacity",
@@ -688,7 +688,7 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val playerStyle = card("PLAYER")
         playerStyle.addView(switchRow(
             "BitChord player style",
-            "Off by default. Full-bleed cover art fills the whole screen edge to edge, with a blurred song-colour backdrop and an optional blur band across the bottom. Song and artist sit over the art with a star and more dots, a thin progress bar, transport and volume controls, and a bottom row with lyrics, device and queue. An optional glass circle sits behind transport. Rustify keeps its own icons, tab bar and glass styling.",
+            "Off by default. Full-bleed cover art fills the whole screen edge to edge, with a blurred song-colour backdrop and an optional blur band across the bottom. Song and artist sit over the art with a more dots menu, a thin progress bar, transport and volume controls, and a bottom row with lyrics, device and queue. An optional glass circle sits behind transport. Rustify keeps its own icons, tab bar and glass styling.",
             s.bitchordPlayer
         ) { on -> AppState.update(JSONObject().put("bitchord_player", on)) })
         playerStyle.addView(switchRow(

@@ -163,6 +163,26 @@ class MiniPlayerBar(context: Context) : View(context) {
         loadArtIfNeeded()
     }
 
+    fun currentBitmap(): Bitmap? = bitmap
+
+    /** Fills the mini title/artist geometry for the shared morph text. */
+    internal fun fillMorphState(state: MorphState) {
+        if (width <= 0 || height <= 0) return
+        computeRects()
+        getLocationInWindow(loc)
+        val textLeft = thumb.right + 10f * dm
+        val textRight = playZone.left - 6f * dm
+        state.miniTitleX = loc[0] + textLeft
+        state.miniTitleY = loc[1] + pill.centerY() - 2.5f * dm
+        state.miniArtistY = loc[1] + pill.centerY() + 14f * dm
+        state.miniTitleSize = titlePaint.textSize
+        state.miniArtistSize = artistPaint.textSize
+        state.miniMaxW = (textRight - textLeft).coerceAtLeast(10f)
+        if (state.title.isEmpty()) state.title = title.ifEmpty { "Nothing playing" }
+        if (state.artist.isEmpty()) state.artist = artist
+        state.hasMini = true
+    }
+
     /** Drops the cached blurred backdrop when the page behind changes. */
     fun invalidateSnapshot() {
         snapshot?.let { if (!it.isRecycled) it.recycle() }
@@ -332,8 +352,8 @@ class MiniPlayerBar(context: Context) : View(context) {
         sheen.shader = null
         canvas.restoreToCount(save)
 
-        // 4) Art thumb (always drawn; the player cover morph lands over it).
-        run {
+        // 4) Art thumb. Hidden while the shared morph cover is on screen.
+        if (!thumbHidden) run {
             val saveThumb = canvas.save()
             clip.reset()
             clip.addRoundRect(thumb, 12f * dm, 12f * dm, Path.Direction.CW)
@@ -401,8 +421,10 @@ class MiniPlayerBar(context: Context) : View(context) {
             val textBeat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
             titlePaint.color = Ui.mix(Color.WHITE, accent, 0.22f * textBeat)
             artistPaint.color = Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f * textBeat), 0.68f + 0.22f * textBeat)
-            canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
-            if (artist.isNotEmpty()) canvas.drawText(artistText.toString(), textLeft, artistY, artistPaint)
+            if (!thumbHidden) {
+                canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
+                if (artist.isNotEmpty()) canvas.drawText(artistText.toString(), textLeft, artistY, artistPaint)
+            }
 
             // Play/pause and next icons.
             iconPaint.color = Color.WHITE
@@ -434,7 +456,6 @@ class MiniPlayerBar(context: Context) : View(context) {
         }
 
         // Optional moving song-colour light along the mini player outline.
-        DockGlow.draw(canvas, drawPill, r, dm, accent, this, 1)
         if (pressed) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
             canvas.drawRoundRect(drawPill, r, r, fill)
@@ -546,7 +567,6 @@ class MiniPlayerBar(context: Context) : View(context) {
         super.onAttachedToWindow()
         BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
         BpmPulse.registerLevel(this) { AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
-        BpmPulse.registerGlow(this) { AppState.settings.animations && AppState.settings.dockGlow }
         EffectSurfaces.register(this)
     }
 

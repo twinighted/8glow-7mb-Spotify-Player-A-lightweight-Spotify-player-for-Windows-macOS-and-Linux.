@@ -687,41 +687,6 @@ object Repo {
 
     // ---- Likes ----
 
-    private val likedMemory = HashMap<String, Boolean>()
-
-    private fun rememberLiked(id: String, value: Boolean) {
-        if (likedMemory.size > 512) likedMemory.clear()
-        likedMemory[id] = value
-    }
-
-    fun liked(track: Track): Boolean = likedMemory[track.id] ?: (track.id in store.likedIds)
-
-    fun refreshLiked(track: Track, cb: ((Boolean) -> Unit)? = null) {
-        bg {
-            val res = get("/me/tracks/contains?ids=${enc(track.id)}")
-            val arr = res.data as? JSONArray
-            if (res.ok && arr != null && arr.length() > 0) {
-                val v = arr.optBoolean(0, false)
-                rememberLiked(track.id, v)
-                val ids = store.likedIds
-                if (v) ids.add(track.id) else ids.remove(track.id)
-                store.likedIds = ids
-                main.post { cb?.invoke(v) }
-            }
-        }
-    }
-
-    fun toggleLike(track: Track, cb: (Result<Boolean>) -> Unit) = bgResult({
-        val next = !liked(track)
-        val res = api(if (next) "PUT" else "DELETE", "/me/tracks?ids=${enc(track.id)}")
-        if (!res.ok) throw IllegalStateException(apiError(res, "Couldn't update Liked Songs."))
-        rememberLiked(track.id, next)
-        val ids = store.likedIds
-        if (next) ids.add(track.id) else ids.remove(track.id)
-        store.likedIds = ids
-        next
-    }, cb)
-
     private fun saveArt(bytes: ByteArray, file: File, maxDim: Int) {
         val scaled = runCatching {
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1173,8 +1138,6 @@ object Repo {
 
     private fun clearAccountCaches() {
         store.resumeState = ""
-        store.likedIds = HashSet()
-        likedMemory.clear()
         lyricCache.evictAll()
         translationMiss.evictAll()
         clearHomeCache()

@@ -54,6 +54,7 @@ import io.github.twinighted.rustifymobile.ui.HomeScreen
 import io.github.twinighted.rustifymobile.ui.LibraryScreen
 import io.github.twinighted.rustifymobile.ui.LoginScreen
 import io.github.twinighted.rustifymobile.ui.MiniPlayerBar
+import io.github.twinighted.rustifymobile.ui.PlayerMorphOverlay
 import io.github.twinighted.rustifymobile.ui.PulseMap
 import io.github.twinighted.rustifymobile.ui.Screen
 import io.github.twinighted.rustifymobile.ui.SearchScreen
@@ -83,6 +84,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private val weatherViews = ArrayList<WeatherEffectsView>()
     private lateinit var player: FullPlayer
     private lateinit var login: LoginScreen
+    private var morphOverlay: PlayerMorphOverlay? = null
     private lateinit var wrapped: WrappedScreen
 
     private var currentTab = 0
@@ -383,6 +385,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         login = LoginScreen(this, this)
         root.addView(login, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Topmost layer used only while the cover and title travel between the two players.
+        morphOverlay = PlayerMorphOverlay(this).also {
+            root.addView(it, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
 
         BpmPulse.onBeat = {
             // Direct Vibrator tick on the main thread; no view haptic feedback is used,
@@ -416,7 +422,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         tabBar.requestLayout()
         val tabBarPx = (78f * dm).toInt()
         val hasTrack = controller.state.track != null
-        val miniPx = if (hasTrack) (72f * dm).toInt() else 0
+        val miniPx = if (hasTrack) (80f * dm).toInt() else 0
         // Screens and detail pages clip their rows at this bottom padding, so no row draws under
         // the tab bar or the mini player pill. Never shrink it when an IME inset is reported:
         // some ROMs report a small bottom IME inset for gesture navigation, which used to cut rows.
@@ -589,8 +595,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     internal fun isSplashActive(): Boolean = splash != null
 
-    private fun ensurePlayer() {
-        if (::player.isInitialized) return
+    private fun ensurePlayer(): Boolean {
+        if (::player.isInitialized) return false
         val p = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
         p.onSheetChanged = { open ->
             sheetOpenForWeather = open
@@ -601,6 +607,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         val playerIndex = if (weatherViews.isNotEmpty()) root.indexOfChild(weatherViews[0]).coerceAtLeast(0) else root.childCount
         root.addView(p, playerIndex, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         player = p
+        return true
     }
 
     private fun playerOpen(): Boolean = ::player.isInitialized && player.isOpen
@@ -612,8 +619,23 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         if (detail.visibility == View.VISIBLE) closeDetail()
         // Keep the page and mini pill visible behind the player while the cover art
         // grows out of the pill and the wash fades in; chrome hides when motion ends.
-        ensurePlayer()
-        player.open()
+        val created = ensurePlayer()
+        if (created) {
+            // Wait for the new full player's first real layout so its cover geometry
+            // exists and the first open can grow out of the mini thumb like later opens.
+            val vto = player.viewTreeObserver
+            if (vto.isAlive) {
+                vto.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                    override fun onGlobalLayout() {
+                        if (player.width <= 0 || player.height <= 0) return
+                        if (vto.isAlive) vto.removeOnGlobalLayoutListener(this)
+                        if (!player.isOpen && controller.state.track != null) player.open()
+                    }
+                })
+            }
+        } else {
+            player.open()
+        }
     }
 
     /** Called by the full player when the open motion has fully covered the page. */
@@ -635,12 +657,24 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun onArtMorphStart(startProgress: Float = 0f) {
         if (!::mini.isInitialized) return
-        mini.thumbHidden = true
-        mini.morphProgress = startProgress.coerceIn(0f, 1f)
+        val p = startProgress.coerceIn(0f, 1f)
+        mini.thumbHidden = !AppState.settings.bitchordPlayer
+        mini.morphProgress = p
         // Visible even while the chrome flag is false: the pill is part of the
         // open/close shared-element motion and sits under the player wash.
         if (controller.state.track != null) mini.visibility = View.VISIBLE
         mini.invalidate()
+        updateMorphOverlay(p)
+    }
+
+    private fun updateMorphOverlay(progress: Float) {
+        val overlay = morphOverlay ?: return
+        if (!::player.isInitialized || !::mini.isInitialized || player.visibility != View.VISIBLE ||
+            AppState.settings.bitchordPlayer) {
+            overlay.hide()
+            return
+        }
+        overlay.show(player, mini, progress.coerceIn(0f, 1f))
     }
 
     /** Vertical swipe down: reveal the page and pill behind the player as the finger moves. */
@@ -654,11 +688,12 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         // A previous drag reversal hid the chrome; bring the page back under the wash.
         if (p > 0f && !chromeVisible) setChromeVisible(true)
         if (controller.state.track != null) {
-            mini.thumbHidden = true
+            mini.thumbHidden = !AppState.settings.bitchordPlayer
             mini.morphProgress = p
             if (mini.visibility != View.VISIBLE) mini.visibility = View.VISIBLE
         }
         mini.invalidate()
+        updateMorphOverlay(p)
     }
 
     /** Drag cancelled or settled back without closing: hide the chrome and pill again. */
@@ -669,12 +704,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun onArtMorphProgress(progress: Float) {
         if (!::mini.isInitialized) return
-        mini.thumbHidden = true
-        mini.morphProgress = progress.coerceIn(0f, 1f)
+        val p = progress.coerceIn(0f, 1f)
+        mini.thumbHidden = !AppState.settings.bitchordPlayer
+        mini.morphProgress = p
         mini.invalidate()
+        updateMorphOverlay(p)
     }
 
     fun onArtMorphEnd() {
+        morphOverlay?.hide()
         if (!::mini.isInitialized) return
         mini.thumbHidden = false
         mini.morphProgress = 1f
@@ -683,6 +721,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     fun onArtMorphEndOnPause() {
+        morphOverlay?.hide()
         if (!::mini.isInitialized) return
         mini.thumbHidden = false
         mini.morphProgress = 1f
