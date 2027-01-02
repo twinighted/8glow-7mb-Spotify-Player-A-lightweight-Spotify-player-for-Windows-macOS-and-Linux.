@@ -14,7 +14,7 @@ android {
         minSdk = 33
         targetSdk = 36
         versionCode = 20907
-        versionName = "0.2.9.7"
+        versionName = "0.2.9.7 Spyware"
         androidResources {
             localeFilters += listOf("en")
         }

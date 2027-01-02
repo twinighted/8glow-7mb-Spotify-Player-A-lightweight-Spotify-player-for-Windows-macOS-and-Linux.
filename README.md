@@ -2,20 +2,18 @@
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
-- Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9.7` (versionCode `20907`)
+- Version: `0.2.9.7 Spyware` logging edition (versionCode `20907`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.7-logging-arm64-v8a.apk`
+- Clean edition: `apk/0.2.9.7`, APK `android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk` (untouched, zero logging code)
 
-## 0.2.9.7 highlights (2027-01-02)
+## 0.2.9.7 Spyware logging edition highlights (2027-01-02)
 
-- **Soft linear pulse**: a switch in Animations, on by default, makes the pulse rise and fall once per beat in a straight line with no bounce, spring or overshoot. Off brings back the older curved every-other-beat style with the same beat map, BPM data, timing and haptics. The linear ramp uses no cosine or power step, so its tick cost is lower in host tests.
-- **Moving dock glow**: an optional Glass VFX switch, off by default, moves one soft cover-palette light slowly along the dock, the mini player and each dock icon outline. Speed (0 to 100, low default) and opacity sliders sit under it. Colours crossfade when the track changes. It pauses when hidden, in the background or the screen is off, never runs without a playing song, and halves speed under battery saver. Impact badge is Low green at the default speed and High red at high speed. Costs some frames on low-end phones. Off adds no draw work.
-- **Frosted glass cards**: every Settings group and the normal player control panel (progress and transport row) sit on quiet glass cards with the tab-bar rim highlight and a capped frosted blur that follows the tab blur strength slider. All cards share one throttled half-size window snapshot. Glass card blur always uses the tab blur strength slider and cap; it does not depend on the tab strip blur switch. Text stays bright on dark glass. No full-screen blur, and blur stops when the app is hidden. Settings layout, order and wording stay the same.
-- Keeps every 0.2.9.6 feature: tab strip blur strength slider, named settings profiles, baseline profile, memory caps and pulse/visualizer redraw limits. Clean edition only.
-- New settings save through the Rust settings JSON and follow named profiles. Every new setting has a plain explanation and impact label.
+- Logging edition built from clean 0.2.9.7 commit `2348832` on `apk/0.2.9.7-logging`; same versionCode `20907`, versionName `0.2.9.7 Spyware`. The clean 0.2.9.7 branch and APK stay untouched.
+- Carries forward the full 0.2.9.6 Spyware telemetry list (parts A, B, C and D) and adds 0.2.9.7 feature readings: pulse style old wave or new linear, pulse draw time per frame, glow on/off, glow speed and opacity, glow draw cost per frame, glass blur cost per card, skip state when hidden, background or screen off, and frame time comparison buckets for pulse style, glow on/off and glass on/off. See `RELEASE-NOTES-0.2.9.7-logging.md`.
+- Logs stay in never-deleted rolling 25 MB `.txt` files with no in-app clear and MARK on long press. Settings keeps the Spyware logs card with the crash-test row and the log export row, each with a plain explanation and impact label. Patch notes list both editions from newest to 0.2.3.
 
-## 0.2.9.6 highlights (2027-01-02)
+## 0.2.9.6 clean edition highlights (2027-01-02)
 
 - **Performance**: release build ships a baseline profile (startup and scroll paths), Rust release profile keeps LTO with one codegen unit, cover art stays at display size with a hard 1024 px cap and 6 MB memory cap, and bitmaps for songs leaving the queue are evicted. Blur and glow layers skip hidden/background/screen-off states, the strip blur radius has a hard 14 dp cap, and pulse/visualizer/dock redraw only when the visible frame changes. No logging code.
 - **Blur strength**: a 0 to 100 percent slider sits next to the bottom bar blur switch (low 30 percent default); the switch stays the master on/off. Low keeps the strip soft and light, high spreads the blur wider.
@@ -218,10 +216,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.7-logging-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.7-logging-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

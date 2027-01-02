@@ -4,8 +4,10 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -29,6 +31,7 @@ import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Repo
 import io.github.twinighted.rustifymobile.core.SettingsProfiles
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.DiscordConnection.REDIRECT_URI
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -50,12 +53,23 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var aboutDiagView: TextView? = null
     private var aboutCrashSummary = ""
     private var discordListenerBound = false
+    private var spyExporting = false
+    private var spyListHost: LinearLayout? = null
+    private var spyTotalView: TextView? = null
+    private val spyRefreshTick = object : Runnable {
+        override fun run() {
+            if (!isVisible || !isAttachedToWindow) return
+            refreshSpyCard()
+            mainHandler.postDelayed(this, 2500L)
+        }
+    }
 
     init {
         AppState.addListener(listener)
     }
 
     override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(spyRefreshTick)
         AppState.removeListener(listener)
         if (discordListenerBound) {
             DiscordGatewayPresence.setStatusListener(null)
@@ -105,6 +119,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             discordListenerBound = true
         }
         render()
+        mainHandler.removeCallbacks(spyRefreshTick)
+        mainHandler.postDelayed(spyRefreshTick, 2500L)
+    }
+
+    override fun onHidden() {
+        isVisible = false
+        mainHandler.removeCallbacks(spyRefreshTick)
     }
 
     override fun refresh() = render()
@@ -1382,6 +1403,136 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         })
         addCard(cache)
 
+        // ---- Spyware logs (0.2.9.7 Spyware logging edition only) ----
+        val spy = card("SPYWARE LOGS")
+        spy.addView(labelRow(
+            "Log files",
+            "Logging-only tester build. Plain .txt files in the app files folder (log-0001.txt and so on), split every 25 MB. Old files are never deleted or trimmed. Logging cannot be turned off or cleared inside the app and Clear cache leaves the logs untouched. Only uninstalling removes them."
+        ))
+        val logFiles = SpyLogger.files()
+        val logTotal = SpyLogger.totalBytes()
+        val logList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        spyListHost = logList
+        fillSpyLogList(logList, logFiles)
+        spy.addView(logList)
+        val totalView = Ui.label(context, "Total ${logFiles.size} files · ${formatBytes(logTotal)}", 12.5f, Color.WHITE, 0.64f).apply {
+            setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
+        }
+        spyTotalView = totalView
+        spy.addView(totalView)
+        spy.addView(labelRow(
+            "Crash test",
+            "Writes a marked crash test entry, stack trace and the last 50 actions to the log files without closing the app or changing the crash report. Use it to check that crash lines are captured and appear in the export. Tokens, passwords, auth headers and typed text are never written."
+        ))
+        val crashTest = GlassButton(context).apply {
+            configure(null, "Run crash test", 42f, false, accent, 16f)
+            textSp = 13.5f
+            contentDescription = "Run crash test and write a test crash to the logs"
+            action = {
+                SpyLogger.event("SETTINGS", "crash_test_request screen=${SpyLogger.currentScreen ?: "?"}")
+                SpyLogger.event("CRASH", "TEST marker=SPYWARE_CRASH_TEST")
+                val test = IllegalStateException("Spyware crash test")
+                SpyLogger.crash(Thread.currentThread(), test)
+                SpyLogger.event("SETTINGS", "crash_test_done marker=SPYWARE_CRASH_TEST")
+                activity.toast("Crash test written to logs")
+            }
+        }
+        spy.addView(crashTest, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        spy.addView(labelRow(
+            "Log export",
+            "Builds one plain .txt file from all log files and saves a copy to the app external files folder for Export. Share opens the Android share sheet with the same combined file. The log files themselves are not changed or deleted."
+        ))
+        val exportLogs = GlassButton(context).apply {
+            configure("share", "Export logs", 44f, false, accent, 17f)
+            textSp = 13.5f
+            contentDescription = "Export all Spyware log files as one text file"
+            action = export@ {
+                if (spyExporting) return@export
+                spyExporting = true
+                isEnabled = false
+                alpha = 0.6f
+                val count = logFiles.size
+                val bytes = logTotal
+                SpyLogger.event("SETTINGS", "export_request files=$count bytes=$bytes")
+                Repo.bg {
+                    val file = SpyLogger.buildExportFile()
+                    val extDir = activity.getExternalFilesDir(null)?.let { java.io.File(it, "spy-export") }
+                    val copied = if (file != null && extDir != null) runCatching {
+                        if (!extDir.exists()) extDir.mkdirs()
+                        val dest = java.io.File(extDir, "rustify-spyware-logs.txt")
+                        file.copyTo(dest, overwrite = true)
+                        dest
+                    }.getOrNull() else null
+                    mainHandler.post {
+                        spyExporting = false
+                        isEnabled = true
+                        alpha = 1f
+                        if (file == null) {
+                            SpyLogger.error("SETTINGS", "export_failed reason=buildExportFile returned null files=$count bytes=$bytes")
+                            activity.toast("Could not export the log files.")
+                            return@post
+                        }
+                        SpyLogger.event("SETTINGS", "export_ready file=${file.name} bytes=${file.length()} sourceFiles=$count external=${if (copied != null) "yes" else "no"}")
+                        val msg = if (copied != null) "Exported to ${copied.absolutePath} (${formatBytes(copied.length())})" else "Exported ${file.name} (${formatBytes(file.length())})"
+                        activity.toast(msg)
+                    }
+                }
+            }
+        }
+        val shareLogs = GlassButton(context).apply {
+            configure("share", "Share logs", 44f, false, accent, 17f)
+            textSp = 13.5f
+            contentDescription = "Share Spyware log files as one text file"
+            action = share@ {
+                if (spyExporting) return@share
+                spyExporting = true
+                isEnabled = false
+                alpha = 0.6f
+                val count = logFiles.size
+                val bytes = logTotal
+                SpyLogger.event("SETTINGS", "share_request files=$count bytes=$bytes")
+                Repo.bg {
+                    val file = SpyLogger.buildExportFile()
+                    mainHandler.post {
+                        spyExporting = false
+                        isEnabled = true
+                        alpha = 1f
+                        if (file == null) {
+                            SpyLogger.error("SETTINGS", "share_failed reason=buildExportFile returned null files=$count bytes=$bytes")
+                            activity.toast("Could not prepare the log files.")
+                            return@post
+                        }
+                        SpyLogger.event("SETTINGS", "share_ready file=${file.name} bytes=${file.length()} sourceFiles=$count")
+                        runCatching {
+                            val uri = Uri.parse("content://io.github.twinighted.rustifymobile.spylogs/rustify-spyware-logs.txt")
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "Rustify Mobile 0.2.9.7 Spyware logs")
+                                clipData = ClipData.newUri(context.contentResolver, "Rustify Spyware logs", uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            val chooser = Intent.createChooser(send, "Share Spyware logs")
+                            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            activity.startActivity(chooser)
+                        }.onFailure { err ->
+                            SpyLogger.error("SETTINGS", "share_failed", err)
+                            activity.toast("No app is available to share the log files.")
+                        }
+                    }
+                }
+            }
+        }
+        val spyButtons = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(exportLogs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(shareLogs, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (8f * dm).toInt()
+            })
+        }
+        spy.addView(spyButtons)
+        addCard(spy)
+
         // ---- Downloads ----
         val downloads = card("DOWNLOADS")
         downloads.addView(labelRow(
@@ -1801,6 +1952,37 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         return col
     }
 
+    private fun fillSpyLogList(host: LinearLayout, files: List<java.io.File>) {
+        host.removeAllViews()
+        if (files.isEmpty()) {
+            host.addView(Ui.label(context, "No log files yet.", 12.5f, Color.WHITE, 0.64f).apply {
+                setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
+            })
+            return
+        }
+        for (f in files) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (2f * dm).toInt(), 0, (2f * dm).toInt())
+            }
+            row.addView(Ui.label(context, f.name, 12.5f, Color.WHITE, 0.82f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Ui.label(context, formatBytes(f.length()), 12.5f, Color.WHITE, 0.64f))
+            host.addView(row)
+        }
+    }
+
+    private fun refreshSpyCard() {
+        val files = SpyLogger.files()
+        spyTotalView?.text = "Total ${files.size} files · ${formatBytes(files.sumOf { it.length() })}"
+        val host = spyListHost ?: return
+        val expectedNames = files.joinToString(",") { "${it.name}:${it.length()}" }
+        if (host.tag != expectedNames) {
+            host.tag = expectedNames
+            fillSpyLogList(host, files)
+        }
+    }
+
     private fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "0 B"
         if (bytes < 1024L) return "$bytes B"
@@ -1860,6 +2042,12 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val t = title.lowercase()
         if (t.contains("soft linear pulse") || t.contains("dock glow opacity")) {
             return Impact("Low", Color.parseColor("#34D399"))
+        }
+        if (t.contains("crash test") || t.contains("log files")) {
+            return Impact("Low", Color.parseColor("#34D399"))
+        }
+        if (t.contains("log export")) {
+            return Impact("Medium", Color.parseColor("#FB923C"))
         }
         if (t.contains("dock glow")) {
             val sp = AppState.settings.dockGlowSpeed.coerceIn(0f, 1f)

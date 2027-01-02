@@ -13,6 +13,7 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.SystemClock
 import io.github.twinighted.rustifymobile.core.AppState
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     var accent: Int = Ui.GREEN
@@ -73,11 +74,22 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
      * strength and RenderEffect pattern, and stops when the app is hidden.
      */
     private fun drawFrosted(canvas: Canvas, r: Float, dm: Float) {
-        if (!RenderGate.effectsAllowed(this)) return
+        if (!RenderGate.effectsAllowed(this)) {
+            SpyLogger.noteFeatureSkip("glass_blur", RenderGate.skipReason(this))
+            return
+        }
         val strength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
-        if (strength <= 0.001f) return
-        val bmp = GlassBackdrop.snapshot(SystemClock.uptimeMillis()) ?: return
+        if (strength <= 0.001f) {
+            SpyLogger.noteFeatureSkip("glass_blur", "strength_zero")
+            return
+        }
+        val bmp = GlassBackdrop.snapshot(SystemClock.uptimeMillis())
+        if (bmp == null) {
+            SpyLogger.noteFeatureSkip("glass_blur", "no_backdrop")
+            return
+        }
         if (bmp.isRecycled) return
+        val blurStart = System.nanoTime()
         val radiusPx = (strength * 14f * dm).coerceAtLeast(0.5f)
         if (blurRadiusPx != radiusPx) {
             blurRadiusPx = radiusPx
@@ -104,6 +116,7 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
             canvas.drawBitmap(bmp, null, full, blurPaint)
         }
         canvas.restoreToCount(save)
+        SpyLogger.noteGlassBlur((System.nanoTime() - blurStart).coerceAtLeast(0L), width, height)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -133,7 +146,10 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         }
         val r = cornerDp * dm
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        if (frosted) drawFrosted(canvas, r, dm)
+        if (frosted) {
+            SpyLogger.noteGlassCardFrame()
+            drawFrosted(canvas, r, dm)
+        }
         val glass = AppState.settings.glassOpacity
         val outline = Ui.outlineStrength(AppState.settings.outlineOpacity)
         val outlineExtra = (outline - 1f).coerceIn(0f, 1f)

@@ -14,6 +14,7 @@ import io.github.twinighted.rustifymobile.RustifyApp
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.SongPalette
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 /**
  * Optional moving song-colour light around the dock bar, mini player and each
@@ -51,6 +52,10 @@ object DockGlow {
     private var shown1 = 0
     private var shown2 = 0
     private var fadeStartMs = 0L
+    private var logFrameToken = -1L
+    private var logFrameNs = 0L
+    private var logFrameOutlines = 0
+    private var lastSaverLogged: Boolean? = null
 
     private var powerManager: PowerManager? = null
     private var powerContext: Context? = null
@@ -58,13 +63,25 @@ object DockGlow {
     /** Draws the moving light along [rect] with rounded corners of [radius]. */
     fun draw(canvas: Canvas, rect: RectF, radius: Float, dm: Float, accent: Int, view: View, slot: Int) {
         val s = AppState.settings
-        if (!s.animations || !s.dockGlow) return
+        if (!s.animations) {
+            SpyLogger.noteFeatureSkip("glow", "animations_off")
+            flushLogFrame()
+            return
+        }
+        if (!s.dockGlow) {
+            SpyLogger.noteFeatureSkip("glow", "off")
+            flushLogFrame()
+            return
+        }
         if (!BpmPulse.isRunning || !RenderGate.effectsAllowed(view) || !view.isShown) {
+            SpyLogger.noteFeatureSkip("glow", if (!RenderGate.effectsAllowed(view) || !view.isShown) RenderGate.skipReason(view) else "no_song_or_paused")
             lastMs = 0L
             lastPrepareMs = 0L
+            flushLogFrame()
             return
         }
         if (rect.width() <= 1f || rect.height() <= 1f) return
+        val drawStart = System.nanoTime()
         // All outlines of one view draw in the same millisecond: advance phase,
         // palette and battery state once per frame, then reuse them.
         val now = SystemClock.elapsedRealtime()
@@ -74,6 +91,10 @@ object DockGlow {
             val dt = if (lastMs == 0L) 0.0 else ((now - lastMs).coerceIn(0L, 50L)) / 1000.0
             lastMs = now
             val saver = isBatterySaver(view.context)
+            if (lastSaverLogged != saver) {
+                lastSaverLogged = saver
+                SpyLogger.event("GLOW", "state saver=${if (saver) 1 else 0} speed=${s.dockGlowSpeed} opacity=${s.dockGlowOpacity} enabled=1 screen=${SpyLogger.currentScreen ?: "?"}")
+            }
             val speed = s.dockGlowSpeed.coerceIn(0f, 1f)
             val cyclesPerSec = (0.035f + speed * 0.22f) * (if (saver) 0.5f else 1f)
             phase = (phase + dt * cyclesPerSec) % 1.0
@@ -118,6 +139,24 @@ object DockGlow {
         stroke.alpha = 255
         canvas.drawRoundRect(rect, radius, radius, stroke)
         stroke.shader = null
+        val drawNs = (System.nanoTime() - drawStart).coerceAtLeast(0L)
+        val token = SpyLogger.currentFrameToken()
+        if (token != logFrameToken) {
+            flushLogFrame()
+            logFrameToken = token
+        }
+        logFrameNs += drawNs
+        logFrameOutlines++
+    }
+
+    fun flushLogFrameNow() = flushLogFrame()
+
+    private fun flushLogFrame() {
+        if (logFrameNs > 0L) {
+            SpyLogger.noteGlowFrame(logFrameNs, logFrameOutlines)
+            logFrameNs = 0L
+            logFrameOutlines = 0
+        }
     }
 
     private fun updateColors(context: Context, accent: Int, now: Long) {

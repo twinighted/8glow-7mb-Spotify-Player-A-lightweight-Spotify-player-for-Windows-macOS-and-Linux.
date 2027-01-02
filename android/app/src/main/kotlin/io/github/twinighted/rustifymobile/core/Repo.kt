@@ -116,7 +116,14 @@ object Repo {
     }
 
     fun api(method: String, path: String, body: String = ""): ApiResult {
+        val t0 = SystemClock.elapsedRealtime()
         val res = Core.api(method, path, body)
+        val ms = SystemClock.elapsedRealtime() - t0
+        val cleanPath = path.substringBefore('?').substringBefore('#').take(140)
+        val err = if (res.ok) "" else if (res.status > 0) "http_${res.status}" else if (AppState.settings.offlineMode) "offline_mode" else "network"
+        SpyLogger.network("api.spotify.com", cleanPath, method, res.status, body.toByteArray().size.toLong(), 0L, ms, kind = "api", error = err)
+        if (res.status == 429) SpyLogger.event("NET", "http_429 path=$cleanPath retryAfterSecs=${res.retryAfter} ms=$ms")
+        if (!res.ok && res.status == 429) SpyLogger.warn("NET", "api_429 path=$cleanPath retryAfter=${res.retryAfter} ms=$ms")
         // The Rust core may have refreshed the access token; mirror it into encrypted storage.
         syncSessionToStore()
         if (!res.ok && res.status == 401 && AppState.signedIn && !hasCoreTokens()) expireLocalSession()
@@ -589,6 +596,11 @@ object Repo {
             mid = res.optDouble("mid", 0.0).toFloat().coerceIn(0f, 1f),
             treble = res.optDouble("treble", 0.0).toFloat().coerceIn(0f, 1f),
             beatPhaseMs = res.optDouble("beatPhaseMs", 0.0).toFloat().let { if (it.isFinite()) it else 0f },
+            loudnessLufs = if (res.isNull("loudnessLufs")) null else res.optDouble("loudnessLufs", 0.0).toFloat().takeIf { it.isFinite() },
+            peakDb = if (res.isNull("peakDb")) null else res.optDouble("peakDb", 0.0).toFloat().takeIf { it.isFinite() },
+            audioLoadSource = res.optString("audioLoadSource", "none"),
+            audioLoadCacheMs = res.optLong("audioLoadCacheMs", 0L),
+            audioLoadNetworkMs = res.optLong("audioLoadNetworkMs", 0L),
             shuffle = res.optBoolean("shuffle", false),
             repeatMode = repeat,
             contextUri = res.optString("contextUri").takeIf { it.startsWith("spotify:") }
@@ -734,9 +746,13 @@ object Repo {
     /** Network lookup; a failed lookup carries a clean, readable reason instead of a URL. */
     private fun networkLyrics(track: Track): Lyrics {
         val artist = track.artist.substringBefore(",").trim()
+        val lyrAt = SystemClock.elapsedRealtime()
         val res = Core.lyrics(artist, track.title, track.album, track.durationMs)
+        val lyrMs = SystemClock.elapsedRealtime() - lyrAt
+        SpyLogger.noteLyrics("network_fetch", "id=${track.id} ms=$lyrMs ok=${res.optBoolean("ok", false)}")
         if (!res.optBoolean("ok", false)) {
             val msg = res.optString("error").trim().ifEmpty { "No lyrics found for this song." }
+            SpyLogger.warn("LYRICS", "fetch_failed id=${track.id} ms=$lyrMs errorHash=${Integer.toHexString(msg.hashCode())} errorLen=${msg.length}")
             return Lyrics(error = msg)
         }
         val synced = Json.parseLrc(res.optString("synced"))
@@ -772,8 +788,14 @@ object Repo {
         if (texts.isEmpty()) return base
         val arr = JSONArray()
         texts.forEach { arr.put(it) }
+        val trAt = SystemClock.elapsedRealtime()
         val res = Core.translateLyrics(arr)
-        if (!res.optBoolean("ok", false)) return base
+        val trMs = SystemClock.elapsedRealtime() - trAt
+        if (!res.optBoolean("ok", false)) {
+            SpyLogger.warn("LYRICS", "translation_failed lines=${texts.size} ms=$trMs")
+            return base
+        }
+        SpyLogger.noteLyrics("translation", "lines=${texts.size} ms=$trMs translated=${res.optBoolean("translated", false)} lang=${res.optString("language").take(20)}")
         val language = res.optString("language")
         if (!res.optBoolean("translated", false)) return base.copy(language = language)
         val tr = res.optJSONArray("translations") ?: return base.copy(language = language)
@@ -863,11 +885,17 @@ object Repo {
             }
         }
         val epoch = downloadEpoch
+        val dlAt = SystemClock.elapsedRealtime()
+        val queued = synchronized(downloadingIds) { downloadingIds.size }
+        SpyLogger.noteDownload("queued", queue = queued, parallel = queued, detail = "id=${track.id}")
         downloadIo.execute {
+            val waitMs = SystemClock.elapsedRealtime() - dlAt
+            SpyLogger.noteDownload("start", ms = waitMs, parallel = queued, detail = "id=${track.id} queueWaitMs=$waitMs")
             var pinned = false
             val result = runCatching {
                 val audio = Core.downloadTrack(track.uri)
                 if (!audio.optBoolean("ok", false)) {
+                    SpyLogger.noteDownload("failed", ms = SystemClock.elapsedRealtime() - dlAt, detail = "id=${track.id} errorHash=${Integer.toHexString(audio.optString("error", "unknown").hashCode())}")
                     throw IllegalStateException(audio.optString("error", "Couldn't download this song."))
                 }
                 pinned = true
@@ -901,6 +929,7 @@ object Repo {
                     translationMiss.remove(track.id)
                     lyricCache.put(track.id + "|tr", savedLyrics)
                 }
+                SpyLogger.noteDownload("finished", bytes = audio.optLong("bytes", 0L), ms = SystemClock.elapsedRealtime() - dlAt, detail = "id=${track.id} bitrateKbps=${if (track.durationMs > 0 && audioBytes > 0) (audioBytes * 8L / track.durationMs).toInt() else 0} source=spotify")
                 true
             }.onFailure {
                 // Never leave pinned audio behind when a later step fails.
@@ -993,12 +1022,17 @@ object Repo {
 
     /** Clears streamed audio cache, cached artwork and memory lyrics. Downloads are kept. */
     fun clearCache(cb: (Result<Long>) -> Unit) = bgResult({
+        SpyLogger.event("CACHE", "clear_request note=log_files_untouched")
         val res = Core.clearCache()
-        if (!res.optBoolean("ok", true)) throw IllegalStateException(res.optString("error", "Could not clear the cache."))
+        if (!res.optBoolean("ok", true)) {
+            SpyLogger.error("CACHE", "clear_failed errorHash=${Integer.toHexString(res.optString("error", "unknown").hashCode())}")
+            throw IllegalStateException(res.optString("error", "Could not clear the cache."))
+        }
         val audioFreed = res.optLong("freedBytes", 0L)
         val artFreed = ImageLoader.clearCache()
         lyricCache.evictAll()
         translationMiss.evictAll()
+        SpyLogger.event("CACHE", "cleared audioBytes=$audioFreed artBytes=$artFreed lyricEntries=${lyricCache.size()} totalFreed=${audioFreed + artFreed} logFiles=${SpyLogger.files().size} logBytes=${SpyLogger.totalBytes()}")
         audioFreed + artFreed
     }, cb)
 

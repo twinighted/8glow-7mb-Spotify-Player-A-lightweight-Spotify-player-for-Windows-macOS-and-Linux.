@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import io.github.twinighted.rustifymobile.core.ImageLoader
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.PlaybackState as PlayerState
 
 /**
@@ -34,6 +35,7 @@ class PlaybackService : Service() {
     private var artUrl: String = ""
     private var artBitmap: Bitmap? = null
     private var lastNotificationKey: String = ""
+    private var lastMediaLogState: String = ""
     private var lastAccent: Int = 0
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -41,6 +43,7 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        SpyLogger.event("SERVICE", "playback_create")
         createChannel()
         val s = MediaSession(this, "Rustify").apply {
             // Media button and transport routing is automatic on Android 13+ (the old flags are deprecated).
@@ -130,11 +133,13 @@ class PlaybackService : Service() {
             true
         }.getOrDefault(false)
         if (!started) {
+            SpyLogger.error("SERVICE", "startForeground failed action=${intent?.action ?: "none"} startId=$startId fg=${foregroundStarted}")
             active = false
             releaseWakeLock()
             runCatching { stopSelf() }
             return START_NOT_STICKY
         }
+        SpyLogger.event("SERVICE", "startForeground ok action=${intent?.action ?: "none"} startId=$startId playing=${state.isPlaying} hasTrack=${state.track != null} flags=$flags")
         active = true
         val action = intent?.action
         if (action == ACTION_STOP) {
@@ -265,6 +270,11 @@ class PlaybackService : Service() {
             )
             .build()
         session?.setPlaybackState(playState)
+        val mediaState = "${state.isPlaying}|${state.track?.id?.hashCode() ?: 0}|${state.track?.durationMs ?: 0L}"
+        if (mediaState != lastMediaLogState) {
+            lastMediaLogState = mediaState
+            SpyLogger.event("SERVICE", "media_session playing=${state.isPlaying} hasTrack=${state.track != null} posMs=${position.coerceAtLeast(0L)} durationMs=${state.track?.durationMs ?: 0L} force=$force")
+        }
         if (force || lastNotificationKey != key || lastAccent != accent) {
             val meta = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, t?.title.orEmpty())
@@ -285,6 +295,7 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        SpyLogger.event("SERVICE", "playback_destroy wasCurrent=${instance === this} fg=$foregroundStarted")
         // A replacement service can start before the old instance is destroyed; never clear
         // the replacement's active/instance state or remove its notification card.
         val wasCurrent = instance === this

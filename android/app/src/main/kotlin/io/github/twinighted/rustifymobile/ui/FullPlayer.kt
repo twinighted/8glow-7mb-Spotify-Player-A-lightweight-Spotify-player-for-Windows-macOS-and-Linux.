@@ -28,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.twinighted.rustifymobile.MainActivity
 import io.github.twinighted.rustifymobile.RustifyApp
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
@@ -1226,6 +1227,7 @@ class FullPlayer(
         val already = sheetOpen
         sheetOpen = true
         activePanel = panel
+        SpyLogger.event("SCREEN", "open name=sheet:$panel already=$already")
         // Lyrics open over a transparent background and hide every transport and
         // volume control, in both the normal player and the BitChord player.
         val lyrics = panel == "lyrics"
@@ -1280,6 +1282,7 @@ class FullPlayer(
 
     fun closeSheet() {
         if (!sheetOpen) return
+        SpyLogger.event("SCREEN", "close name=sheet:${activePanel.ifEmpty { "unknown" }}")
         sheetOpen = false
         activePanel = ""
         applyPanelVisibility()

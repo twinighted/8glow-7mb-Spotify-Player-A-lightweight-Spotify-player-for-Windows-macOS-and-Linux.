@@ -71,4 +71,12 @@ object RenderGate {
 
     /** Blur and glow layers draw only when the app, screen and view are all visible. */
     fun effectsAllowed(view: View): Boolean = canAnimate(view)
+
+    /** Short reason why a layer is skipped, for logs only. */
+    fun skipReason(view: View): String = when {
+        !screenOn -> "screen_off"
+        !foreground -> "background"
+        !view.isShown || view.windowVisibility != View.VISIBLE -> "view_hidden"
+        else -> "ok"
+    }
 }

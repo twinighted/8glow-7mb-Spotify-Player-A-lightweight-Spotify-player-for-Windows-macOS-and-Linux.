@@ -20,6 +20,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 
 /**
  * Connected glass bottom tab bar with a sliding bubble.
@@ -472,6 +473,14 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val blurStrength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
         val stripBlur = AppState.settings.tabStripBlur && fxAllowed && blurStrength > 0.001f
         if (!stripBlur) {
+            if (AppState.settings.tabStripBlur) {
+                val reason = when {
+                    !fxAllowed -> RenderGate.skipReason(this)
+                    blurStrength <= 0.001f -> "strength_zero"
+                    else -> "off"
+                }
+                SpyLogger.noteFeatureSkip("tab_blur", reason)
+            }
             stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
             stripSnapshot = null
             stripSnapshotDirty = true
@@ -488,6 +497,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             }
             val snap = stripSnapshot
             if (snap != null && !snap.isRecycled) {
+                val blurStart = System.nanoTime()
                 val saveBlur = canvas.save()
                 canvas.clipPath(clipPath)
                 blurPaint.alpha = 255
@@ -504,6 +514,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 }.getOrDefault(false)
                 if (!drewBlur) canvas.drawBitmap(snap, null, blurRect, blurPaint)
                 canvas.restoreToCount(saveBlur)
+                SpyLogger.noteTabStripBlur((System.nanoTime() - blurStart).coerceAtLeast(0L))
+            } else {
+                SpyLogger.noteFeatureSkip("tab_blur", "no_backdrop")
             }
         }
         fill.shader = bodyShader

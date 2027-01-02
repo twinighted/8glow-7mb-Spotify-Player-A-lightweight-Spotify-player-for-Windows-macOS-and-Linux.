@@ -110,6 +110,23 @@ class PlayerController(private val app: RustifyApp) {
     private var lastObservedElapsed: Long = 0L
     private var paletteTrackId: String? = null
     private var paletteWarmedFor: String? = null
+    // Logging edition state (no effect on playback behavior).
+    private var logPlayReqAt = 0L
+    private var logPlayReqId = ""
+    private var logFirstSoundKey = ""
+    private var logTrackStartedAt = 0L
+    private var logTrackEndedAt = 0L
+    private var logStateAt = 0L
+    private var logPlayMs = 0L
+    private var logPauseMs = 0L
+    private var logLastSeekPos = -1L
+    private var logSeekCount = 0
+    private var logTimingReqAt = 0L
+    private var logTimingReqCount = 0
+    private var logTimingRescans = 0
+    private var logLastTimingTextKey = ""
+    private var logSkipAt = 0L
+    private var logLastError: String? = null
 
     private val delayedRefresh = Runnable { refreshNow() }
 
@@ -134,7 +151,9 @@ class PlayerController(private val app: RustifyApp) {
     private fun fetchTiming(trackId: String) {
         if (timingPollInFlight || !app.nativeReady || trackId.isEmpty()) return
         timingPollInFlight = true
-        lastTimingPollElapsed = SystemClock.elapsedRealtime()
+        logTimingReqAt = SystemClock.elapsedRealtime()
+        logTimingReqCount++
+        lastTimingPollElapsed = logTimingReqAt
         Repo.bg {
             val res = runCatching { Core.playerTiming() }.getOrNull()
             handler.post {
@@ -142,7 +161,11 @@ class PlayerController(private val app: RustifyApp) {
                 if (res != null && res.optBoolean("ok", false) && res.optBoolean("ready", false) && state.track?.id == trackId) {
                     val map = res.optString("map", "")
                     if (map.isNotEmpty() && map != timingText) {
+                        val key = trackId + "|" + map.length
+                        if (logLastTimingTextKey.startsWith("$trackId|")) logTimingRescans++
+                        logLastTimingTextKey = key
                         timingText = map
+                        SpyLogger.event("MAP", "file_load id=$trackId bytes=${map.toByteArray().size} polls=$logTimingReqCount waitMs=${SystemClock.elapsedRealtime() - logTimingReqAt} rescans=$logTimingRescans source=saved")
                         notifyPlaybackChanged()
                     }
                 }
@@ -213,7 +236,10 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun notifyTrackChanged() { for (l in listeners) l.onTrackChanged() }
-    private fun notifyPlaybackChanged() { for (l in listeners) l.onPlaybackChanged() }
+    private fun notifyPlaybackChanged() {
+        SpyLogger.playbackActive = state.isPlaying
+        for (l in listeners) l.onPlaybackChanged()
+    }
     private fun notifyProgress() { for (l in listeners) l.onProgress() }
     private fun notifyLyrics() { for (l in listeners) l.onLyricsChanged() }
     private fun notifyQueue() { for (l in listeners) l.onQueueChanged() }
@@ -222,7 +248,14 @@ class PlayerController(private val app: RustifyApp) {
     private fun notifyAppearance() { for (l in listeners) l.onAppearanceChanged() }
 
     private fun error(message: String) {
+        SpyLogger.error("PLAY", "ERROR ${logInfo()} msgHash=${Integer.toHexString(message.hashCode())} msgLen=${message.length}")
         for (l in listeners) l.onError(message)
+    }
+
+    private fun logInfo(s: PlaybackState = state): String {
+        val t = s.track
+        // Opaque hash only: song titles, artists, lyrics, queries and profile names are never logged.
+        return "trackHash=${Integer.toHexString(t?.id?.hashCode() ?: 0)} durationMs=${t?.durationMs ?: 0L} localFile=${t?.uri?.startsWith("local") ?: false} posMs=${s.progressMs} source=${s.contextUri ?: "local"} vol=${String.format(java.util.Locale.US, "%.2f", s.volume)} loudnessLufs=${s.loudnessLufs?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"} peakDb=${s.peakDb?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"} audioLoadSource=${s.audioLoadSource} audioLoadCacheMs=${s.audioLoadCacheMs} audioLoadNetworkMs=${s.audioLoadNetworkMs}"
     }
 
     /** MainActivity sets this so queue actions can show a short Undo toast. */
@@ -232,6 +265,7 @@ class PlayerController(private val app: RustifyApp) {
     /** Shares a short one-off message with the UI (shown in the player, not over lyrics). */
     fun postNotice(message: String) {
         if (message.isEmpty()) return
+        SpyLogger.event("PLAY", "notice msgHash=${Integer.toHexString(message.hashCode())} msgLen=${message.length} ${logInfo()}")
         notice = message
         notifyNotice()
     }
@@ -245,6 +279,7 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     private fun failPlayback(message: String) {
+        SpyLogger.error("PLAY", "FAIL ${logInfo()} errorHash=${Integer.toHexString(message.hashCode())} errorLen=${message.length}")
         playbackError = message.ifBlank { "Couldn't play this song. Tap Retry." }
         playbackRetryAfterSecs = 0L
         retryWaitUntilElapsed = 0L
@@ -335,20 +370,33 @@ class PlayerController(private val app: RustifyApp) {
         val queueChanged = queue != snap.queue
         val next = snap.state
         state = next
-        val elapsedSinceObserved = if (lastObservedElapsed == 0L) 0L else SystemClock.elapsedRealtime() - lastObservedElapsed
+        val logNow = SystemClock.elapsedRealtime()
+        val elapsedSinceObserved = if (lastObservedElapsed == 0L) 0L else logNow - lastObservedElapsed
         val expected = lastObservedPosition + if (next.isPlaying) elapsedSinceObserved else 0L
         val seekDetected = prevTrackId == next.track?.id && Math.abs(next.progressMs - expected) > 1800L
         lastObservedPosition = next.progressMs
-        lastObservedElapsed = SystemClock.elapsedRealtime()
-        fetchedAtElapsed = SystemClock.elapsedRealtime()
+        lastObservedElapsed = logNow
+        fetchedAtElapsed = logNow
         queue = snap.queue
         evictLeftQueueArt(next.track, snap.queue)
         val newTrackId = next.track?.id
         val trackChanged = newTrackId != prevTrackId
         if (trackChanged) {
+            val gap = if (logTrackEndedAt > 0L) logNow - logTrackEndedAt else 0L
+            SpyLogger.noteAction("track", "fromHash=${Integer.toHexString(prevTrack?.id?.hashCode() ?: 0)} toHash=${Integer.toHexString(newTrackId?.hashCode() ?: 0)} playing=${next.isPlaying}")
+            SpyLogger.event("PLAY", "track_change fromHash=${Integer.toHexString(prevTrack?.id?.hashCode() ?: 0)} toHash=${Integer.toHexString(newTrackId?.hashCode() ?: 0)} durationMs=${next.track?.durationMs ?: 0L} posMs=${next.progressMs} source=${next.contextUri ?: "local"} playing=${next.isPlaying} gapFromLastEndMs=$gap tapToSoundMs=${SpyLogger.consumeActionTapToSoundMs()} loadTransport=${SpyLogger.currentTransport()} loudnessLufs=${next.loudnessLufs?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"} peakDb=${next.peakDb?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"} audioLoadSource=${next.audioLoadSource} audioLoadCacheMs=${next.audioLoadCacheMs} audioLoadNetworkMs=${next.audioLoadNetworkMs}")
+            if (logTrackStartedAt > 0L) SpyLogger.event("PLAY", "track_end previousHash=${Integer.toHexString(prevTrack?.id?.hashCode() ?: 0)} playedMs=${logNow - logTrackStartedAt}")
+            if (gap > 0L) SpyLogger.event("PLAY", "track_gap nextStartMs=$gap id=${newTrackId ?: "-"} kind=${if (logNow - logSkipAt < 2000L) "skip" else "natural_or_action"}")
+            logTrackStartedAt = logNow
+            logTrackEndedAt = 0L
+            logFirstSoundKey = ""
             timingText = ""
             timingPollInFlight = false
             lastTimingPollElapsed = 0L
+            logTimingReqAt = logNow
+            logTimingReqCount = 0
+            logTimingRescans = 0
+            logLastTimingTextKey = ""
             next.track?.id?.let { fetchTiming(it) }
             if (!backgroundEvent) loadLyrics(next.track) else {
                 lyrics = null
@@ -358,10 +406,38 @@ class PlayerController(private val app: RustifyApp) {
             }
             notifyTrackChanged()
         }
-        if (queueChanged) notifyQueue()
+        if (queueChanged) {
+            SpyLogger.event("PLAY", "queue_change size=${snap.queue.size} action=engine_update ${logInfo(next)}")
+            notifyQueue()
+        }
         syncService(next)
         val playingChanged = next.isPlaying != prevPlaying
         updateWrapped(prevTrack, next, trackChanged, playingChanged)
+        if (playingChanged) {
+            val stateMs = if (logStateAt > 0L) logNow - logStateAt else 0L
+            if (prevPlaying) logPlayMs += stateMs else logPauseMs += stateMs
+            SpyLogger.playbackActive = next.isPlaying
+            if (next.isPlaying) {
+                AudioFocusTracker.acquire()
+                val firstSound = logPlayReqId.isNotEmpty() && logPlayReqId == (newTrackId ?: "") && logFirstSoundKey != newTrackId
+                if (firstSound) {
+                    logFirstSoundKey = newTrackId ?: ""
+                    SpyLogger.event("PLAY", "first_sound id=${newTrackId ?: "-"} waitMs=${if (logPlayReqAt > 0L) logNow - logPlayReqAt else 0L} bufferingMs=${if (logPlayReqAt > 0L) logNow - logPlayReqAt else 0L} timeline tap=${logPlayReqAt} audio=${logNow} firstPulse=pending lyrics=pending tapToSoundMs=${SpyLogger.sinceLastTapMs()} loadTransport=${SpyLogger.currentTransport()} cacheLoadMs=${next.audioLoadCacheMs} networkLoadMs=${next.audioLoadNetworkMs} loadSource=${next.audioLoadSource} loudnessLufs=${next.loudnessLufs?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"} peakDb=${next.peakDb?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "NA"}")
+                }
+                SpyLogger.event("PLAY", "resume state=playing ${logInfo(next)}")
+            } else {
+                if (logTrackStartedAt > 0L) logTrackEndedAt = logNow
+                AudioFocusTracker.release()
+                SpyLogger.event("PLAY", "pause state=paused ${logInfo(next)} playedMs=${if (logTrackStartedAt > 0L) logNow - logTrackStartedAt else 0L} sessionPlayMs=$logPlayMs sessionPauseMs=$logPauseMs")
+            }
+            SpyLogger.onPlaybackStateChanged(next.isPlaying, next.volume)
+        }
+        if (seekDetected) {
+            val dist = (next.progressMs - expected).let { if (it < 0) -it else it }
+            logSeekCount++
+            SpyLogger.event("PLAY", "seek detected fromMs=$expected toMs=${next.progressMs} distanceMs=$dist count=$logSeekCount ${logInfo(next)}")
+        }
+        logStateAt = logNow
         if (trackChanged && next.isPlaying && next.track != null) app.store.historyCleared = false
         if (trackChanged || playingChanged || seekDetected) saveResumeState()
         if ((trackChanged || playingChanged || seekDetected) && AppState.discordRuntimeOn) DiscordGatewayPresence.onPlaybackChanged(next, AppState.signedIn)
@@ -383,6 +459,10 @@ class PlayerController(private val app: RustifyApp) {
         if (snapError != null) {
             if (snap.errorSerial != lastErrorSerial) {
                 lastErrorSerial = snap.errorSerial
+                if (snapError != logLastError) {
+                    logLastError = snapError
+                    SpyLogger.error("PLAY", "error serial=${snap.errorSerial} msgHash=${Integer.toHexString(snapError.hashCode())} msgLen=${snapError.length} retryAfterSecs=${snap.retryAfterSecs} ${logInfo()}")
+                }
                 playbackError = snapError
                 playbackRetryAfterSecs = snap.retryAfterSecs.coerceAtLeast(0L)
                 retryWaitUntilElapsed = if (snap.retryAfterSecs > 0L) {
@@ -610,11 +690,19 @@ class PlayerController(private val app: RustifyApp) {
         lyrics = null
         lyricsLoading = true
         notifyLyrics()
+        val lyrAt = SystemClock.elapsedRealtime()
+        SpyLogger.noteLyrics("load_start", "id=${track.id} translate=$translate force=$force")
         Repo.lyrics(track, translate, force) { result ->
             // Only the newest request may update the lyrics, even when the key is the same.
             if (request != lyricsRequestSeq || lyricsTrackId != key) return@lyrics
             lyrics = result
             lyricsLoading = false
+            val ms = SystemClock.elapsedRealtime() - lyrAt
+            SpyLogger.noteLyrics("loaded", "id=${track.id} ms=$ms synced=${result.synced.size} plain=${result.plain.size} source=${result.source} hasTranslation=${result.hasTranslation} hasError=${result.error != null}")
+            if (result.error != null) SpyLogger.warn("LYRICS", "error id=${track.id} errorHash=${Integer.toHexString(result.error.hashCode())} errorLen=${result.error.length}")
+            if (result.synced.isEmpty() && result.plain.isNotEmpty() && !result.instrumental && result.error == null) {
+                SpyLogger.warn("LYRICS", "sync_error id=${track.id} plainOnly=1 lines=${result.plain.size}")
+            }
             notifyLyrics()
         }
     }
@@ -636,6 +724,8 @@ class PlayerController(private val app: RustifyApp) {
             cb?.invoke(Result.success(Unit))
             return
         }
+        SpyLogger.noteQueueEdit("move", "from=$from to=$to size=${queue.size}")
+        SpyLogger.event("PLAY", "queue_move from=$from to=$to size=${queue.size}")
         Repo.playerMoveUpcoming(from, to) { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 120L)
@@ -670,6 +760,10 @@ class PlayerController(private val app: RustifyApp) {
             startIndex.coerceIn(0, valid.size - 1)
         }
         val label = if (valid.size == 1) "Single" else "Queue"
+        val picked = valid.getOrNull(start.coerceIn(0, valid.size - 1))
+        logPlayReqAt = SystemClock.elapsedRealtime()
+        logPlayReqId = picked?.id ?: ""
+        SpyLogger.event("PLAY", "request action=play trackHash=${Integer.toHexString(picked?.id?.hashCode() ?: 0)} durationMs=${picked?.durationMs ?: 0L} source=${contextUri ?: label} count=${valid.size} start=$start label=$label")
         startPlayback(valid, start, label, contextUri)
     }
 
@@ -758,6 +852,7 @@ class PlayerController(private val app: RustifyApp) {
 
     /** Removes every "up next" song without stopping the current one. Shows Undo for a few seconds. */
     fun clearUpcoming() {
+        SpyLogger.noteQueueEdit("clear_upcoming", "size=${queue.size}")
         Repo.playerClearUpcoming { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 150L)
@@ -773,6 +868,7 @@ class PlayerController(private val app: RustifyApp) {
             onDone?.invoke(false)
             return
         }
+        SpyLogger.noteQueueEdit("remove", "index=$index size=${queue.size}")
         Repo.playerRemoveUpcoming(index) { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 120L)
@@ -788,6 +884,7 @@ class PlayerController(private val app: RustifyApp) {
 
     /** Restores the queue to the state before the last remove or clear. */
     fun undoQueueChange() {
+        SpyLogger.noteQueueEdit("undo", "size=${queue.size}")
         Repo.playerUndoUpcoming { res ->
             res.onSuccess {
                 handler.postDelayed(delayedRefresh, 120L)
@@ -844,6 +941,7 @@ class PlayerController(private val app: RustifyApp) {
             return
         }
         val pause = state.isPlaying
+        SpyLogger.event("PLAY", "toggle action=${if (pause) "pause" else "play"} ${logInfo()}")
         if (!pause) {
             // Never resume audio without the media service: no silent playback without controls.
             if (!ensureServiceForResume()) {
@@ -852,6 +950,7 @@ class PlayerController(private val app: RustifyApp) {
             }
         }
         state = state.copy(isPlaying = !pause)
+        if (!pause) AudioFocusTracker.acquire() else AudioFocusTracker.release()
         notifyPlaybackChanged()
         pushSystemState(force = true)
         updateWidgetSnapshot()
@@ -874,9 +973,11 @@ class PlayerController(private val app: RustifyApp) {
     /** System media control: play. Works while the app is hidden. */
     fun onMediaPlay() {
         if (state.track == null || state.isPlaying) return
+        SpyLogger.event("PLAY", "media_play ${logInfo()}")
         // A sleep-timer stop removes the service but keeps the song loaded; restart it before resuming.
         if (!ensureServiceForResume()) return
         state = state.copy(isPlaying = true)
+        AudioFocusTracker.acquire()
         notifyPlaybackChanged()
         pushSystemState(force = true)
         updateWidgetSnapshot()
@@ -898,6 +999,8 @@ class PlayerController(private val app: RustifyApp) {
     /** System media control: pause. */
     fun onMediaPause() {
         if (state.track == null || !state.isPlaying) return
+        SpyLogger.event("PLAY", "media_pause ${logInfo()}")
+        AudioFocusTracker.release()
         state = state.copy(isPlaying = false)
         state = state.copy(progressMs = positionMs())
         fetchedAtElapsed = SystemClock.elapsedRealtime()
@@ -934,6 +1037,11 @@ class PlayerController(private val app: RustifyApp) {
             return
         }
         skipInFlight = true
+        logSkipAt = SystemClock.elapsedRealtime()
+        SpyLogger.noteAction("skip", "dir=$dir pending=$pendingSkip")
+        val skipTapMs = SpyLogger.sinceLastTapMs()
+        SpyLogger.captureActionTap()
+        SpyLogger.event("PLAY", "skip dir=$dir playedMs=${if (logTrackStartedAt > 0L) logSkipAt - logTrackStartedAt else 0L} pending=$pendingSkip tapToActionMs=$skipTapMs tapPending=true ${logInfo()}")
         val cb: (Result<Unit>) -> Unit = { res ->
             skipInFlight = false
             res.onSuccess {
@@ -969,6 +1077,7 @@ class PlayerController(private val app: RustifyApp) {
     fun seekTo(ms: Long) {
         val duration = state.track?.durationMs ?: 0L
         val target = if (duration > 0) ms.coerceIn(0L, duration) else ms.coerceAtLeast(0L)
+        SpyLogger.event("PLAY", "seek_request fromMs=${state.progressMs} toMs=$target distanceMs=${kotlin.math.abs(target - state.progressMs)} count=${logSeekCount + 1} ${logInfo()}")
         state = state.copy(progressMs = target)
         fetchedAtElapsed = SystemClock.elapsedRealtime()
         lastObservedPosition = target
@@ -983,8 +1092,12 @@ class PlayerController(private val app: RustifyApp) {
     }
 
     fun toggleShuffle() {
+        SpyLogger.event("PLAY", "shuffle request=${!state.shuffle} previous=${state.shuffle}")
         Repo.playerSetShuffle(!state.shuffle) { res ->
-            res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
+            res.onSuccess {
+                SpyLogger.event("PLAY", "shuffle set=${!state.shuffle}")
+                handler.postDelayed(delayedRefresh, 200L)
+            }
                 .onFailure { error(it.message ?: "Couldn't change shuffle.") }
         }
     }
@@ -995,8 +1108,13 @@ class PlayerController(private val app: RustifyApp) {
             "context" -> "track"
             else -> "off"
         }
+        SpyLogger.noteQueueEdit("repeat", "mode=$next previous=${state.repeatMode}")
+        SpyLogger.event("PLAY", "repeat request=$next previous=${state.repeatMode} tapToActionMs=${SpyLogger.sinceLastTapMs()}")
         Repo.playerSetRepeat(next) { res ->
-            res.onSuccess { handler.postDelayed(delayedRefresh, 200L) }
+            res.onSuccess {
+                SpyLogger.event("PLAY", "repeat set=$next")
+                handler.postDelayed(delayedRefresh, 200L)
+            }
                 .onFailure { error(it.message ?: "Couldn't change repeat.") }
         }
     }
@@ -1020,6 +1138,7 @@ class PlayerController(private val app: RustifyApp) {
             app, 0, Intent(app, SleepTimerReceiver::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        SpyLogger.event("PLAY", "sleep_timer set minutes=$minutes endWallMs=${if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0L}")
         if (minutes <= 0) {
             am.cancel(pi)
             val wasActive = app.store.sleepEndWallMs != 0L
@@ -1060,6 +1179,10 @@ class PlayerController(private val app: RustifyApp) {
             handler.post { onSleepTimerFired() }
             return
         }
+        val expectedEnd = app.store.sleepEndWallMs
+        val fireErrorMs = if (expectedEnd > 0L) System.currentTimeMillis() - expectedEnd else 0L
+        SpyLogger.event("PLAY", "sleep_timer_fired expectedEndMs=$expectedEnd accuracyMs=$fireErrorMs requestedMinutes=${app.store.sleepMinutes} ${logInfo()}")
+        if (kotlin.math.abs(fireErrorMs) > 5000L) SpyLogger.slow("sleepTimer", "alarm", kotlin.math.abs(fireErrorMs), "expectedEndMs=$expectedEnd fireErrorMs=$fireErrorMs")
         stopTicker()
         handler.removeCallbacks(delayedRefresh)
         WrappedStats.onPlayStopped()

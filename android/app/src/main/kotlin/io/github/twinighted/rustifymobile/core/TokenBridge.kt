@@ -17,6 +17,13 @@ object TokenBridge {
     fun persist(access: String, refresh: String, expiresAtMs: Long, seq: Long) {
         if (store == null) return
         if (access.isEmpty() && refresh.isEmpty()) return
-        runCatching { Repo.persistRotatedTokens(access, refresh, expiresAtMs, seq) }
+        val ok = runCatching { Repo.persistRotatedTokens(access, refresh, expiresAtMs, seq) }.isSuccess
+        SpyLogger.event("TOKEN", "rotation_persisted ok=$ok seq=$seq expiresAtMs=$expiresAtMs")
+    }
+
+    /** Token refresh completion from the native engine; never receives token values. */
+    @JvmStatic
+    fun refreshResult(startedWallMs: Long, durationMs: Long, ok: Boolean) {
+        SpyLogger.tokenRefreshResult(startedWallMs, durationMs, ok)
     }
 }

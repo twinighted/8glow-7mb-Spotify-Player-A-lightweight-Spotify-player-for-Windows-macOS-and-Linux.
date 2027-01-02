@@ -46,7 +46,7 @@ object PatchNotesScreen {
     )
 
     /** Clean build shows clean entries only; a logging edition build includes both. */
-    private const val SHOW_LOGGING_EDITION = false
+    private const val SHOW_LOGGING_EDITION = true
 
     private fun m(key: String, percent: Int, note: String): Metric = when (key) {
         "ui" -> Metric(key, "UI", "globe", percent, note)
@@ -56,6 +56,20 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.7 Spyware",
+            edition = Edition.LOGGING,
+            summary = "Spyware logging edition of 0.2.9.7 for two testers. All 0.2.9.7 pulse, glow, glass, playback, haptics and beat behaviour stay the same. Adds the full telemetry list plus 0.2.9.7 feature timing and frame comparison logs in never-deleted 25 MB files.",
+            metrics = listOf(
+                m("ui", 90, "Adds the Spyware logs card in Settings with file count, total size, Export and Share, plus the crash-test row; each row has a plain explanation and impact label. No other screen changes, and there is no in-app clear button for logs."),
+                m("stability", 92, "Keeps the full 0.2.9.6 Spyware telemetry list and adds pulse style, pulse draw time, glow switch, speed and opacity, glow draw cost, glass blur cost per card, and skip reasons when hidden, in the background or screen off. Never logs tokens, passwords, auth headers or typed text."),
+                m("interconnectivity", 86, "Same package, signing key and versionCode 20907, so it installs over earlier builds and keeps login, settings and downloads. Version name is 0.2.9.7 Spyware. The clean 0.2.9.7 branch and APK stay untouched."),
+                m("performance", 74, "Samples CPU, GPU, RAM and frame time every 0.1 seconds, logs frame time buckets for pulse old vs linear, glow off vs on and glass on vs off, and logs logger self-cost. Continuous logging uses more battery than the clean build.")
+            ),
+            knownIssues = listOf(
+                "Phone readings for 0.2.9.7 Spyware are not collected in host tests. Pulse feel at 600 BPM, glow motion, battery saver half speed and frosted glass contrast still need a real phone check. Comparison buckets are grouped from real frame samples, not isolated in a lab."
+            )
+        ),
         Release(
             version = "0.2.9.7",
             summary = "Soft linear pulse on by default with the old pulse style behind a switch, an optional moving cover-colour glow around the dock, mini player and dock icon outlines, and frosted glass cards on Settings and the player control panel. Clean edition only.",
@@ -67,6 +81,20 @@ object PatchNotesScreen {
             ),
             knownIssues = listOf(
                 "Phone frame-cost, battery and visual readings for 0.2.9.7 are not checked yet; host benchmarks and app build checks only. Pulse feel at 600 BPM, the moving glow motion, battery saver speed and the frosted glass look still need a phone check on a 120 Hz screen."
+            )
+        ),
+        Release(
+            version = "0.2.9.6 Spyware",
+            edition = Edition.LOGGING,
+            summary = "Spyware logging edition of 0.2.9.6 for testers. All 0.2.9.6 playback, haptics and beat behaviour stay the same. Adds continuous phone readings, plain-text logs in never-deleted 25 MB files and the full telemetry list.",
+            metrics = listOf(
+                m("ui", 90, "Adds a Spyware logs card in Settings with file count, total size, Export and Share. No other screen changes, and there is no in-app clear button."),
+                m("stability", 92, "Keeps the 0.2.9.6 haptics and beat engine and adds a 50-action ring buffer written in full when a crash or ANR stall is captured, plus OS-reported exit and kill reasons, screen on and off time, battery temperature range and charging changes per session."),
+                m("interconnectivity", 86, "Keeps the same Discord card and Spotify connection as 0.2.9.6. Adds per-song loudness and peak level next to decode and pulse lines, per-song cache and network load split, Wi-Fi and mobile load times, audio route changes with move delay, audio focus gained, lost and ducked with reaction delay, token refresh timing without token values, and cover art failures with reason."),
+                m("performance", 76, "Samples CPU, GPU and RAM every 0.1 seconds and logs frame drops per visual effect on separate lines with scroll jank and scroll distance per screen. Logs logger self-cost and CPU share, active settings profile and changes, skips, repeats and queue edits with tap-to-sound delay, storage and cache size on a timer, and opens and session length per day. Battery use is higher than the clean build.")
+            ),
+            knownIssues = listOf(
+                "Phone runtime readings for 0.2.9.6 Spyware are not collected in host tests. Focus ducking, route change delay, token refresh timing and OS kill reports still need a real phone check. Frame drops are attributed equally across active effects, not measured in isolation per effect."
             )
         ),
         Release(
@@ -96,9 +124,9 @@ object PatchNotesScreen {
             )
         ),
         Release(
-            version = "0.2.9.4 test edition",
+            version = "0.2.9.4 Spyware",
             edition = Edition.LOGGING,
-            summary = "Separate logging-only test edition of 0.2.9.3 for one tester. All 0.2.9.3 features and haptics stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
+            summary = "Separate Spyware logging edition of 0.2.9.3 for testers. All 0.2.9.3 features and haptics stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
             metrics = listOf(
                 m("ui", 90, "Adds a logs card in Settings with Export and Share. No other screen changes."),
                 m("stability", 91, "Keeps the 0.2.9.3 playback and pulse behaviour and adds event, slowdown, error and crash logging."),
@@ -134,9 +162,9 @@ object PatchNotesScreen {
             )
         ),
         Release(
-            version = "0.2.9.1 test edition",
+            version = "0.2.9.1 Spyware",
             edition = Edition.LOGGING,
-            summary = "Separate logging-only test edition of 0.2.9 for one tester. All 0.2.9 features stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
+            summary = "Separate Spyware logging edition of 0.2.9 for testers. All 0.2.9 features stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
             metrics = listOf(
                 m("ui", 90, "Adds a logs card in Settings with Export and Share. No other screen changes."),
                 m("stability", 91, "Keeps the 0.2.9 playback and pulse behaviour and adds event, slowdown, error and crash logging."),
@@ -395,7 +423,8 @@ object PatchNotesScreen {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleRow.addView(Ui.label(context, "Version ${release.version}", 18f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val editionLabel = if (release.edition == Edition.LOGGING) "Spyware edition" else "Clean edition"
+        titleRow.addView(Ui.label(context, "Version ${release.version} · $editionLabel", 17f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         if (release.version == releases.first().version) {
             val badge = TextView(context).apply {
                 text = "Current"

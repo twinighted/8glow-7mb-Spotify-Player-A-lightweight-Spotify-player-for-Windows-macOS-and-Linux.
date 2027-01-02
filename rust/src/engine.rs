@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustify_core::auth::login_rejected;
 use rustify_core::catalog::{AlbumRef, ArtistRef, ImageSet, ImageSource, Track};
@@ -583,12 +583,49 @@ fn handle_token_error(engine: &Engine, generation: u64, e: rustify_core::Spotify
     }
 }
 
+/// Reports token refresh timing to the Kotlin logger without exposing any token value.
+#[cfg(target_os = "android")]
+fn notify_token_refresh(started_wall_ms: u64, duration_ms: u64, ok: bool) {
+    let entry = PERSIST_JNI.lock().ok().and_then(|slot| *slot);
+    let Some((vm, class)) = entry else { return };
+    let vm = unsafe { jni::JavaVM::from_raw(vm as *mut jni::sys::JavaVM) };
+    let Ok(vm) = vm else { return };
+    let Ok(mut guard) = vm.attach_current_thread() else { return };
+    let env = &mut *guard;
+    let class = unsafe { JClass::from_raw(class as jclass) };
+    let result = env.call_static_method(
+        class,
+        "refreshResult",
+        "(JJZ)V",
+        &[
+            JValue::Long(started_wall_ms.min(i64::MAX as u64) as i64),
+            JValue::Long(duration_ms.min(i64::MAX as u64) as i64),
+            JValue::Bool(if ok { 1 } else { 0 }),
+        ],
+    );
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn notify_token_refresh(_started_wall_ms: u64, _duration_ms: u64, _ok: bool) {}
+
 /// Returns a valid access token for our Web API proxy. AuthSession refreshes
 /// and rotates the token as needed; rotation is mirrored to the Keystore.
 pub fn access_token() -> Result<String, TokenError> {
     let engine = ENGINE.get().ok_or_else(|| TokenError::Transient("Playback engine is not ready".into()))?;
     let (session, generation) = engine_session(engine).ok_or_else(|| TokenError::Invalid("Not signed in".into()))?;
-    match engine.rt.block_on(session.token()) {
+    let started_wall_ms = now_ms();
+    let started = Instant::now();
+    let seq_before = lock_inner(engine).token_seq;
+    let result = engine.rt.block_on(session.token());
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let seq_after = lock_inner(engine).token_seq;
+    if result.is_err() || seq_after != seq_before {
+        notify_token_refresh(started_wall_ms, duration_ms, result.is_ok());
+    }
+    match result {
         Ok(token) if !token.is_empty() => {
             if store_access_token(engine, generation, &token) {
                 Ok(token)
@@ -608,7 +645,12 @@ pub fn access_token() -> Result<String, TokenError> {
 pub fn refresh_after_unauthorized(failed_token: &str) -> Result<String, TokenError> {
     let engine = ENGINE.get().ok_or_else(|| TokenError::Transient("Playback engine is not ready".into()))?;
     let (session, generation) = engine_session(engine).ok_or_else(|| TokenError::Invalid("Not signed in".into()))?;
-    match engine.rt.block_on(session.refresh_after_unauthorized(failed_token)) {
+    let started_wall_ms = now_ms();
+    let started = Instant::now();
+    let result = engine.rt.block_on(session.refresh_after_unauthorized(failed_token));
+    let duration_ms = started.elapsed().as_millis() as u64;
+    notify_token_refresh(started_wall_ms, duration_ms, result.is_ok());
+    match result {
         Ok(token) if !token.is_empty() => {
             if store_access_token(engine, generation, &token) {
                 Ok(token)
@@ -998,6 +1040,16 @@ struct StateReply<'a> {
     treble: f32,
     #[serde(rename = "beatPhaseMs")]
     beat_phase_ms: f32,
+    #[serde(rename = "loudnessLufs")]
+    loudness_lufs: Option<f32>,
+    #[serde(rename = "peakDb")]
+    peak_db: Option<f32>,
+    #[serde(rename = "audioLoadSource")]
+    audio_load_source: &'static str,
+    #[serde(rename = "audioLoadCacheMs")]
+    audio_load_cache_ms: u64,
+    #[serde(rename = "audioLoadNetworkMs")]
+    audio_load_network_ms: u64,
     #[serde(rename = "playbackGeneration")]
     playback_generation: u64,
     track: Option<&'a Value>,
@@ -1125,6 +1177,11 @@ pub fn state() -> String {
         mid: snap.mid,
         treble: snap.treble,
         beat_phase_ms: snap.beat_phase_ms,
+        loudness_lufs: snap.loudness_lufs,
+        peak_db: snap.peak_db,
+        audio_load_source: snap.audio_load_source,
+        audio_load_cache_ms: snap.audio_load_cache_ms,
+        audio_load_network_ms: snap.audio_load_network_ms,
         playback_generation: snap.playback_generation,
         track: inner.track_value.as_ref(),
         upcoming: &inner.upcoming_value,
