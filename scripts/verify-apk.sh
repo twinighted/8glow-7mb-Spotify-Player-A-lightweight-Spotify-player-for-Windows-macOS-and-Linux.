@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.12-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.12.1-ab-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,7 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20912' versionName='0.2.9.12'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20913' versionName='0.2.9.12.1 AB'" "Unexpected package name or version in APK"
 require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
@@ -147,6 +147,36 @@ do
 done
 if printf '%s\n' "$DEXDUMP" | grep -aE 'discord\.com[^[:space:]]*oauth2/device' >/dev/null; then
   echo "Old Discord device-flow strings are still in APK dex" >&2
+  exit 1
+fi
+
+echo "== AB experiment guard rails =="
+if grep -rn "LiquidGlassLens" "$ROOT/android/app/src/main/kotlin" >/dev/null; then
+  echo "AB build still references the bending LiquidGlassLens" >&2
+  exit 1
+fi
+if grep -rn "drawFog" "$ROOT/android/app/src/main/kotlin" >/dev/null; then
+  echo "AB build still has the rectangular fog drawer" >&2
+  exit 1
+fi
+if [ -e "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/LiquidGlass.kt" ]; then
+  echo "LiquidGlass.kt still exists in the AB build" >&2
+  exit 1
+fi
+if ! grep -q "DockFog" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/GlassTabBar.kt"; then
+  echo "AB dock is missing the fog inside the pill" >&2
+  exit 1
+fi
+if ! grep -q "HIT_MERGE_MS = 100L" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/BpmPulse.kt"; then
+  echo "AB pulse is missing the 100 ms hit merge rule" >&2
+  exit 1
+fi
+if ! grep -q "A new beat index is always accepted" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/BpmPulse.kt"; then
+  echo "AB pulse may drop beat-grid hits on high-refresh screens" >&2
+  exit 1
+fi
+if ! grep -q "tabStripBlur" "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/GlassTabBar.kt"; then
+  echo "AB dock does not honor the optional strip blur setting" >&2
   exit 1
 fi
 

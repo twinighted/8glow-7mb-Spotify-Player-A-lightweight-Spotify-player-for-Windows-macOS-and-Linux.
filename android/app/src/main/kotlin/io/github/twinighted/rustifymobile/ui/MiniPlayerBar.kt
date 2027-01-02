@@ -24,19 +24,19 @@ import io.github.twinighted.rustifymobile.core.BeatHaptic
 import io.github.twinighted.rustifymobile.core.ImageLoader
 
 /**
- * Frosted glass mini player pill that floats just above the bottom tab bar.
+ * Light glass mini player pill that floats just above the bottom tab bar (AB build).
  *
  * Left: rounded cover thumb. Middle: bold title and artist. Right: play/pause and
- * next. A thin progress line runs along the bottom edge. The pill is tinted with
- * the song colour only as a soft glow from the artwork and blurs the content
- * behind it (captured half-size through [snapshotProvider]).
+ * next. A thin progress line runs along the bottom edge. The pill is a simple
+ * translucent glass shape with a thin white rim and a soft top edge; it uses no
+ * liquid lens, no backdrop capture and no RenderEffect, so every frame is a few
+ * cached gradient draws.
  *
  * During the full-player close/open motion the thumb is drawn by the player's
  * cover art overlay. MainActivity sets [thumbHidden] and [morphProgress] so the
  * glass pill forms around the arriving art instead of popping in.
  */
 class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
-    private val lens = LiquidGlassLens()
     var onOpen: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
@@ -60,9 +60,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private var lastBodyTapX = 0f
     private var lastBodyTapY = 0f
 
-    /** Shared capture of the page behind the pill: (w, h, left, top) in window pixels. */
-    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
-
     var accent: Int = Color.WHITE
         private set
     var thumbHidden: Boolean = false
@@ -83,7 +80,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
 
     private val dm = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val art = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -110,16 +106,29 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private val clip = Path()
     private val matrix = Matrix()
     private val loc = IntArray(2)
-    private var sheenPillShader: LinearGradient? = null
     private var thumbShader: LinearGradient? = null
-    private var cachedSheenL = Float.NaN
-    private var cachedSheenT = Float.NaN
-    private var cachedSheenB = Float.NaN
     private var cachedThumbL = Float.NaN
     private var cachedThumbT = Float.NaN
     private var cachedThumbR = Float.NaN
     private var cachedThumbB = Float.NaN
     private var cachedThumbAccent = 0
+    private var bodyShader: LinearGradient? = null
+    private var edgeShader: LinearGradient? = null
+    private var rimShader: LinearGradient? = null
+    private var cachedBodyLeft = Float.NaN
+    private var cachedBodyTop = Float.NaN
+    private var cachedBodyRight = Float.NaN
+    private var cachedBodyBottom = Float.NaN
+    private var cachedBodyAccent = 0
+    private var cachedBodyGlass = -1f
+    private var cachedBodyClear = false
+    private var cachedBodyRimAlpha = -1f
+    private var cachedBodyStrong = false
+    private var laidOutTitle = ""
+    private var laidOutArtist = ""
+    private var laidOutMaxW = -1f
+    private var titleText = "Nothing playing"
+    private var artistText = ""
 
     private var title: String = ""
     private var artist: String = ""
@@ -131,8 +140,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private var bitmapShader: BitmapShader? = null
     private var loadedUrl: String = ""
     private var requestedUrl: String = ""
-    private var snapshot: Bitmap? = null
-    private var snapshotTried: Boolean = false
     private var pressed: Boolean = false
     private var downZone: Int = 0
 
@@ -188,11 +195,8 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
         state.hasMini = true
     }
 
-    /** Drops the cached blurred backdrop when the page behind changes. */
+    /** Repaints on a page or track change; the AB pill has no backdrop capture to drop. */
     fun invalidateSnapshot() {
-        // The provider owns the reused capture bitmap, so only drop our reference.
-        snapshot = null
-        snapshotTried = false
         if (RenderGate.foreground) invalidate()
     }
 
@@ -291,42 +295,53 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
         }
 
-        // 2) True liquid glass: the cached backdrop behind the pill is bent and
-        // magnified through a rounded lens. No dark slab fill, no RenderEffect.
+        // 2) Simple light see-through glass: one cached translucent gradient and
+        // one cached soft top edge. No lens shader, no backdrop capture, no
+        // RenderEffect and no dark slab fill. Shaders follow the full pill rect,
+        // so the morph frames reuse them without allocating a gradient per frame.
+        val clear = s.transparentGlass
+        if (bodyShader == null || cachedBodyLeft != pill.left || cachedBodyTop != pill.top ||
+            cachedBodyRight != pill.right || cachedBodyBottom != pill.bottom ||
+            cachedBodyAccent != accent || cachedBodyGlass != glass || cachedBodyClear != clear ||
+            cachedBodyRimAlpha != rimAlpha || cachedBodyStrong != strong) {
+            cachedBodyLeft = pill.left; cachedBodyTop = pill.top; cachedBodyRight = pill.right; cachedBodyBottom = pill.bottom
+            cachedBodyAccent = accent; cachedBodyGlass = glass; cachedBodyClear = clear; cachedBodyRimAlpha = rimAlpha; cachedBodyStrong = strong
+            val topAlpha = if (clear) (0.05f + glass * 0.32f).coerceIn(0.04f, 0.36f)
+            else (0.08f + glass * 0.40f).coerceIn(0.06f, 0.44f)
+            val bottomAlpha = if (clear) (0.02f + glass * 0.14f).coerceIn(0.01f, 0.18f)
+            else (0.05f + glass * 0.22f).coerceIn(0.04f, 0.26f)
+            val topColor = if (clear) Color.WHITE else Ui.mix(Color.WHITE, accent, 0.10f)
+            val bottomColor = if (clear) Ui.mix(Color.WHITE, accent, 0.04f) else Ui.mix(Color.WHITE, accent, 0.14f)
+            bodyShader = LinearGradient(
+                pill.left, pill.top, pill.left, pill.bottom,
+                intArrayOf(Ui.withAlpha(topColor, topAlpha), Ui.withAlpha(bottomColor, bottomAlpha)),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+            )
+            edgeShader = LinearGradient(
+                pill.left, pill.top, pill.left, pill.top + pill.height() * 0.5f,
+                intArrayOf(Ui.withAlpha(Color.WHITE, (if (strong) 0.22f else 0.14f) + glass * 0.10f), Color.TRANSPARENT),
+                null, Shader.TileMode.CLAMP
+            )
+            rimShader = LinearGradient(
+                pill.left, pill.top, pill.right, pill.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Color.WHITE, rimAlpha),
+                    Ui.withAlpha(Color.WHITE, (0.36f * rimAlpha).coerceIn(0f, 1f)),
+                    Ui.withAlpha(Ui.lighten(accent, 0.4f), (0.86f * rimAlpha).coerceIn(0f, 1f))
+                ),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+            )
+        }
         val save = canvas.save()
         clip.reset()
         clip.addRoundRect(drawPill, r, r, Path.Direction.CW)
         canvas.clipPath(clip)
-        if (fxAllowed && !snapshotTried) {
-            snapshotTried = true
-            getLocationInWindow(loc)
-            val pw = drawPill.width().toInt().coerceAtLeast(1)
-            val ph = drawPill.height().toInt().coerceAtLeast(1)
-            snapshot = runCatching {
-                snapshotProvider?.invoke(pw, ph, loc[0] + drawPill.left.toInt(), loc[1] + drawPill.top.toInt())
-            }.getOrNull()
-        }
-        val bmp = snapshot
-        if (fxAllowed && bmp != null && !bmp.isRecycled) {
-            lens.draw(canvas, drawPill, r, bmp, 14f * dm, 16f * dm)
-        } else {
-            // Fallback with no capture: a thin clear white glass tint, never a dark slab.
-            fill.shader = null
-            fill.color = Color.argb(18, 255, 255, 255)
-            canvas.drawRoundRect(drawPill, r, r, fill)
-        }
-        // Thin soft highlight along the top of the lens.
-        if (sheenPillShader == null || cachedSheenL != drawPill.left || cachedSheenT != drawPill.top || cachedSheenB != drawPill.bottom) {
-            cachedSheenL = drawPill.left; cachedSheenT = drawPill.top; cachedSheenB = drawPill.bottom
-            sheenPillShader = LinearGradient(
-                drawPill.left, drawPill.top, drawPill.left, drawPill.top + drawPill.height() * 0.5f,
-                intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
-                null, Shader.TileMode.CLAMP
-            )
-        }
-        sheen.shader = sheenPillShader
-        canvas.drawRoundRect(drawPill, r, r, sheen)
-        sheen.shader = null
+        fill.shader = bodyShader
+        canvas.drawRoundRect(drawPill, r, r, fill)
+        // Soft top edge light on the glass.
+        fill.shader = edgeShader
+        canvas.drawRoundRect(drawPill, r, r, fill)
+        fill.shader = null
         canvas.restoreToCount(save)
 
         // 4) Art thumb. Hidden while the shared morph cover is on screen.
@@ -391,16 +406,22 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             val textLeft = thumb.right + 10f * dm
             val textRight = playZone.left - 6f * dm
             val maxW = (textRight - textLeft).coerceAtLeast(10f)
-            val titleText = TextUtils.ellipsize(title.ifEmpty { "Nothing playing" }, titlePaint, maxW, TextUtils.TruncateAt.END)
-            val artistText = TextUtils.ellipsize(artist, artistPaint, maxW, TextUtils.TruncateAt.END)
+            // Ellipsize only when the text or width changes: no per-frame string work.
+            if (laidOutMaxW != maxW || laidOutTitle != title || laidOutArtist != artist) {
+                laidOutMaxW = maxW
+                laidOutTitle = title
+                laidOutArtist = artist
+                titleText = TextUtils.ellipsize(title.ifEmpty { "Nothing playing" }, titlePaint, maxW, TextUtils.TruncateAt.END).toString()
+                artistText = TextUtils.ellipsize(artist, artistPaint, maxW, TextUtils.TruncateAt.END).toString()
+            }
             val titleY = pill.centerY() - 2.5f * dm
             val artistY = pill.centerY() + 14f * dm
             val textBeat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
             titlePaint.color = Ui.mix(Color.WHITE, accent, 0.22f * textBeat)
             artistPaint.color = Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f * textBeat), 0.68f + 0.22f * textBeat)
             if (!thumbHidden) {
-                canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
-                if (artist.isNotEmpty()) canvas.drawText(artistText.toString(), textLeft, artistY, artistPaint)
+                canvas.drawText(titleText, textLeft, titleY, titlePaint)
+                if (artist.isNotEmpty()) canvas.drawText(artistText, textLeft, artistY, artistPaint)
             }
 
             // Play/pause and next icons.
@@ -429,11 +450,17 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             iconPaint.alpha = 255
         }
 
-        // 6) One thin glass rim. Solid white when idle; the beat adds a smooth
-        // song-colour glow on the same stroke.
+        // 6) One thin glass rim. The cached white gradient is always drawn first;
+        // the beat adds a smooth song-colour glow on the same stroke.
         rim.strokeWidth = (((if (strong) 1.25f else 0.95f) * outlineWidth) + 0.06f * pillBeat) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, (0.56f + 0.14f * outlineExtra) * pillBeat), 0.55f)
+        rim.shader = rimShader
         canvas.drawRoundRect(drawPill, r, r, rim)
+        rim.shader = null
+        if (pillBeat > 0.001f) {
+            rim.color = Ui.withAlpha(pulseCol, ((0.56f + 0.14f * outlineExtra) * pillBeat).coerceIn(0f, 0.68f))
+            canvas.drawRoundRect(drawPill, r, r, rim)
+        }
+        rim.color = Color.WHITE
         if (strong || outlineExtra > 0.01f) {
             rim.strokeWidth = (0.7f + 0.2f * outlineExtra) * dm
             rim.color = Ui.withAlpha(Ui.lighten(accent, 0.4f), (0.24f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.45f))
@@ -596,7 +623,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
         BpmPulse.unregister(this)
         BpmPulse.unregisterGlow(this)
         EffectSurfaces.unregister(this)
-        snapshot = null
         super.onDetachedFromWindow()
     }
 }

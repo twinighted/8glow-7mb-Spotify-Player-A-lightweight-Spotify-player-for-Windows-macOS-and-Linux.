@@ -867,12 +867,12 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         ) { on -> AppState.update(JSONObject().put("fx_lightning", on)) })
         weather.addView(switchRow(
             "Fog overlay",
-            "Light drifting fog along the bottom of the screen.",
+            "Light drifting fog inside the dock pill only, with no fog outside the pill.",
             s.fxFog
         ) { on -> AppState.update(JSONObject().put("fx_fog", on)) })
         weather.addView(switchRow(
             "Wet glass overlay",
-            "Wet reflections and drop glints on the glass, independent of the other effects.",
+            "Wet reflections and drop glints on the dock pill glass, independent of the other effects.",
             s.fxWetGlass
         ) { on -> AppState.update(JSONObject().put("fx_wet_glass", on)) })
         weather.addView(switchRow(

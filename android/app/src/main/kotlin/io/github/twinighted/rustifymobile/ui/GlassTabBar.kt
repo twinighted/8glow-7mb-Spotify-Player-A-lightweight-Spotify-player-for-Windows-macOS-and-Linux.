@@ -18,6 +18,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import kotlin.math.sin
 
 /**
  * Connected glass bottom tab bar with a sliding bubble.
@@ -29,10 +30,36 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private val allIcons = arrayOf("home", "search", "library", "settings")
     /** Screen indices shown, in order: 0 Home, 1 Search, 2 Library, 3 Settings (always on). */
     private var screens: List<Int> = listOf(0, 1, 2, 3)
-    private val labels: List<String> get() = screens.map { allLabels[it] }
-    private val icons: List<String> get() = screens.map { allIcons[it] }
+    // Cached visible label and icon arrays. Rebuilt only when the tab list changes,
+    // so onDraw never allocates a list on every frame.
+    private var labels: Array<String> = allLabels
+    private var icons: Array<String> = allIcons
     private var hideLabels = false
     private val dm = resources.displayMetrics.density
+
+    /** Optional capture of the strip behind the dock: (w, h, left, top) in window pixels. */
+    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
+
+    private var stripSnapshot: Bitmap? = null
+    private var stripSnapshotDirty = true
+    private var stripSnapshotPending = false
+    private val loc = IntArray(2)
+    private var softBitmap: Bitmap? = null
+    private var softSource: Bitmap? = null
+    private var softDirty = true
+    private var softStrength = -1f
+    private val stripRefresh = Runnable {
+        stripSnapshotPending = false
+        stripSnapshotDirty = true
+        if (RenderGate.foreground) invalidate()
+    }
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+        if (stripSnapshotPending) return@OnScrollChangedListener
+        if (!AppState.settings.tabStripBlur) return@OnScrollChangedListener
+        if (!RenderGate.effectsAllowed(this@GlassTabBar)) return@OnScrollChangedListener
+        stripSnapshotPending = true
+        postDelayed(stripRefresh, 140L)
+    }
 
     /** Selected position in the visible tab list. */
     var selected: Int = 0
@@ -43,31 +70,19 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     var accent: Int = Ui.WHITE
     var onSelect: ((Int) -> Unit)? = null
     var bottomInsetPx: Int = 0
-    /** Shared capture of the strip behind this bar: (w, h, left, top) in window pixels. */
-    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
-
-    private var stripSnapshot: Bitmap? = null
-    private var stripSnapshotDirty = true
-    private var stripSnapshotPending = false
-    private val loc = IntArray(2)
-    private val lens = LiquidGlassLens()
-    private var softBitmap: Bitmap? = null
-    private var softSource: Bitmap? = null
-    private var softDirty = true
-    private var softStrength = -1f
-    private val stripRefresh = Runnable {
-        stripSnapshotPending = false
-        stripSnapshotDirty = true
-        invalidate()
-    }
-    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        if (stripSnapshotPending) return@OnScrollChangedListener
-        if (!RenderGate.effectsAllowed(this@GlassTabBar)) return@OnScrollChangedListener
-        stripSnapshotPending = true
-        postDelayed(stripRefresh, 140L)
-    }
-
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val softPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fogPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fogRect = RectF()
+    private var fogShader: LinearGradient? = null
+    private var fogCacheTop = Float.NaN
+    private var fogCacheBottom = Float.NaN
+    private var fogCacheOpacity = -1f
+    private var wetShader: LinearGradient? = null
+    private var wetCacheLeft = Float.NaN
+    private var wetCacheTop = Float.NaN
+    private var wetCacheRight = Float.NaN
+    private var wetCacheBottom = Float.NaN
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -144,8 +159,11 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val changed = next != screens
         val prevSelected = selected
         val prevScreen = selectedScreen
-        if (changed || selectedScreenIndex != selectedScreen) stripSnapshotDirty = true
         screens = next
+        if (changed) {
+            labels = Array(next.size) { allLabels[next[it]] }
+            icons = Array(next.size) { allIcons[next[it]] }
+        }
         hideLabels = hideLabelsNow
         selectedScreen = selectedScreenIndex.coerceIn(0, 3)
         selected = positionForScreen(selectedScreen)
@@ -290,10 +308,15 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
         stripSnapshot = null
         stripSnapshotDirty = true
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        softBitmap = null
+        softSource = null
+        softDirty = true
         bodyShader = null
+        fogShader = null
+        wetShader = null
         bubbleReady = false
         bubbleTargetX = Float.NaN
         bubbleCenterX = Float.NaN
@@ -462,13 +485,15 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             clipPath.reset()
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
         }
-        // Liquid glass lens uses the cached bottom strip capture. Optional blur is
-        // a tiny cached downsample, and both stop when the app is not on screen.
+        // AB glass: one cached light translucent gradient and one cached soft top
+        // edge, drawn straight into the rounded bar. No liquid lens, no RenderEffect
+        // and no dark box behind the bar. The optional "Blur strip behind tab bar"
+        // switch (off by default) adds one tiny cached frosted backdrop clipped to
+        // the pill; when it is off, no capture or blur work runs at all.
         val fxAllowed = RenderGate.effectsAllowed(this)
         val blurStrength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
-        val stripBlur = AppState.settings.tabStripBlur && blurStrength > 0.001f
-        if (!fxAllowed) {
-            // The provider owns the reused capture bitmap, so only drop our reference.
+        val stripBlur = AppState.settings.tabStripBlur && blurStrength > 0.001f && snapshotProvider != null
+        if (!stripBlur) {
             stripSnapshot = null
             softBitmap?.let { if (!it.isRecycled) it.recycle() }
             softBitmap = null
@@ -476,8 +501,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             stripSnapshotDirty = true
             softDirty = true
         }
-        if (fxAllowed) {
-            if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true) && snapshotProvider != null) {
+        if (stripBlur && fxAllowed) {
+            if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true)) {
                 getLocationInWindow(loc)
                 val bw = barRect.width().toInt().coerceAtLeast(1)
                 val bh = barRect.height().toInt().coerceAtLeast(1)
@@ -492,33 +517,35 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             }
             val snap = stripSnapshot
             if (snap != null && !snap.isRecycled) {
-                // Optional strip blur: one tiny cached downsample of the captured
-                // strip (no RenderEffect, no full-size offscreen layer). The liquid
-                // lens then bends that result, so blur and refraction run together.
-                var source = snap
-                if (stripBlur) {
-                    if (softDirty || softSource !== snap || softStrength != blurStrength || softBitmap?.isRecycled == true) {
-                        softDirty = false
-                        softSource = snap
-                        softStrength = blurStrength
-                        softBitmap?.let { if (!it.isRecycled) it.recycle() }
-                        val div = 1f + 6f * blurStrength
-                        val tw = maxOf(8, (snap.width / div).toInt())
-                        val th = maxOf(4, (snap.height / div).toInt())
-                        softBitmap = runCatching { Bitmap.createScaledBitmap(snap, tw, th, true) }.getOrNull()
-                    }
-                    softBitmap?.takeIf { !it.isRecycled }?.let { source = it }
+                if (softDirty || softSource !== snap || softStrength != blurStrength || softBitmap?.isRecycled == true) {
+                    softDirty = false
+                    softSource = snap
+                    softStrength = blurStrength
+                    softBitmap?.let { if (!it.isRecycled) it.recycle() }
+                    val div = 1f + 6f * blurStrength
+                    val tw = maxOf(8, (snap.width / div).toInt())
+                    val th = maxOf(4, (snap.height / div).toInt())
+                    softBitmap = runCatching { Bitmap.createScaledBitmap(snap, tw, th, true) }.getOrNull()
                 }
-                val saveLens = canvas.save()
-                canvas.clipPath(clipPath)
-                lens.draw(canvas, barRect, r, source, 16f * dm, 18f * dm)
-                canvas.restoreToCount(saveLens)
-            } else {
-                fill.shader = bodyShader
-                canvas.drawRoundRect(barRect, r, r, fill)
-                fill.shader = null
+                val soft = softBitmap
+                if (soft != null && !soft.isRecycled) {
+                    val saveFrost = canvas.save()
+                    canvas.clipPath(clipPath)
+                    softPaint.alpha = 255
+                    canvas.drawBitmap(soft, null, barRect, softPaint)
+                    canvas.restoreToCount(saveFrost)
+                }
             }
         }
+        fill.shader = bodyShader
+        canvas.drawRoundRect(barRect, r, r, fill)
+        fill.shader = highlightShader
+        canvas.drawRoundRect(barRect, r, r, fill)
+        fill.shader = null
+        // Fog and wet-glass sheen live only inside the dock pill: clipped to the
+        // rounded bar, so nothing rectangular shows outside the pill.
+        drawPillFog(canvas, r)
+        drawPillWetGlass(canvas, r)
         if (fxAllowed && (pulse > 0.01f || strong)) {
             glowPaint.color = Ui.withAlpha(if (pulse > 0.001f) pulseCol else accent, (0.10f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.24f))
             val grow = (1.5f + 1.0f * pulse) * dm
@@ -688,6 +715,70 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         }
     }
 
+    /** Soft fog and slow wisps drawn only inside the rounded dock pill. */
+    private fun drawPillFog(canvas: Canvas, r: Float) {
+        if (!DockFog.enabled || barRect.width() <= 1f || barRect.height() <= 1f) return
+        val opacity = DockFog.opacity.coerceIn(0f, 1f)
+        if (opacity <= 0.001f) return
+        if (fogShader == null || fogCacheTop != barRect.top || fogCacheBottom != barRect.bottom || fogCacheOpacity != opacity) {
+            fogCacheTop = barRect.top
+            fogCacheBottom = barRect.bottom
+            fogCacheOpacity = opacity
+            fogShader = LinearGradient(
+                0f, barRect.top, 0f, barRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(0xFFEAF3FA.toInt(), 0f),
+                    Ui.withAlpha(0xFFEAF3FA.toInt(), 0.10f * opacity),
+                    Ui.withAlpha(0xFFEAF3FA.toInt(), 0.18f * opacity)
+                ),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        val save = canvas.save()
+        canvas.clipPath(clipPath)
+        fogPaint.shader = fogShader
+        canvas.drawRect(barRect, fogPaint)
+        fogPaint.shader = null
+        // Slow drifting wisps, kept inside the same rounded clip.
+        val t = DockFog.timeSec
+        for (i in 0 until 3) {
+            val phase = (t * (0.045f + i * 0.012f) + i * 0.37f) % 1f
+            val cx = barRect.left - 80f * dm + phase * (barRect.width() + 160f * dm)
+            val cy = barRect.bottom - (12f + i * 9f) * dm
+            val rx = (120f + i * 36f) * dm
+            val ry = (14f + i * 4f) * dm
+            fogPaint.color = Ui.withAlpha(0xFFEAF4FF.toInt(), (0.055f * opacity * (0.55f + 0.45f * sin(phase * 6.2832f))).coerceIn(0f, 1f))
+            fogRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+            canvas.drawOval(fogRect, fogPaint)
+        }
+        canvas.restoreToCount(save)
+    }
+
+    /** Soft wet-glass reflection drawn only inside the rounded dock pill. */
+    private fun drawPillWetGlass(canvas: Canvas, r: Float) {
+        if (!DockFog.wet || barRect.width() <= 1f || barRect.height() <= 1f) return
+        if (wetShader == null || wetCacheLeft != barRect.left || wetCacheTop != barRect.top ||
+            wetCacheRight != barRect.right || wetCacheBottom != barRect.bottom) {
+            wetCacheLeft = barRect.left; wetCacheTop = barRect.top; wetCacheRight = barRect.right; wetCacheBottom = barRect.bottom
+            wetShader = LinearGradient(
+                barRect.left, barRect.top, barRect.right, barRect.bottom,
+                intArrayOf(
+                    Ui.withAlpha(0xFFEAF7FF.toInt(), 0f),
+                    Ui.withAlpha(0xFFEAF7FF.toInt(), 0.10f),
+                    Ui.withAlpha(0xFFEAF7FF.toInt(), 0f),
+                    Ui.withAlpha(0xFFDCEEFF.toInt(), 0.05f)
+                ),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        val save = canvas.save()
+        canvas.clipPath(clipPath)
+        fill.shader = wetShader
+        canvas.drawRoundRect(barRect, r, r, fill)
+        fill.shader = null
+        canvas.restoreToCount(save)
+    }
+
     /** Visible glass bar bounds for weather drops (excludes bottom inset). */
     override fun surfaceBounds(out: RectF): Boolean {
         if (width <= 0 || height <= 0) return false
@@ -816,7 +907,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         if (visibility != View.VISIBLE) cancelOneShotAnimators() else stripSnapshotDirty = true
     }
 
-    /** Marks the strip behind the dock for one fresh capture (tab switch, song change). */
+    /** Marks the optional frosted strip behind the dock for one fresh capture. */
     fun invalidateSnapshot() {
         stripSnapshotDirty = true
         if (RenderGate.foreground) invalidate()
@@ -853,11 +944,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         touching = false
     }
 
-    private companion object {
-        /** Hard cap for the strip blur radius so the glass bar never pays for a huge blur. */
-        const val MAX_TAB_BLUR_DP = 14f
-    }
-
     override fun onDetachedFromWindow() {
         BpmPulse.unregister(this)
         BpmPulse.unregisterGlow(this)
@@ -867,8 +953,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         removeCallbacks(stripRefresh)
         stripSnapshotPending = false
         runCatching { viewTreeObserver.removeOnScrollChangedListener(scrollListener) }
-        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
         stripSnapshot = null
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        softBitmap = null
         super.onDetachedFromWindow()
     }
 }

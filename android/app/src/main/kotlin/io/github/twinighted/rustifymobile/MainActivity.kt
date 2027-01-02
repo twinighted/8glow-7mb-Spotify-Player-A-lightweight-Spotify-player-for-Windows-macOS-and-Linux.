@@ -40,6 +40,7 @@ import io.github.twinighted.rustifymobile.core.WrappedStats
 import io.github.twinighted.rustifymobile.ui.BpmPulse
 import io.github.twinighted.rustifymobile.ui.RenderGate
 import io.github.twinighted.rustifymobile.ui.DetailScreen
+import io.github.twinighted.rustifymobile.ui.DockFog
 import io.github.twinighted.rustifymobile.ui.FullPlayer
 import io.github.twinighted.rustifymobile.ui.GlassBackdrop
 import io.github.twinighted.rustifymobile.ui.GlassButton
@@ -97,9 +98,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var glassCap: Bitmap? = null
     private var glassCapW = 0
     private var glassCapH = 0
-    private var miniCap: Bitmap? = null
-    private var miniCapW = 0
-    private var miniCapH = 0
     private var tabCap: Bitmap? = null
     private var tabCapW = 0
     private var tabCapH = 0
@@ -210,12 +208,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         applyRefreshRate(true)
     }
 
-    private var miniSnapshotPending = false
-    private val miniSnapshotRefresh = Runnable {
-        miniSnapshotPending = false
-        if (::mini.isInitialized && chromeVisible) mini.invalidateSnapshot()
-    }
-
     private fun buildUi() {
         root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -227,14 +219,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         contentHost = FrameLayout(this)
         root.addView(contentHost, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        // Refresh the mini pill's blurred backdrop while the page behind it scrolls.
-        // Events are coalesced so this never runs while the page is still or hidden.
-        contentHost.viewTreeObserver.addOnScrollChangedListener {
-            if (::mini.isInitialized && chromeVisible && !miniSnapshotPending) {
-                miniSnapshotPending = true
-                main.postDelayed(miniSnapshotRefresh, 140L)
-            }
-        }
         home = HomeScreen(this, this)
         val search = SearchScreen(this, this)
         val library = LibraryScreen(this, this)
@@ -258,7 +242,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             onNext = { controller.next() }
             onDoubleTapNext = { controller.next() }
             onDoubleTapLike = { controller.state.track?.let { t -> controller.toggleLike(t) { liked -> mini.flashLike(liked) } } }
-            snapshotProvider = { w, h, left, top -> captureRegion(w, h, left, top) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
                 val side = (14f * dm).toInt()
@@ -269,12 +252,17 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         tabBar = GlassTabBar(this).apply {
             onSelect = { index -> selectTab(index, animate = true) }
+            // Only called by the dock when the optional "Blur strip behind tab bar" switch is on.
             snapshotProvider = { w, h, left, top -> captureTabStrip(w, h, left, top) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM
             }
         }
         root.addView(tabBar)
+        // The AB dock fog repaints only the dock pill, never the full screen.
+        DockFog.onFrame = {
+            if (::tabBar.isInitialized && RenderGate.foreground && tabBar.visibility == View.VISIBLE) tabBar.invalidate()
+        }
         GlassBackdrop.provider = { captureGlassWindow() }
 
         // The full player is built on first open so cold start stays light; ensurePlayer()
@@ -361,30 +349,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         updateWeather()
     }
 
-    /** Captures the page behind the mini pill into one reused RGB_565 bitmap. */
-    private fun captureRegion(w: Int, h: Int, left: Int, top: Int): Bitmap? {
-        if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
-        if (w <= 0 || h <= 0 || !::root.isInitialized) return null
-        return runCatching {
-            val bw = (w + 1) / 2
-            val bh = (h + 1) / 2
-            var bmp = miniCap
-            if (bmp == null || bmp.isRecycled || miniCapW != bw || miniCapH != bh) {
-                bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
-                miniCap = bmp
-                miniCapW = bw
-                miniCapH = bh
-            }
-            root.getLocationInWindow(rootLoc)
-            val canvas = Canvas(bmp)
-            canvas.scale(0.5f, 0.5f)
-            canvas.translate(-(left - rootLoc[0]).toFloat(), -(top - rootLoc[1]).toFloat())
-            screenBg.draw(canvas)
-            contentHost.draw(canvas)
-            bmp
-        }.getOrNull()
-    }
-
     /** Captures one half-size full-window backdrop shared by frosted glass cards. */
     private fun captureGlassWindow(): Bitmap? {
         if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
@@ -410,7 +374,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }.getOrNull()
     }
 
-    /** Captures the strip behind the glass dock into one reused RGB_565 bitmap. */
+    /** Captures the strip behind the dock into one reused RGB_565 bitmap (optional strip blur only). */
     private fun captureTabStrip(w: Int, h: Int, left: Int, top: Int): Bitmap? {
         if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
         if (w <= 0 || h <= 0 || !::root.isInitialized) return null
@@ -419,6 +383,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             val bh = (h + 1) / 2
             var bmp = tabCap
             if (bmp == null || bmp.isRecycled || tabCapW != bw || tabCapH != bh) {
+                if (bmp != null && !bmp.isRecycled) bmp.recycle()
                 bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
                 tabCap = bmp
                 tabCapW = bw
@@ -949,7 +914,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Weather pauses when the app is hidden, the splash or a sheet/guide/Wrapped is up. */
     private fun updateWeather() {
-        if (weatherViews.isEmpty()) return
+        if (weatherViews.isEmpty()) {
+            DockFog.update(false, 0f)
+            return
+        }
         val s = AppState.settings
         val basePaused = !resumed || splash != null || sheetOpenForWeather ||
             (::player.isInitialized && player.sheetOpen) ||
@@ -957,6 +925,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             (::login.isInitialized && login.visibility == View.VISIBLE)
         val types = if (s.weatherType == "off") emptyList() else AppState.parseWeatherTypes(s.weatherType).split(',').filter { it.isNotBlank() && it != "off" }
         val base = weatherConfigFrom(s)
+        // AB fog lives only inside the dock pill. It stays off while hidden, paused
+        // or when the weather shader, fog switch or glass VFX mode is off.
+        val weatherActive = base.shader && base.vfxMode != "off" && !basePaused && types.isNotEmpty()
+        DockFog.update(
+            on = weatherActive && base.fog && base.fxFog,
+            opacityNow = base.opacity,
+            wetNow = weatherActive && base.wetGlass && base.fxWetGlass
+        )
+        if (::tabBar.isInitialized && RenderGate.foreground) tabBar.invalidate()
         for (i in weatherViews.indices) {
             val layer = weatherViews[i]
             if (i >= types.size) {
@@ -1394,14 +1371,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         BpmPulse.stop()
         BeatHaptic.cancel()
         for (v in weatherViews) v.paused = true
+        DockFog.update(false, 0f)
         screenBg.stopAnimations()
         splash?.pause()
         if (::mini.isInitialized) mini.onHostPaused()
         if (::player.isInitialized) player.stopMotionForPause()
         main.removeCallbacks(heartbeat)
         main.removeCallbacks(resumeTick)
-        main.removeCallbacks(miniSnapshotRefresh)
-        miniSnapshotPending = false
         refreshReset?.let { main.removeCallbacks(it) }
         playbackDialogTicker?.let { main.removeCallbacks(it) }
     }
@@ -1466,8 +1442,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         RenderGate.onScreenStateChanged = null
         BpmPulse.onBeat = null
         BpmPulse.onFillerBeat = null
-        miniCap?.let { if (!it.isRecycled) it.recycle() }
-        miniCap = null
+        DockFog.onFrame = null
+        DockFog.reset()
         tabCap?.let { if (!it.isRecycled) it.recycle() }
         tabCap = null
         glassCap?.let { if (!it.isRecycled) it.recycle() }

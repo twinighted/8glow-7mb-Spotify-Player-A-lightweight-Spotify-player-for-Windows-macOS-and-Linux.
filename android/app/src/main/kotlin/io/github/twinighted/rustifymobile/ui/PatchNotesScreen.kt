@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.12 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.12.1 AB down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.12.1 AB",
+            summary = "AB experiment build for a phone comparison with the normal build: lighter, cheaper effects on the same 0.2.9.12 base. The bending liquid-glass lens on the dock and mini player is replaced with simple light see-through glass, fog lives only inside the dock pill, and pulses merge close hits into one calm eased breath. Every feature, setting and the True Black, Fredoka One and English-only look stay the same.",
+            metrics = listOf(
+                m("ui", 97, "The dock and mini player keep their rounded shape, thin white rim, cover art, title, artist, progress line and play and next buttons, but the bending liquid lens is gone. They now use a light translucent glass gradient with a soft top edge and a thin white rim, so they cost a few cached draws. No black band, no rectangular box behind the bars and no rectangular fog outside the pill: fog and its slow wisps draw only inside the rounded dock pill. Rain, the fog shader, white rims and the dock glow stay."),
+                m("stability", 98, "Same package and signing key as the normal build so it installs over 0.2.9.12. The version code is 20913, one step above 20912, so the phone accepts it as an update over the normal 0.2.9.12 build. Playback, output handling, media session and every other feature stay the same."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads, output handling or profiles. This is a separate experiment branch and is not a normal release."),
+                m("performance", 97, "Pulses merge hits closer than about 100 ms into one pulse and use a time-based eased attack of about 30 to 50 ms and release of about 140 to 220 ms with a continuous baseline, so fast songs never hard-blink. The dock caches its label and icon lists, the mini player caches ellipsized text, both cache their glass shaders, and the mini player backdrop capture is removed. The dock capture stays off by default and only runs when Blur strip behind tab bar is on. Host benchmarks are model numbers only and do not run Android views or the GPU.")
+            ),
+            knownIssues = listOf(
+                "This is an AB comparison build, not a normal release. Glass look, calm pulse feel and real phone frame times need a check on a phone. The host harness cannot run Android views, RenderThread, SurfaceFlinger or the GPU."
+            )
+        ),
         Release(
             version = "0.2.9.12",
             summary = "Full-rate glass and heavy culling: effects, pulses, weather and glass motion run at the full display refresh rate while the app is on screen, every effect stops when the app is not on screen, the mini player and dock use true liquid glass that bends the content behind them, and playing CPU and memory work are cut. Clean edition only.",

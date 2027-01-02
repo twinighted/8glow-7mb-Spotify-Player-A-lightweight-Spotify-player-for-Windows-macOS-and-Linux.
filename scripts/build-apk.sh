@@ -21,5 +21,5 @@ else
 fi
 
 mkdir -p "$ROOT/android-out"
-cp "$ROOT/android/app/build/outputs/apk/release/app-release.apk" "$ROOT/android-out/rustify-mobile-0.2.9.12-arm64-v8a.apk"
-"$ROOT/scripts/verify-apk.sh" "$ROOT/android-out/rustify-mobile-0.2.9.12-arm64-v8a.apk"
+cp "$ROOT/android/app/build/outputs/apk/release/app-release.apk" "$ROOT/android-out/rustify-mobile-0.2.9.12.1-ab-arm64-v8a.apk"
+"$ROOT/scripts/verify-apk.sh" "$ROOT/android-out/rustify-mobile-0.2.9.12.1-ab-arm64-v8a.apk"

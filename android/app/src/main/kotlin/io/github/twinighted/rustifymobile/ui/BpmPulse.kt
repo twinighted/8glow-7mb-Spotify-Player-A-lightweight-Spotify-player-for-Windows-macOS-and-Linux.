@@ -5,31 +5,27 @@ import android.view.View
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
 import java.util.WeakHashMap
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
-import kotlin.math.pow
 
 /**
  * One shared beat clock for glass outlines, text, thumbnails, visualizers and haptics.
  *
  * The clock is driven by the real playback position (the audio clock), not by wall
  * time, and uses the same beat grid as the haptic engine. Every frame it converts
- * that position into a continuous beat phase for the current tempo, so the pulse
- * stays locked after seeks, pauses, tempo changes and long sessions.
+ * that position into a beat phase for the current tempo, so the pulse stays locked
+ * after seeks, pauses, tempo changes and long sessions.
  *
- * Pulse systems (written from scratch in 0.2.9.3):
- * - Normal pulse: beat filler off. Soft linear mode (default) pulses once per
- *   beat with a straight-line rise and fall. The old style peaks on the same
- *   real beats the haptic engine ticks on (every other beat) with a curved wide
- *   swell. Both follow the saved timing map when Accurate pulses is on, or a
+ * AB build pulse system (calmer, cheaper):
+ * - Pulse hits are merged: two hits closer than 100 ms become one pulse.
+ * - Each hit eases up in about 30 to 40 ms, holds briefly, then eases down in
+ *   about 160 to 210 ms. The envelope is time based, so 60 Hz and 120 Hz
+ *   screens look the same.
+ * - A continuous baseline keeps the pulse alive between beats. Fast songs never
+ *   hard-blink on and off. Quiet parts lower the baseline and the hits.
+ * - Timing comes from the saved whole-track map when Accurate pulses is on, or a
  *   simple live tempo and equaliser path when Accurate pulses is off.
- * - Filler pulse: beat filler on. The normal haptic engine stays the same and
- *   adds lighter ticks on the beats between the real ticks. The filler visual
- *   pulse peaks on every beat, softer on the filled beats, and lifts on real
- *   kicks and drops from the map. It keeps moving between real beats instead of
- *   going dark.
  *
  * Tempos from 40 to 600 BPM are supported. Everything stops when playback stops,
  * the screen is off or the app is hidden, and the value is exactly zero while idle.
@@ -52,6 +48,7 @@ object BpmPulse {
     private fun redraw(v: View) {
         val partial = v as? PulseDirtyTarget
         if (partial != null && partial.pulseDirtyRect(dirtyRect) && !dirtyRect.isEmpty) {
+            @Suppress("DEPRECATION")
             v.invalidate(dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
         } else {
             v.invalidate()
@@ -63,9 +60,6 @@ object BpmPulse {
     /** Cached beat length and its reciprocal for the current anchor tempo. */
     private var anchorBeatMs = 0.0
     private var anchorInvBeatMs = 0.0
-    /** Cached wave exponent for the last tempo passed to shaped(). */
-    private var shapeBpm = Float.NaN
-    private var shapeExponent = 1f
     private var accurateNow = true
     private var anchorPosMs = 0.0
     private var locked = false
@@ -88,6 +82,16 @@ object BpmPulse {
     private var currentTrack = ""
     /** Last pulse value sent to redraw targets; small changes are skipped. */
     private var lastNotifiedValue = Float.NaN
+
+    // ---- Calm pulse envelope state (time based, merged hits) ----
+    private var lastFrameNs = 0L
+    private var lastEnvelopeBeat = Long.MIN_VALUE
+    private var lastEnvelopePosMs = Long.MIN_VALUE
+    private var lastHitPositionMs = Long.MIN_VALUE
+    private var envHoldUntilMs = Double.NEGATIVE_INFINITY
+    private var envTarget = 0f
+    private var lastKickEnv = 0f
+    private var lastDropEnv = 0f
 
     /** Optional one-shot beat callback (the normal haptic tick). Main thread. */
     var onBeat: (() -> Unit)? = null
@@ -146,9 +150,14 @@ object BpmPulse {
                 posted = false
                 active = false
                 isRunning = false
+                lastFrameNs = 0L
                 return
             }
             // Full display refresh rate (120 Hz on a 120 Hz screen). No 60 fps cap.
+            val dtMs = if (lastFrameNs == 0L) DEFAULT_FRAME_MS else {
+                ((frameTimeNanos - lastFrameNs) / 1_000_000.0).toFloat().coerceIn(0f, MAX_FRAME_MS)
+            }
+            lastFrameNs = frameTimeNanos
             val position = provider?.invoke() ?: 0L
             val s = AppState.settings
             val visual = s.animations && s.bpmPulse
@@ -168,22 +177,15 @@ object BpmPulse {
                 lastPosition = position
             }
             val visualChanged = if (visual) {
-                val next = when {
-                    filler && accurateNow && map != null -> pulseFillerMap(position)
-                    filler -> pulseFillerLive(position)
-                    accurateNow && map != null -> pulseNormalMap(position)
-                    else -> pulseNormalLive(position)
-                }
-                // A light frame filter keeps the smooth rise and fall clean on 120 Hz.
-                val smoothed = value + (next - value) * SMOOTH
-                val changed = abs(smoothed - value) > 0.0004f
-                value = smoothed.coerceIn(0f, 1f)
+                val next = stepPulse(position, dtMs)
+                val changed = abs(next - value) > 0.0004f || (next == 0f && value != 0f)
+                value = next
                 changed
-            } else if (value != 0f) {
-                value = 0f
-                true
             } else {
-                false
+                val had = value != 0f
+                value = 0f
+                resetEnvelopeTracking()
+                had
             }
             // Beat/outline targets redraw only when the visible value really moves;
             // level-driven views redraw on real bass/mid/treble changes even when the
@@ -216,6 +218,152 @@ object BpmPulse {
         if (abs(treble) < 0.002f) treble = 0f
         return abs(bass - oldB) > LEVEL_STEP || abs(mid - oldM) > LEVEL_STEP || abs(treble - oldT) > LEVEL_STEP
     }
+
+    /**
+     * Calm pulse step. Beat-grid hits stay locked to the map even on high-refresh
+     * screens, where frame quantisation can space detected beats a few ms under
+     * 100 ms. Kick and drop hits between beats merge when they land closer than
+     * [HIT_MERGE_MS] to another hit or to the next beat. The envelope eases up in
+     * about 30 to 50 ms, holds briefly, then eases down in about 140 to 220 ms.
+     */
+    private fun stepPulse(positionMs: Long, dtMs: Float): Float {
+        val timing = if (accurateNow) map else null
+        val bpm: Float
+        val beatMs: Double
+        val invBeatMs: Double
+        val origin: Double
+        val tempoValid: Boolean
+        if (timing != null) {
+            bpm = timing.bpm
+            beatMs = timing.beatMs
+            invBeatMs = timing.invBeatMs
+            origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(timing.phaseMs, timing.bpm)
+            tempoValid = bpm >= MIN_BPM && bpm <= MAX_BPM && invBeatMs > 0.0
+        } else {
+            bpm = anchorBpm
+            beatMs = anchorBeatMs
+            invBeatMs = anchorInvBeatMs
+            origin = anchorPosMs
+            tempoValid = bpm >= MIN_BPM && bpm <= MAX_BPM && invBeatMs > 0.0
+        }
+        if (!tempoValid) {
+            // No tempo yet (for example after a seek): ease to rest, keep it smooth.
+            val next = value + (0f - value) * releaseAlpha(dtMs)
+            return if (next < 0.0005f) 0f else next
+        }
+        val pos = positionMs.coerceAtLeast(0L).toDouble()
+        // A backward seek starts a fresh local grid so the pulse re-locks at once.
+        if (lastEnvelopePosMs != Long.MIN_VALUE && positionMs < lastEnvelopePosMs - SEEK_BACK_MS) {
+            resetEnvelopeTracking()
+        }
+        lastEnvelopePosMs = positionMs
+
+        val beats = (pos - origin) * invBeatMs
+        val beatFloor = floor(beats)
+        val beatIndex = beatFloor.toLong()
+        val frac = (beats - beatFloor).toFloat()
+        val timeToNextBeatMs = ((beatFloor + 1.0) - beats) * beatMs
+        var beatHit = false
+        if (lastEnvelopeBeat == Long.MIN_VALUE) {
+            lastEnvelopeBeat = beatIndex
+            beatHit = frac < START_BEAT_WINDOW
+        } else if (beatIndex > lastEnvelopeBeat) {
+            val jump = beatIndex - lastEnvelopeBeat
+            lastEnvelopeBeat = beatIndex
+            beatHit = jump == 1L || frac < START_BEAT_WINDOW
+        } else if (beatIndex < lastEnvelopeBeat) {
+            lastEnvelopeBeat = beatIndex
+            beatHit = frac < START_BEAT_WINDOW
+        }
+
+        val filler = AppState.settings.beatFiller
+        val linear = AppState.settings.pulseLinear
+        val beatGain = when {
+            filler -> if ((beatIndex and 1L) == 0L) 1f else FILL_BEAT_GAIN
+            linear -> 1f
+            else -> if ((beatIndex and 1L) == 0L) 1f else 0f
+        }
+
+        val live: Float
+        val amp: Float
+        val floor: Float
+        var quiet = 0f
+        var kick = 0f
+        var drop = 0f
+        if (timing != null) {
+            val energy = timing.energyAt(pos).coerceIn(0f, 1f)
+            quiet = timing.quietAt(pos).coerceIn(0f, 1f)
+            drop = timing.dropAt(pos)
+            kick = timing.kickAt(pos)
+            live = maxOf(bass * 0.55f, mid * 0.35f, treble * 0.25f)
+            val slowCalm = if (bpm <= 90f) 0.92f else 1f
+            var a = (0.70f + 0.30f * energy) * slowCalm
+            a *= 1f - quiet * 0.86f
+            a *= 1f + drop * 0.45f
+            a += live * 0.14f * (1f - quiet * 0.85f)
+            amp = a.coerceIn(0f, 1f)
+            val base = if (filler) FILL_FLOOR else BASE_FLOOR
+            floor = (base * (1f - quiet * 0.75f) + live * 0.03f * (1f - quiet)).coerceIn(0f, 0.5f)
+        } else {
+            live = maxOf(bass, mid * 0.75f, treble * 0.55f)
+            val slowCalm = if (bpm <= 90f) 0.94f else 1f
+            amp = ((0.78f + 0.22f * live) * slowCalm).coerceIn(0f, 1f)
+            val base = if (filler) FILL_FLOOR else BASE_FLOOR
+            floor = (base + live * (if (filler) 0.09f else 0.04f)).coerceIn(0f, 0.5f)
+        }
+
+        // A clear hit from a beat: full strength, or softer on filled beats.
+        val beatCandidate = if (beatHit && beatGain > 0f) floor + (1f - floor) * amp * beatGain else 0f
+
+        // Strong low hits and drops between beats can add their own pulse, but
+        // they merge when another hit or the next beat is closer than 100 ms.
+        var extraCandidate = 0f
+        if (timing != null) {
+            if (kick >= KICK_TRIGGER && lastKickEnv < KICK_TRIGGER) {
+                val strength = floor + (1f - floor) * 0.62f * kick * (1f - quiet * 0.80f)
+                if (strength > extraCandidate) extraCandidate = strength
+            }
+            if (drop >= DROP_TRIGGER && lastDropEnv < DROP_TRIGGER) {
+                val strength = floor + (1f - floor) * 0.88f * drop * (1f - quiet * 0.50f)
+                if (strength > extraCandidate) extraCandidate = strength
+            }
+            lastKickEnv = kick
+            lastDropEnv = drop
+        } else {
+            lastKickEnv = 0f
+            lastDropEnv = 0f
+        }
+
+        if (beatCandidate > 0f || extraCandidate > 0f) {
+            val candidate = maxOf(beatCandidate, extraCandidate)
+            val gapOk = lastHitPositionMs == Long.MIN_VALUE ||
+                positionMs < lastHitPositionMs ||
+                positionMs - lastHitPositionMs >= HIT_MERGE_MS
+            // A new beat index is always accepted so 600 BPM keeps every beat even
+            // when 144 Hz or 165 Hz frame steps make the detected gap 97 ms.
+            val extraOk = gapOk && extraCandidate > 0f && timeToNextBeatMs >= HIT_MERGE_MS
+            if (beatCandidate > 0f || extraOk) {
+                envTarget = candidate.coerceIn(0f, 1f)
+                envHoldUntilMs = pos + HOLD_MS
+                lastHitPositionMs = positionMs
+            }
+        }
+
+        // Ease up during attack and hold; ease back to the continuous baseline after that.
+        val target = if (pos < envHoldUntilMs) envTarget else floor
+        val alpha = if (target > value) attackAlpha(dtMs) else releaseAlpha(dtMs)
+        var next = value + (target - value) * alpha
+        if (next < 0.0005f && target <= 0.0005f) next = 0f
+        return next.coerceIn(0f, 1f)
+    }
+
+    /** Eased attack step: 90% of the rise in about 35 ms with the short hold. */
+    private fun attackAlpha(dtMs: Float): Float =
+        (1.0 - exp((-dtMs / ATTACK_TAU_MS).toDouble())).toFloat()
+
+    /** Eased release step: 90% of the fall in about 161 ms, 210 ms for 95%. */
+    private fun releaseAlpha(dtMs: Float): Float =
+        (1.0 - exp((-dtMs / RELEASE_TAU_MS).toDouble())).toFloat()
 
     /**
      * Pulls the beat grid smoothly towards the live onset phase while no saved
@@ -406,17 +554,17 @@ object BpmPulse {
                 setAnchor(bpmNow)
                 anchorPosMs = phaseOrigin(livePhase(beatPhaseMs), bpmNow, pos)
                 resetBeatTracking()
-                value = 0f
             } else {
                 setAnchor(0f)
-                value = 0f
             }
+            // Keep the current glow value and let it release smoothly to the new baseline.
+            resetEnvelopeTracking()
             return
         }
         if (!active) {
             active = true
             isRunning = true
-        GlassMotion.onSettingsChanged()
+            GlassMotion.onSettingsChanged()
             locked = false
             lastBeatIndex = Long.MIN_VALUE
             lastTickAtMs = 0L
@@ -427,6 +575,7 @@ object BpmPulse {
             lastFillerOn = AppState.settings.beatFiller
             lastPosition = Long.MIN_VALUE
             lastRawPhase = Float.NaN
+            lastFrameNs = 0L
             currentTrack = trackKey
             map = if (useTiming) timing else null
             if (validBpm) {
@@ -441,6 +590,7 @@ object BpmPulse {
                 setAnchor(0f)
                 value = 0f
             }
+            resetEnvelopeTracking()
             if (!posted) {
                 posted = true
                 choreographer.postFrameCallback(frame)
@@ -460,11 +610,11 @@ object BpmPulse {
                     phaseOrigin(livePhase(beatPhaseMs), readyBpm, pos)
                 }
                 resetBeatTracking()
-                value = 0f
             } else {
                 setAnchor(0f)
-                value = 0f
             }
+            // Keep the glow value on a track change and let it ease to the new baseline.
+            resetEnvelopeTracking()
             return
         }
         // Softly adopt the timing map when it becomes ready during the first play.
@@ -475,7 +625,7 @@ object BpmPulse {
                 setAnchor(nextMap.bpm)
                 anchorPosMs = normalizePhase(nextMap.phaseMs, nextMap.bpm)
                 resetBeatTracking()
-                value = 0f
+                resetEnvelopeTracking()
                 return
             }
         }
@@ -486,15 +636,15 @@ object BpmPulse {
                 setAnchor(0f)
                 anchorPosMs = 0.0
                 resetBeatTracking()
-                value = 0f
             }
+            resetEnvelopeTracking()
             return
         }
         if (anchorBpm < MIN_BPM) {
             setAnchor(readyBpm)
             anchorPosMs = if (useTiming) normalizePhase(timing.phaseMs, readyBpm) else phaseOrigin(livePhase(beatPhaseMs), readyBpm, pos)
             resetBeatTracking()
-            value = 0f
+            resetEnvelopeTracking()
         } else if (!useTiming && abs(readyBpm - anchorBpm) > 0.05f) {
             if (accurate || !locked) {
                 val newBeat = 60_000.0 / readyBpm.toDouble()
@@ -509,6 +659,7 @@ object BpmPulse {
                 }
                 if (!accurate) locked = true
                 resetBeatTracking()
+                resetEnvelopeTracking()
             }
         } else {
             if (!accurate) locked = true
@@ -534,6 +685,16 @@ object BpmPulse {
         lastKickAt = 0f
         lastKickTickAtMs = 0L
         lastRawPhase = Float.NaN
+    }
+
+    private fun resetEnvelopeTracking() {
+        lastEnvelopeBeat = Long.MIN_VALUE
+        lastEnvelopePosMs = Long.MIN_VALUE
+        lastHitPositionMs = Long.MIN_VALUE
+        envHoldUntilMs = Double.NEGATIVE_INFINITY
+        envTarget = 0f
+        lastKickEnv = 0f
+        lastDropEnv = 0f
     }
 
     private fun normalizePhase(phaseMs: Float, bpm: Float): Double {
@@ -572,6 +733,7 @@ object BpmPulse {
         setAnchor(0f)
         lastPosition = Long.MIN_VALUE
         lastRawPhase = Float.NaN
+        lastFrameNs = 0L
         locked = false
         lastBeatIndex = Long.MIN_VALUE
         lastFillBeatIndex = Long.MIN_VALUE
@@ -581,6 +743,7 @@ object BpmPulse {
         lastFillerOn = false
         currentTrack = ""
         lastNotifiedValue = Float.NaN
+        resetEnvelopeTracking()
         if (posted) {
             posted = false
             choreographer.removeFrameCallback(frame)
@@ -635,143 +798,29 @@ object BpmPulse {
     private const val HAPTIC_LEAD_MS = 18L
     private const val MIN_BPM = 40f
     private const val MAX_BPM = 600f
-    private const val SMOOTH = 0.70f
     /** Minimum pulse change sent to redraw targets; keeps idle near-flat frames quiet. */
     private const val TARGET_STEP = 0.012f
     /** Minimum bass/mid/treble change sent to visualizer targets. */
     private const val LEVEL_STEP = 0.012f
-    /** Small resting level for the normal pulse so the outline never hard-blinks. */
-    private const val NORMAL_FLOOR = 0.06f
-    /** Gentle resting level for the filler pulse so empty beats never go dark. */
+    /** Kick and drop hits closer than this to another hit or the next beat merge into one pulse. */
+    private const val HIT_MERGE_MS = 100L
+    /** Eased attack time constant: 90% of the rise in about 35 ms including the brief hold (target 30 to 50 ms). */
+    private const val ATTACK_TAU_MS = 18f
+    /** Eased release time constant: 90% of the fall in about 161 ms, 95% in about 210 ms (target 140 to 220 ms). */
+    private const val RELEASE_TAU_MS = 70f
+    /** Short peak hold so the rise completes before the release starts. */
+    private const val HOLD_MS = 45.0
+    /** Small continuous resting level so the outline never hard-blinks. */
+    private const val BASE_FLOOR = 0.08f
+    /** Slightly higher resting level for the filler pulse. */
     private const val FILL_FLOOR = 0.10f
     /** Filled beats are softer than real beats. */
     private const val FILL_BEAT_GAIN = 0.56f
-
-    /** Continuous raised-cosine beat wave: 1 at the beat, 0 at half beat, no jump. */
-    private fun wave(phase: Double): Float {
-        val p = phase.coerceIn(0.0, 1.0)
-        val env = (0.5 + 0.5 * cos(2.0 * PI * p)).toFloat().coerceIn(0f, 1f)
-        return env * env * (3f - 2f * env)
-    }
-
-    /** Shapes the wave: slow songs get calm wide pulses, fast songs tight ones. */
-    private fun shaped(phase: Double, bpm: Float): Float {
-        // Soft linear pulse: one straight ramp down and up per cycle, peak on the
-        // beat. No cosine, power, spring or overshoot, so it is also cheaper.
-        if (AppState.settings.pulseLinear) {
-            val p = phase.coerceIn(0.0, 1.0)
-            val tri = minOf(p, 1.0 - p)
-            return (1.0 - 2.0 * tri).toFloat().coerceIn(0f, 1f)
-        }
-        val base = wave(phase)
-        if (bpm != shapeBpm) {
-            shapeBpm = bpm
-            shapeExponent = when {
-                bpm <= 90f -> 0.78f
-                bpm >= 170f -> 1.55f
-                else -> {
-                    val t = ((bpm - 90f) / 80f).coerceIn(0f, 1f)
-                    0.78f + t * (1.55f - 0.78f)
-                }
-            }
-        }
-        return if (base <= 0f) 0f else base.toDouble().pow(shapeExponent.toDouble()).toFloat()
-    }
-
-    // ---- Normal pulse (beat filler off) ----
-
-    /** Normal pulse with the saved map: one per beat in linear mode, every other beat in old style. */
-    private fun pulseNormalMap(positionMs: Long): Float {
-        val m = map ?: return pulseNormalLive(positionMs)
-        val beatMs = m.beatMs
-        if (beatMs <= 0.0) return 0f
-        // Soft linear mode pulses once per beat; the old style keeps one wide
-        // raised-cosine swell per two beats on the real haptic ticks. Both use
-        // the same normalised origin as the haptic scheduler.
-        val origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(m.phaseMs, m.bpm)
-        // Soft linear mode pulses once per beat; the old style keeps its every-other-beat swell.
-        val beatScale = if (AppState.settings.pulseLinear) 1.0 else 0.5
-        val cycles = (positionMs.toDouble() - origin) * m.invBeatMs * beatScale
-        val phase = cycles - floor(cycles)
-        val w = shaped(phase, m.bpm)
-        val pos = positionMs.toDouble()
-        val energy = m.energyAt(pos).coerceIn(0f, 1f)
-        val quiet = m.quietAt(pos).coerceIn(0f, 1f)
-        val drop = m.dropAt(pos)
-        val live = maxOf(bass * 0.55f, mid * 0.35f, treble * 0.25f)
-        val slowCalm = if (m.bpm <= 90f) 0.92f else 1f
-        var amp = (0.70f + 0.30f * energy) * slowCalm
-        amp *= 1f - quiet * 0.86f
-        amp *= 1f + drop * 0.45f
-        amp += live * 0.14f * (1f - quiet * 0.85f)
-        val crest = (w * amp).coerceIn(0f, 1f)
-        // Quiet parts rest: the resting floor also fades away with the quiet mask.
-        val floor = NORMAL_FLOOR * (1f - quiet * 0.80f)
-        return (floor + (1f - floor) * crest).coerceIn(0f, 1f)
-    }
-
-    /** Normal pulse fallback (Accurate pulses off): live tempo grid plus live equaliser levels. */
-    private fun pulseNormalLive(positionMs: Long): Float {
-        if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return 0f
-        if (anchorBeatMs <= 0.0) return 0f
-        val beatScale = if (AppState.settings.pulseLinear) 1.0 else 0.5
-        val cycles = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs * beatScale
-        val phase = cycles - floor(cycles)
-        val w = shaped(phase, anchorBpm)
-        val live = maxOf(bass, mid * 0.75f, treble * 0.55f)
-        val amp = 0.78f + 0.22f * live
-        val crest = (w * amp).coerceIn(0f, 1f)
-        return (NORMAL_FLOOR + (1f - NORMAL_FLOOR) * crest).coerceIn(0f, 1f)
-    }
-
-    // ---- Filler pulse (beat filler on) ----
-
-    /** Filler pulse: real beats full strength, filled beats softer, real kicks and drops lift harder. */
-    private fun pulseFillerMap(positionMs: Long): Float {
-        val m = map ?: return pulseFillerLive(positionMs)
-        val beatMs = m.beatMs
-        if (beatMs <= 0.0) return 0f
-        val pos = positionMs.toDouble()
-        // Same normalised beat origin as the haptic scheduler for both engines.
-        val origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(m.phaseMs, m.bpm)
-        val beats = (pos - origin) * m.invBeatMs
-        val index = floor(beats).toLong()
-        val phase = beats - floor(beats)
-        val w = shaped(phase, m.bpm)
-        val real = (index and 1L) == 0L
-        val energy = m.energyAt(pos).coerceIn(0f, 1f)
-        val quiet = m.quietAt(pos).coerceIn(0f, 1f)
-        val drop = m.dropAt(pos)
-        val kick = m.kickAt(pos)
-        val live = maxOf(bass * 0.55f, mid * 0.35f, treble * 0.25f)
-        val slowCalm = if (m.bpm <= 90f) 0.94f else 1f
-        var amp = (0.68f + 0.32f * energy) * slowCalm
-        amp *= 1f - quiet * 0.78f
-        amp *= 1f + drop * 0.40f
-        amp += live * 0.16f * (1f - quiet * 0.85f)
-        val beatGain = if (real) 1f else FILL_BEAT_GAIN
-        // A real kick between real beats lifts the filled pulse a little, never abrupt.
-        val kickLift = kick * amp * (if (real) 0.05f else 0.30f)
-        val crest = (w * amp * beatGain + kickLift).coerceIn(0f, 1f)
-        val floor = FILL_FLOOR * (1f - quiet * 0.80f)
-        return (floor + (1f - floor) * crest).coerceIn(0f, 1f)
-    }
-
-    /** Filler pulse fallback (Accurate pulses off): every beat, softer off-beats, live EQ motion. */
-    private fun pulseFillerLive(positionMs: Long): Float {
-        if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return 0f
-        if (anchorBeatMs <= 0.0) return 0f
-        val beats = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs
-        val index = floor(beats).toLong()
-        val phase = beats - floor(beats)
-        val w = shaped(phase, anchorBpm)
-        val real = (index and 1L) == 0L
-        val live = maxOf(bass, mid * 0.75f, treble * 0.55f)
-        val amp = 0.78f + 0.22f * live
-        val beatGain = if (real) 1f else FILL_BEAT_GAIN
-        // A gentle live-level bed keeps motion going between beats even without a map.
-        val bed = live * 0.10f * (0.4f + 0.6f * w)
-        val crest = (w * amp * beatGain + bed).coerceIn(0f, 1f)
-        return (FILL_FLOOR + (1f - FILL_FLOOR) * crest).coerceIn(0f, 1f)
-    }
+    private const val KICK_TRIGGER = 0.50f
+    private const val DROP_TRIGGER = 0.20f
+    /** A beat this close after the grid start counts as the beat itself. */
+    private const val START_BEAT_WINDOW = 0.10f
+    private const val SEEK_BACK_MS = 120L
+    private const val DEFAULT_FRAME_MS = 16.667f
+    private const val MAX_FRAME_MS = 50f
 }
