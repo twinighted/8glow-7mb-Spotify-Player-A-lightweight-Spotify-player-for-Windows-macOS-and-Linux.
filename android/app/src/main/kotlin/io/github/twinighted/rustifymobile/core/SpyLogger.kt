@@ -115,6 +115,7 @@ object SpyLogger {
     private var lastBlockGcTime = 0L
     private var lastMainBeat = 0L
     private var lastSampleAt = 0L
+    private var lastSampleLineAt = 0L
     private var lastCoreAt = 0L
     private var lastCoreJiffies = LongArray(0)
     private var lastCoreIdle = LongArray(0)
@@ -126,7 +127,6 @@ object SpyLogger {
     private var lastNetBytes = 0L
     private var lastNetAt = 0L
     private var lastHourNetAt = 0L
-    private var lastBatteryHourPct = -1
     private var lastHourBatteryAt = 0L
     private var lastHourBatteryPct = -1
     @Volatile private var lastHourNetUp = 0L
@@ -176,10 +176,6 @@ object SpyLogger {
     @Volatile private var screenOnAt = 0L
     @Volatile private var screenOffAt = 0L
     @Volatile var inBackgroundSince = 0L
-    private var lastGpuLoadPath: String? = null
-    private var lastGpuMemPath: String? = null
-    private var lastGpuFreqPath: String? = null
-    private var lastGpuTempPath: String? = null
     private var gpuLoadPath: String? = null
     private var gpuMemPath: String? = null
     private var gpuFreqPath: String? = null
@@ -249,7 +245,6 @@ object SpyLogger {
         processStartAt = SystemClock.elapsedRealtime()
         app = application
         lastHourAt = processStartAt
-        lastBatteryHourPct = -1
         synchronized(lock) { openNewestFile() }
         discoverDeviceFiles(application)
         registerBattery(application)
@@ -513,11 +508,14 @@ object SpyLogger {
 
     fun noteTap(target: String, area: String, durMs: Long, up: Long, dx: Float = 0f, dy: Float = 0f) {
         val now = SystemClock.elapsedRealtime()
-        val quick = now - lastTapAt < 320L && kotlin.math.abs(target.hashCode() - lastTapTarget.hashCode()) == 0
-        if (quick) rageTapCount++
+        val delta = now - lastTapAt
+        val sameTarget = lastTapTarget == target
         tapsTotal++
-        if (quick && now - lastTapAt < 220L && lastTapTarget == target) {
-            event("UI", "rage_tap count=$rageTapCount screen=${currentScreen ?: "?"} target=$target")
+        if (sameTarget && delta < 120L) {
+            rageTapCount++
+            event("UI", "rage_tap count=$rageTapCount deltaMs=$delta screen=${currentScreen ?: "?"} target=$target")
+        } else if (sameTarget && delta < 320L) {
+            event("UI", "double_tap deltaMs=$delta screen=${currentScreen ?: "?"} target=$target")
         }
         lastTapAt = now
         lastTapTarget = target
@@ -563,21 +561,12 @@ object SpyLogger {
         event("FEATURE", "use=$name$extra")
     }
 
-    fun noteScreenLayout(screen: String, views: Int, depth: Int, layers: Int, blurLayers: Int, textLayoutMs: Long = -1L) {
-        val tl = if (textLayoutMs >= 0L) " textLayoutMs=$textLayoutMs" else ""
-        event("UI", "screen_layout name=$screen views=$views depth=$depth layers=$layers blurLayers=$blurLayers$tl")
-    }
-
     fun noteKeyboard(open: Boolean, screen: String) {
         event("UI", "keyboard=${if (open) "open" else "close"} screen=$screen")
     }
 
     fun noteInset(top: Int, bottom: Int, ime: Int) {
         event("UI", "insets top=$top bottom=$bottom ime=$ime")
-    }
-
-    fun noteResize(w: Int, h: Int, oldW: Int, oldH: Int) {
-        event("UI", "window_resize old=${oldW}x${oldH} new=${w}x${h}")
     }
 
     fun noteOrientation(orientation: Int) {
@@ -664,8 +653,8 @@ object SpyLogger {
     private fun pulseMathMs(): Long = synchronized(rustBucketMs) { rustBucketMs["pulseMath"] ?: 0L }
 
     fun pulseBeat(real: Boolean, filler: Boolean, expectedMs: Long, actualMs: Long, kind: String) {
-        val err = actualMs - expectedMs
-        event("PULSE", "beat kind=$kind real=$real filler=$filler expectedMs=$expectedMs actualMs=$actualMs errorMs=$err")
+        // expectedMs is the beat position in song time; actualMs is the audio position at the tick.
+        event("PULSE", "beat kind=$kind real=$real filler=$filler expectedBeatPosMs=$expectedMs audioPosMs=$actualMs offsetMs=${actualMs - expectedMs}")
     }
 
     fun pulseFrame(ms: Float) {
@@ -691,16 +680,6 @@ object SpyLogger {
         event("CACHE", "kind=$kind hit=$hit${if (detail.isBlank()) "" else " $detail"}")
     }
 
-    fun noteAudio(eventName: String, detail: String = "") {
-        val extra = if (detail.isBlank()) "" else " $detail"
-        event("AUDIO", "$eventName$extra")
-    }
-
-    fun notePlayback(eventName: String, detail: String = "") {
-        val extra = if (detail.isBlank()) "" else " $detail"
-        event("PLAY", "$eventName$extra")
-    }
-
     // ---------------------------------------------------------------- system state helpers
 
     private fun discoverDeviceFiles(a: Application) {
@@ -713,7 +692,6 @@ object SpyLogger {
             "/sys/module/mali/parameters/mali_gpu_utilization"
         )
         gpuLoadPath = load.firstOrNull { File(it).canRead() }
-        lastGpuLoadPath = gpuLoadPath
         val mem = listOf(
             "/sys/class/kgsl/kgsl-3d0/gpu_memory",
             "/sys/class/kgsl/kgsl-3d0/mem_usage",
@@ -721,16 +699,13 @@ object SpyLogger {
             "/sys/kernel/gpu/gpu_memory"
         )
         gpuMemPath = mem.firstOrNull { File(it).canRead() }
-        lastGpuMemPath = gpuMemPath
         val freq = listOf(
             "/sys/class/kgsl/kgsl-3d0/gpuclk",
             "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
             "/sys/kernel/gpu/gpu_clock"
         )
         gpuFreqPath = freq.firstOrNull { File(it).canRead() }
-        lastGpuFreqPath = gpuFreqPath
         gpuTempPath = findGpuTempPath()
-        lastGpuTempPath = gpuTempPath
         procStatReadable = runCatching { File("/proc/stat").readLines().firstOrNull()?.startsWith("cpu ") == true }.getOrDefault(false)
         procSmapsReadable = runCatching { File("/proc/self/smaps_rollup").canRead() }.getOrDefault(false)
         procMeminfoReadable = runCatching { File("/proc/meminfo").canRead() }.getOrDefault(false)
@@ -821,6 +796,9 @@ object SpyLogger {
         unsupported("network_timing_split_connect_secure_first_byte", "Rust core returns only total request time, not connect, TLS and first byte split")
         unsupported("home_load_and_cache_vs_network", "Home fetch is logged as screen and network time, cache vs network is not split")
         unsupported("search_latency", "Search requests are logged in network lines, search screen latency is not timed separately")
+        unsupported("typing_speed", "text input is never read to protect personal content, so typing speed is not logged")
+        unsupported("pull_to_refresh", "screens do not use a pull-to-refresh gesture, so it is not logged")
+        unsupported("keyboard_open_layout_shift", "keyboard open and close and inset values are logged, layout shift pixels are not measured")
         unsupported("layout_measure_draw_per_screen", "screen switch time is logged, measure and draw are not split per screen")
         unsupported("animation_state_on_screen_off", "screen on and off and active effects are logged, animation state snapshots are not taken")
         unsupported("pause_and_seek_output_delay", "player snapshot timing is logged, output delay after pause and seek is not isolated")
@@ -1440,7 +1418,7 @@ object SpyLogger {
             lastGcCount = gcCount; lastGcTime = gcTime; lastBlockGcCount = blockCount; lastBlockGcTime = blockTime
         }
 
-        // Compact sample line every 0.1 s (never faster).
+        // Compact sample line every 0.5 s; raw counters and peaks still update every 0.1 s.
         val sb = StringBuilder(300)
         sb.append("dt=").append(dt)
         sb.append(" cpuA=").append(fmt1(appCpu)).append(" cpuT=").append(fmt1(totalCpu))
@@ -1460,7 +1438,10 @@ object SpyLogger {
         sb.append(" threads=").append(threads).append(" fds=").append(openFiles).append(" sockets=").append(openSockets)
         sb.append(" fg=").append(if (appInForeground) 1 else 0).append(" playing=").append(if (playbackActive) 1 else 0)
         sb.append(" screen=").append(currentScreen ?: "none")
-        write("S", "SAMPLE", sb.toString())
+        if (now - lastSampleLineAt >= 500L) {
+            lastSampleLineAt = now
+            write("S", "SAMPLE", sb.toString())
+        }
 
         if (redraws > 0) {
             event("UI", "redraws count=$redraws perSec=${fmt1((redraws * 1000.0 / dt).toFloat())} by=${redrawMap.entries.joinToString(",") { "${it.key}=${it.value}" }} effects=${compactEffects()}")
@@ -1660,7 +1641,11 @@ object SpyLogger {
     fun exportDir(): File = File(app!!.cacheDir, "spy-export")
 
     fun markShutdown() {
-        event("APP", "EXIT shutdownHook pid=${Process.myPid()} sessionMs=${SystemClock.elapsedRealtime() - sessionStartedAt} taps=$tapsTotal rageTaps=$rageTapCount screens=${currentScreen ?: "none"} featureSummary=see_FEATURE_lines")
+        if (!started.get()) return
+        val text = line("E", "APP", "EXIT shutdownHook pid=${Process.myPid()} sessionMs=${SystemClock.elapsedRealtime() - sessionStartedAt} taps=$tapsTotal rageTaps=$rageTapCount screens=${currentScreen ?: "none"} featureSummary=see_FEATURE_lines")
+        synchronized(lock) {
+            runCatching { writeLocked(text); writer?.flush(); out?.fd?.sync() }
+        }
     }
 }
 

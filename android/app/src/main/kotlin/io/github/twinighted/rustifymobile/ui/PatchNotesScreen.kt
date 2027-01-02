@@ -48,7 +48,7 @@ object PatchNotesScreen {
     private val releases: List<Release> = listOf(
         Release(
             version = "0.2.9.4 Spyware",
-            summary = "Logging-only test edition of 0.2.9.3 for one tester. Every 0.2.9.3 feature stays the same and telemetry parts A, B, C and D are recorded. Readings Android does not expose are logged once at start as unsupported.",
+            summary = "Logging-only test edition of 0.2.9.3 for one tester. Every 0.2.9.3 feature stays the same and telemetry parts A, B, C and D are recorded where Android exposes them. Other readings are logged once at start as unsupported.",
             metrics = listOf(
                 m("ui", 97, "No screen changes except the Spyware logs card in Settings, which lists each log file, the file count and the total size, with Export and Share actions."),
                 m("stability", 96, "Same 0.2.9.3 build and behavior. Long press adds a MARK bookmark line. Log files split at 25 MB, old files are never deleted, and Clear cache leaves the logs untouched. Only uninstall removes them."),
