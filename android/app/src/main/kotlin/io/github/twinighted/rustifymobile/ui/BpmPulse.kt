@@ -4,7 +4,6 @@ import android.view.Choreographer
 import android.view.View
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
-import java.util.WeakHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -39,11 +38,12 @@ interface PulseDirtyTarget {
 }
 
 object BpmPulse {
-    private val targets = WeakHashMap<View, () -> Boolean>()
-    private val levelTargets = WeakHashMap<View, () -> Boolean>()
-    private val glowTargets = WeakHashMap<View, () -> Boolean>()
+    // Views unregister on detach, so plain maps avoid WeakReference overhead on every frame.
+    private val targets = HashMap<View, () -> Boolean>()
+    private val levelTargets = HashMap<View, () -> Boolean>()
+    private val glowTargets = HashMap<View, () -> Boolean>()
     private val alwaysOn: () -> Boolean = { true }
-    private val textTargets = WeakHashMap<View, Boolean>()
+    private val textTargets = HashMap<View, Boolean>()
     private val visibleRects = android.graphics.Rect()
     private val dirtyRect = android.graphics.Rect()
 

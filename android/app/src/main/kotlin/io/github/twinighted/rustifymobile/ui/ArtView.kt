@@ -57,6 +57,14 @@ class ArtView(context: Context) : View(context) {
     private val clipPath = android.graphics.Path()
     private val drawMatrix = Matrix()
     private var artShader: BitmapShader? = null
+    private var clipW = -1
+    private var clipH = -1
+    private var clipCorner = -1f
+    private var clipInset = -1f
+    private var matrixW = -1
+    private var matrixH = -1
+    private var matrixInset = -1f
+    private var matrixBmp: Bitmap? = null
 
     /** Current real cover bitmap, reused by the open/close morph without a new decode. */
     fun sharedBitmap(): Bitmap? = bitmap
@@ -66,6 +74,7 @@ class ArtView(context: Context) : View(context) {
         if (bitmap !== bmp) {
             bitmap = bmp
             artShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+            matrixBmp = null
             cachedW = 0
         }
         accent = color
@@ -82,6 +91,7 @@ class ArtView(context: Context) : View(context) {
             if (url.isEmpty()) {
                 bitmap = null
                 artShader = null
+                matrixBmp = null
             }
             requestedPx = 0
             // Wait for layout so the first load already uses the real display size.
@@ -99,6 +109,7 @@ class ArtView(context: Context) : View(context) {
             if (currentUrl == url && requestedPx == px) {
                 bitmap = bmp
                 artShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+                matrixBmp = null
                 invalidate()
             }
         }
@@ -159,16 +170,25 @@ class ArtView(context: Context) : View(context) {
             }
         }
         val save = canvas.save()
-        clipPath.reset()
-        clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
+        // The outline path and art matrix change only with size, corner or bitmap;
+        // pulse redraws reuse them instead of rebuilding paths and shader matrices.
+        if (clipW != width || clipH != height || clipCorner != r || clipInset != inset) {
+            clipW = width; clipH = height; clipCorner = r; clipInset = inset
+            clipPath.reset()
+            clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
+        }
         canvas.clipPath(clipPath)
         val bmp = bitmap
         val shader = artShader
+        if (bmp == null) matrixBmp = null
         if (bmp != null && shader != null) {
-            val scale = maxOf(rect.width() / bmp.width, rect.height() / bmp.height)
-            drawMatrix.setScale(scale, scale)
-            drawMatrix.postTranslate(rect.centerX() - bmp.width * scale / 2f, rect.centerY() - bmp.height * scale / 2f)
-            shader.setLocalMatrix(drawMatrix)
+            if (matrixW != width || matrixH != height || matrixInset != inset || matrixBmp !== bmp) {
+                matrixW = width; matrixH = height; matrixInset = inset; matrixBmp = bmp
+                val scale = maxOf(rect.width() / bmp.width, rect.height() / bmp.height)
+                drawMatrix.setScale(scale, scale)
+                drawMatrix.postTranslate(rect.centerX() - bmp.width * scale / 2f, rect.centerY() - bmp.height * scale / 2f)
+                shader.setLocalMatrix(drawMatrix)
+            }
             paint.shader = shader
             canvas.drawRect(rect, paint)
             paint.shader = null

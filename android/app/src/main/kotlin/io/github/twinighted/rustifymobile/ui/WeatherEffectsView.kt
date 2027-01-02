@@ -284,6 +284,9 @@ class WeatherEffectsView(context: Context) : View(context) {
         sunShader = null
         skyShader = null
         resetField()
+        // A layer made VISIBLE from GONE may have been zero-sized when its config
+        // arrived; start its frame clock once the first real size is known.
+        syncFrames()
     }
 
     /** True when the selected weather type is allowed by its own effect switch. */
@@ -772,11 +775,10 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun accent(): Int {
-        val raw = runCatching { accentProvider() }.getOrDefault(Color.WHITE)
-        return raw
+        return try { accentProvider() } catch (_: Throwable) { Color.WHITE }
     }
 
-    private fun isPlaying(): Boolean = runCatching { playingProvider() }.getOrDefault(false)
+    private fun isPlaying(): Boolean = try { playingProvider() } catch (_: Throwable) { false }
 
     private fun al(color: Int, a: Float): Int {
         val alpha = (a.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)

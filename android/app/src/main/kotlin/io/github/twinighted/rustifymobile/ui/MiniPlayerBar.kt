@@ -129,6 +129,14 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private var requestedUrl: String = ""
     private var pressed: Boolean = false
     private var downZone: Int = 0
+    // Cached ellipsized labels: pulse redraws must not build Spanned strings each frame.
+    private var titleOut: String = ""
+    private var artistOut: String = ""
+    private var textCacheTitle: String = "\u0000"
+    private var textCacheArtist: String = "\u0000"
+    private var textCacheW: Float = -1f
+    private var textCacheTitleSize: Float = -1f
+    private var textCacheArtistSize: Float = -1f
 
     init {
         isClickable = true
@@ -355,16 +363,25 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             val textLeft = thumb.right + 10f * dm
             val textRight = playZone.left - 6f * dm
             val maxW = (textRight - textLeft).coerceAtLeast(10f)
-            val titleText = TextUtils.ellipsize(title.ifEmpty { "Nothing playing" }, titlePaint, maxW, TextUtils.TruncateAt.END)
-            val artistText = TextUtils.ellipsize(artist, artistPaint, maxW, TextUtils.TruncateAt.END)
+            val titleSrc = title.ifEmpty { "Nothing playing" }
+            if (textCacheTitle != titleSrc || textCacheArtist != artist || textCacheW != maxW ||
+                textCacheTitleSize != titlePaint.textSize || textCacheArtistSize != artistPaint.textSize) {
+                textCacheTitle = titleSrc
+                textCacheArtist = artist
+                textCacheW = maxW
+                textCacheTitleSize = titlePaint.textSize
+                textCacheArtistSize = artistPaint.textSize
+                titleOut = TextUtils.ellipsize(titleSrc, titlePaint, maxW, TextUtils.TruncateAt.END).toString()
+                artistOut = TextUtils.ellipsize(artist, artistPaint, maxW, TextUtils.TruncateAt.END).toString()
+            }
             val titleY = pill.centerY() - 2.5f * dm
             val artistY = pill.centerY() + 14f * dm
             val textBeat = if (s.animations && s.bpmPulse && s.pulseAllText) BpmPulse.value else 0f
             titlePaint.color = Ui.mix(Color.WHITE, accent, 0.22f * textBeat)
             artistPaint.color = Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.22f * textBeat), 0.68f + 0.22f * textBeat)
             if (!thumbHidden) {
-                canvas.drawText(titleText.toString(), textLeft, titleY, titlePaint)
-                if (artist.isNotEmpty()) canvas.drawText(artistText.toString(), textLeft, artistY, artistPaint)
+                canvas.drawText(titleOut, textLeft, titleY, titlePaint)
+                if (artist.isNotEmpty()) canvas.drawText(artistOut, textLeft, artistY, artistPaint)
             }
 
             // Play/pause and next icons.

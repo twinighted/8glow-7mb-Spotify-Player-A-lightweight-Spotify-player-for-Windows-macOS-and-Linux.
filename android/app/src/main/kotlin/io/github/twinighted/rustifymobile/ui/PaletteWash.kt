@@ -32,6 +32,9 @@ class PaletteWash {
     private var animator: ValueAnimator? = null
     private var hasTarget = false
 
+    /** True while a palette transition is running its per-frame colour updates. */
+    val isAnimating: Boolean get() = animator?.isRunning == true
+
     /**
      * Applies [palette] (or the fallback colour when null). When [animate] is true,
      * the master/song-wash setting is on and the view is shown, colours glide over

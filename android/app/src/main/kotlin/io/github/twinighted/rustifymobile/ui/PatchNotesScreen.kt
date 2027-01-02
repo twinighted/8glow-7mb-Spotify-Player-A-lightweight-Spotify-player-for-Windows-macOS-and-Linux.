@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.13 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.14 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.14",
+            summary = "Performance and memory pass with the same design: the full-screen backgrounds are cached, drawing allocates less, hidden layers stop drawing, and the app is lighter on the CPU, GPU and memory while the glass, fog, glow, outlines, shaders, colours and effects stay in place. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The screen looks the same. Glass, fog inside the dock pill, white rims, dock glow, song glow, outlines, weather effects, Insane mode, rain and shaders keep their colours, positions and animation settings. The Home background and the full-player backdrop keep the same gradients and artwork; at rest they are drawn from a cached image of the same picture. Rows still scroll under the clear glass, and every setting and toggle is still there."),
+                m("stability", 98, "The pulse clock, beat map, 120 Hz timing, 40 ms attack, 180 ms release, 100 ms merge, resting floor, follower, haptics, redraw thresholds and all pulse switches stay as in 0.2.9.13. The pulse clock uses plain maps instead of weak maps for lighter lookups. Background, minimized and screen-off states still draw zero frames and resume quickly on return."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads, output handling, output-change pause, the silent watchdog or profiles. The app version is 0.2.9.14 with versionCode 20914."),
+                m("performance", 97, "More work is cached and repeated work is removed. The song background now draws as one cached bitmap instead of up to five full-screen shader fills, and the full-player backdrop does the same in place of its full stack of layers. The hidden song background is no longer drawn under the open player, and frosted cards skip drawing it into their snapshot. Vector icon paths and helper paints are cached, mini player labels are not rebuilt on every pulse, art views reuse their clip path and image matrix, unused weather layers are removed from the view tree, and the pulse clock uses lighter maps. The artwork memory cache is smaller, and caches are released on memory pressure or when hidden. Real CPU, frame times, GPU, memory and the look of the cached backgrounds need a phone check.")
+            ),
+            knownIssues = listOf(
+                "Frame times, GPU p99, CPU, memory and the look of the cached backgrounds need a check on a real phone. The host harness cannot run Android Views, RenderThread, SurfaceFlinger or the GPU. Cached visuals are expected to look the same but are not yet checked on a phone. Phone readings for 0.2.9.14 are not measured yet."
+            )
+        ),
         Release(
             version = "0.2.9.13",
             summary = "Performance, clean glass and a rebuilt pulse engine: the heavy bending lens and the dock and mini captures are removed, idle glass redraws are cut, the pulse uses merged events with soft eased edges, the full-screen fog patch is removed, and the player-to-Home ghost mix is gone. Clean edition only.",

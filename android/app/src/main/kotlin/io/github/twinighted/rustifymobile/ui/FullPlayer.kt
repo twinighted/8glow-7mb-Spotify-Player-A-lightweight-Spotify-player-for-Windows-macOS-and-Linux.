@@ -1729,6 +1729,12 @@ class FullPlayer(
         finishMinimize()
     }
 
+    /** Frees the cached backdrop bitmaps when the activity trims memory. */
+    fun releaseCaches() {
+        backdrop.releaseCache()
+        bcBottomBlur.releaseCache()
+    }
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != View.VISIBLE) stopMotionForPause()

@@ -243,6 +243,18 @@ object GlassBackdrop {
         return softBitmap ?: base
     }
 
+    /** Frees the shared capture and soft copy when memory is low or the app leaves the screen. */
+    @Synchronized
+    fun release() {
+        cached?.let { if (!it.isRecycled) it.recycle() }
+        cached = null
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        softBitmap = null
+        softGeneration = -1L
+        softStrength = -1f
+        cachedAt = 0L
+    }
+
     @Synchronized
     fun snapshot(now: Long): Bitmap? {
         val cur = cached

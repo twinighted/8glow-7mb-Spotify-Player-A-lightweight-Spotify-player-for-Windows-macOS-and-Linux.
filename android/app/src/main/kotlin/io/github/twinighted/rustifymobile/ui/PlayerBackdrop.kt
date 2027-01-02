@@ -29,6 +29,24 @@ import kotlin.math.roundToInt
 class PlayerBackdropView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    // Half-size cache of the finished backdrop. It is a soft upscaled preview of
+    // the cover art plus smooth gradients, so one bilinear bitmap looks the same
+    // and replaces the full sequence of full-screen layers at rest.
+    private var cache: Bitmap? = null
+    private var cacheDirty = true
+    private var cacheW = 0
+    private var cacheH = 0
+    private var cacheDom = 0
+    private var cacheSec = 0
+    private var cacheBase = 0
+    private var cacheGlass = -1f
+    private var cacheDim = -1f
+    private var cacheMode = ""
+    private var cacheVfx = -1
+    private var cacheFx = false
+    private var cacheSrc: Bitmap? = null
+    private val cacheRect = RectF()
+    private val cachePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dimPaint = Paint()
     private val driftPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -188,14 +206,26 @@ class PlayerBackdropView(context: Context) : View(context) {
         fadeShader = null
         sweepShader = null
         bandShader = null
+        cacheDirty = true
         if (RenderGate.foreground) invalidate()
     }
+
+    private fun dropCache() {
+        cache?.let { if (!it.isRecycled) it.recycle() }
+        cache = null
+        cacheSrc = null
+        cacheDirty = true
+    }
+
+    /** Public hook so the player can free the cached backdrop on memory trim. */
+    fun releaseCache() = dropCache()
 
     /** Dims the wash slightly while paused when AMOLED idle is on; animates once then rests. */
     fun setIdle(isIdle: Boolean, animate: Boolean) {
         if (idle == isIdle) return
         idle = isIdle
         val target = if (isIdle) 1f else 0f
+        cacheDirty = true
         if (!animate || !GlassMotion.enabled()) {
             idleAnimator?.cancel()
             idleT = target
@@ -220,6 +250,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         idleAnimator = null
         idleT = if (idle) 1f else 0f
         wash.stop { rebuild() }
+        cacheDirty = true
     }
 
     fun release() {
@@ -240,6 +271,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         fadeShader = null
         sweepShader = null
         bandShader = null
+        dropCache()
     }
 
     private fun loadArt(nextUrl: String) {
@@ -250,6 +282,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         ImageLoader.get(nextUrl, px) { bmp ->
             if (url == nextUrl && requestedPx == px) {
                 bitmap = bmp
+                cacheDirty = true
                 if (RenderGate.foreground) invalidate()
             }
         }
@@ -264,6 +297,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         fadeShader = null
         sweepShader = null
         bandShader = null
+        cacheDirty = true
         val u = url
         if (!u.isNullOrEmpty() && bitmap == null && requestedPx == 0) loadArt(u)
     }
@@ -344,6 +378,61 @@ class PlayerBackdropView(context: Context) : View(context) {
         cachedW = w; cachedH = h; cachedDom = dom; cachedSec = sec; cachedBase = b; cachedGlass = glass; cachedDim = dim; cachedMode = mode; cachedVfx = vfxKey
     }
 
+    /** Draws the static backdrop layers (art, veil, glows and lower fade). */
+    private fun drawStaticLayers(canvas: Canvas, w: Int, h: Int, fxAllowed: Boolean, dim: Float) {
+        canvas.drawColor(Color.BLACK)
+        // 1) The song's own cover art stretched edge to edge behind the whole screen.
+        val bmp = bitmap
+        if (bmp != null) {
+            val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
+            val dw = bmp.width * scale
+            val dh = bmp.height * scale
+            dst.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
+            bitmapPaint.alpha = ((218f * (0.42f + dim * 1.16f)).coerceIn(40f, 255f)).roundToInt()
+            canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+            bitmapPaint.alpha = 255
+        }
+        // 2) Dark veil from the art's own palette, then soft palette glows and the bottom fade.
+        paint.shader = base
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        if (fxAllowed) {
+            paint.shader = mist
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            paint.shader = glowTop
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            paint.shader = glowBottom
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        }
+        paint.shader = fadeShader
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        paint.shader = null
+    }
+
+    private fun ensureCache(w: Int, h: Int, dom: Int, sec: Int, glass: Float, dim: Float, mode: String, vfxKey: Int, fxAllowed: Boolean): Bitmap? {
+        val bw = ((w + 1) / 2).coerceAtLeast(1)
+        val bh = ((h + 1) / 2).coerceAtLeast(1)
+        if (!cacheDirty && cache != null && !cache!!.isRecycled && cacheW == w && cacheH == h &&
+            cacheDom == dom && cacheSec == sec && cacheBase == wash.base && cacheGlass == glass &&
+            cacheDim == dim && cacheMode == mode && cacheVfx == vfxKey && cacheFx == fxAllowed &&
+            cacheSrc === bitmap) return cache
+        var bmp = cache
+        if (bmp == null || bmp.isRecycled || bmp.width != bw || bmp.height != bh) {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
+            bmp = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+            cache = bmp
+        }
+        val c = Canvas(bmp)
+        val save = c.save()
+        c.scale(bw.toFloat() / w.toFloat(), bh.toFloat() / h.toFloat())
+        drawStaticLayers(c, w, h, fxAllowed, dim)
+        c.restoreToCount(save)
+        cacheW = w; cacheH = h; cacheDom = dom; cacheSec = sec; cacheBase = wash.base
+        cacheGlass = glass; cacheDim = dim; cacheMode = mode; cacheVfx = vfxKey; cacheFx = fxAllowed
+        cacheSrc = bitmap
+        cacheDirty = false
+        return bmp
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
@@ -401,34 +490,19 @@ class PlayerBackdropView(context: Context) : View(context) {
             }
             return
         }
-        canvas.drawColor(Color.BLACK)
-        // 1) The song's own cover art stretched edge to edge behind the whole screen.
-        // It is a small cached bitmap scaled up with bilinear filtering, so it looks
-        // soft without a live blur. No blur pass runs per frame.
-        val bmp = bitmap
-        if (bmp != null) {
-            val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
-            val dw = bmp.width * scale
-            val dh = bmp.height * scale
-            dst.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
-            bitmapPaint.alpha = ((218f * (0.42f + dim * 1.16f)).coerceIn(40f, 255f)).roundToInt()
-            canvas.drawBitmap(bmp, null, dst, bitmapPaint)
-            bitmapPaint.alpha = 255
+        // At rest the whole static backdrop is one cached opaque bitmap. The idle
+        // fade and palette wash use the direct path for their short duration.
+        if (idleT <= 0.001f && !wash.isAnimating) {
+            val cached = ensureCache(w, h, dom, sec, glass, dim, mode, vfxKey, fxAllowed)
+            if (cached != null) {
+                cacheRect.set(0f, 0f, w.toFloat(), h.toFloat())
+                cachePaint.alpha = 255
+                canvas.drawBitmap(cached, null, cacheRect, cachePaint)
+                if (fxAllowed) drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
+                return
+            }
         }
-        // 2) Dark veil from the art's own palette, then soft palette glows and the bottom fade.
-        paint.shader = base
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        if (fxAllowed) {
-            paint.shader = mist
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-            paint.shader = glowTop
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-            paint.shader = glowBottom
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        }
-        paint.shader = fadeShader
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        paint.shader = null
+        drawStaticLayers(canvas, w, h, fxAllowed, dim)
         // Insane mode: drifting, blended thumbnail layers animate the background.
         if (fxAllowed) drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
         // AMOLED idle dims the whole backdrop toward black without an extra layer.
@@ -443,7 +517,15 @@ class PlayerBackdropView(context: Context) : View(context) {
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != View.VISIBLE) stopAnimations()
+        if (visibility != View.VISIBLE) {
+            stopAnimations()
+            dropCache()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != View.VISIBLE) dropCache() else cacheDirty = true
     }
 
     override fun onDetachedFromWindow() {
@@ -453,6 +535,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         idleAnimator = null
         wash.cancel()
         bitmap = null
+        dropCache()
         super.onDetachedFromWindow()
     }
 

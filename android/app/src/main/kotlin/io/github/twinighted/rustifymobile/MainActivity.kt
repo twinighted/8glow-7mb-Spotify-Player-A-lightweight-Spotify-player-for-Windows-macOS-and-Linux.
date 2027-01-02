@@ -358,7 +358,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             canvas.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
             canvas.scale(0.5f, 0.5f)
             canvas.translate(-root.left.toFloat(), -root.top.toFloat())
-            screenBg.draw(canvas)
+            val playerCovers = ::player.isInitialized && player.isOpen && !chromeVisible
+            // The open player backdrop is opaque; do not rasterize the hidden song
+            // background under it into the frosted-card snapshot.
+            if (!playerCovers) screenBg.draw(canvas)
             if (::player.isInitialized && player.isOpen) player.drawBackdropForGlass(canvas)
             bmp
         }.getOrNull()
@@ -620,6 +623,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         // layout, insets, pulse or weather. The next resume applies the state.
         if (!RenderGate.foreground) return
         val chrome = if (visible) View.VISIBLE else View.INVISIBLE
+        // The full player backdrop is opaque, so the song background is fully hidden
+        // under it at rest. That removes a whole full-screen gradient stack of overdraw.
+        screenBg.visibility = chrome
         tabBar.visibility = chrome
         contentHost.visibility = chrome
         if (::mini.isInitialized) {
@@ -889,9 +895,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (i >= types.size) {
                 layer.config = base.copy(shader = false, type = "off")
                 layer.paused = true
+                if (layer.visibility != View.GONE) layer.visibility = View.GONE
                 continue
             }
             val t = types[i]
+            if (layer.visibility != View.VISIBLE) layer.visibility = View.VISIBLE
             layer.config = base.copy(
                 type = t,
                 sakuraTree = base.sakuraTree && t == "sakura",
@@ -1409,6 +1417,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         ImageLoader.onTrimMemory(level)
+        GlassBackdrop.release()
+        screenBg.releaseCache()
+        if (::player.isInitialized) player.releaseCaches()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
