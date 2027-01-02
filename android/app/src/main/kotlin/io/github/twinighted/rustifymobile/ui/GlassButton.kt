@@ -324,6 +324,8 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val clear = settings.transparentGlass
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val acc = effectiveAccent()
+        // The beat rim and aura use the soft song-palette colour when known.
+        val pulseCol = BpmPulse.pulseColor(acc)
         val cx = (left + right) / 2f
         val cy = (top + bottom) / 2f
         // Pulse is a fine glow and thin rim breath only. Buttons never change size
@@ -354,15 +356,17 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val burstGlow = if (burstT > 0.001f && burstT < 0.999f) burstPeak * overlayScale else 0f
         val breathGlow = breath * (if (filled || active) 0.24f else 0.12f) * overlayScale
         val glowBoost = if (strong) 1.25f else 1f
-        if (vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.01f || burstGlow > 0.005f || breathGlow > 0.005f || strong)) {
+        val glowActive = vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.001f || burstGlow > 0.005f || breathGlow > 0.005f || strong)
+        if (glowActive) {
             val strength = ((if (filled) 0.45f else 0.18f) + pressT * 0.40f + (if (active) 0.20f else 0f) +
-                pulse * 0.22f + burstGlow + breathGlow * 0.7f) * vfxBoost * glowBoost
+                pulse * 0.34f + burstGlow + breathGlow * 0.7f) * vfxBoost * glowBoost
             val layers = if (vfxMode == "insane" || strong) 2 else 1
             for (i in layers downTo 1) {
                 // Fine glow: a tight halo close to the rim, never a fat chunky ring.
-                val grow = (glow * (0.22f + i * 0.26f) * (1f + pulse * 0.12f + burstT * 0.22f) * (if (vfxMode == "insane") 1.2f else 1f)).coerceAtMost(maxGrow)
+                val grow = (glow * (0.20f + i * 0.24f) * (1f + pulse * 0.10f + burstT * 0.20f) * (if (vfxMode == "insane") 1.18f else 1f)).coerceAtMost(maxGrow)
                 rect.set(left - grow, top - grow, right + grow, bottom + grow)
-                glowPaint.color = Ui.withAlpha(acc, (0.12f * strength * (3 - i).coerceAtLeast(1) / 2f).coerceIn(0f, if (vfxMode == "insane") 0.46f else 0.34f))
+                val glowCol = if (pulse > 0.001f && !(filled || active)) pulseCol else acc
+                glowPaint.color = Ui.withAlpha(glowCol, (0.12f * strength * (3 - i).coerceAtLeast(1) / 2f).coerceIn(0f, if (vfxMode == "insane") 0.52f else 0.40f))
                 glowPaint.style = Paint.Style.FILL
                 canvas.drawRoundRect(rect, radius + grow, radius + grow, glowPaint)
             }
@@ -447,22 +451,27 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
             fillPaint.shader = null
         }
 
-        // One thin rim. It stays solid white when idle; the beat only breathes the
-        // rim width a little and adds a fine song-colour glow. No fat rings.
+        // One thin rim. The white glass gradient is always drawn first, then a
+        // song-colour glow and tint sit on top with alpha tied to the beat. Nothing
+        // switches shader at a threshold, so buttons never blink or pop on the beat.
         rect.set(left, top, right, bottom)
-        rimPaint.strokeWidth = (if (strong) 1.25f else 0.95f) * dm + 0.30f * pulse * dm
-        if (pulse > 0.01f) {
+        val baseStroke = (if (strong) 1.25f else 0.95f) * dm
+        if (pulse > 0.001f) {
+            // Tight aura just outside the edge; clamped inside the view padding.
             rimPaint.shader = null
-            rimPaint.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, rimAlpha),
-                Ui.withAlpha(acc, (0.22f * pulse).coerceIn(0f, 0.28f)),
-                0.55f
-            )
-        } else {
-            rimPaint.shader = rimShader
+            rimPaint.strokeWidth = baseStroke + 1.1f * dm
+            val auraRect = 0.55f * dm
+            rimPaint.color = Ui.withAlpha(pulseCol, (0.34f * pulse).coerceIn(0f, 0.42f))
+            canvas.drawRoundRect(left - auraRect, top - auraRect, right + auraRect, bottom + auraRect, radius + auraRect, radius + auraRect, rimPaint)
         }
+        rimPaint.strokeWidth = baseStroke + 0.06f * pulse * dm
+        rimPaint.shader = rimShader
         canvas.drawRoundRect(rect, radius, radius, rimPaint)
         rimPaint.shader = null
+        if (pulse > 0.001f) {
+            rimPaint.color = Ui.withAlpha(pulseCol, (0.58f * pulse).coerceIn(0f, 0.70f))
+            canvas.drawRoundRect(rect, radius, radius, rimPaint)
+        }
         rimPaint.color = Color.WHITE
 
         if (pressT > 0.01f) {

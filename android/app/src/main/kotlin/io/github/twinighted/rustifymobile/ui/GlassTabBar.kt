@@ -389,6 +389,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val seeThrough = AppState.settings.tabBubbleTransparent
         val vfxOn = AppState.settings.animations && AppState.settings.bpmPulse && AppState.settings.glassVfxMode != "off"
         val pulse = if (vfxOn) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
         val innerLeft = barRect.left + 4f * dm
         val cw = cellWidth()
 
@@ -472,26 +473,30 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         canvas.drawRoundRect(barRect, r, r, fill)
         fill.shader = null
         if (pulse > 0.01f || strong) {
-            glowPaint.color = Ui.withAlpha(accent, (0.08f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.22f))
+            glowPaint.color = Ui.withAlpha(if (pulse > 0.001f) pulseCol else accent, (0.10f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.24f))
             val grow = (1.5f + 1.0f * pulse) * dm
             bubbleRect.set(barRect.left - grow, barRect.top - grow, barRect.right + grow, barRect.bottom + grow)
             canvas.drawRoundRect(bubbleRect, r + grow, r + grow, glowPaint)
         }
-        // One thin clean bar rim. It stays solid white when idle; the beat only
-        // breathes it gently in the song colour.
-        rim.strokeWidth = (if (strong) 1.3f else 0.95f) * dm + 0.25f * pulse * dm
-        if (pulse > 0.01f) {
+        // One thin clean bar rim. The white glass gradient always stays underneath;
+        // the beat adds a smooth song-colour glow and tint on top. No shader switch
+        // at a threshold, so the dock bar never blinks between frames.
+        val barStroke = (if (strong) 1.3f else 0.95f) * dm
+        if (pulse > 0.001f) {
             rim.shader = null
-            rim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, rimAlpha),
-                Ui.withAlpha(accent, (0.22f * pulse).coerceIn(0f, 0.28f)),
-                0.55f
-            )
-        } else {
-            rim.shader = rimShader
+            rim.strokeWidth = barStroke + 1.0f * dm
+            val aura = 0.55f * dm
+            rim.color = Ui.withAlpha(pulseCol, (0.32f * pulse).coerceIn(0f, 0.42f))
+            canvas.drawRoundRect(barRect.left - aura, barRect.top - aura, barRect.right + aura, barRect.bottom + aura, r + aura, r + aura, rim)
         }
+        rim.strokeWidth = barStroke + 0.05f * pulse * dm
+        rim.shader = rimShader
         canvas.drawRoundRect(barRect, r, r, rim)
         rim.shader = null
+        if (pulse > 0.001f) {
+            rim.color = Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.68f))
+            canvas.drawRoundRect(barRect, r, r, rim)
+        }
         rim.color = Color.WHITE
 
         // 3) Sliding bubble (accent glass) under the active tab.
@@ -506,9 +511,12 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val bcy = barRect.top + 6f * dm + bubbleH / 2f
         bubbleRect.set(bx - bw / 2f, bcy - bh / 2f, bx + bw / 2f, bcy + bh / 2f)
         val br = bh / 2f
-        val glowAlpha = if (seeThrough) (0.06f + 0.05f * pulse).coerceIn(0f, 0.14f)
-        else (0.16f + 0.09f * pulse + 0.06f * breath * (0.4f + glass)).coerceIn(0f, 0.36f)
-        glowPaint.color = Ui.withAlpha(accent, glowAlpha)
+        // The optional dock effect is a soft beat glow on the active bubble only.
+        // Icons and bubble size never move on the beat, so the dock stays steady.
+        val dockBeat = if (AppState.settings.vfxDockBounce) pulse else 0f
+        val glowAlpha = if (seeThrough) (0.06f + 0.05f * dockBeat).coerceIn(0f, 0.14f)
+        else (0.16f + 0.14f * dockBeat + 0.06f * breath * (0.4f + glass)).coerceIn(0f, 0.40f)
+        glowPaint.color = Ui.withAlpha(if (dockBeat > 0.001f) pulseCol else accent, glowAlpha)
         canvas.drawRoundRect(bx - bw / 2f - 1.5f * dm, bubbleRect.top - 1.5f * dm, bx + bw / 2f + 1.5f * dm, bubbleRect.bottom + 1.5f * dm, br + 1.5f * dm, br + 1.5f * dm, glowPaint)
         if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right || cachedSeeThrough != seeThrough) {
             cachedBubbleAccent = accent
@@ -566,20 +574,17 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             canvas.drawRoundRect(bubbleRect, br, br, glowPaint)
             glowPaint.shader = null
         }
-        // One thin bubble rim (no second ring or inner shimmer circle).
-        bubbleRim.strokeWidth = (if (strong) 1.15f else 0.9f) * dm + 0.22f * pulse * dm
-        if (pulse > 0.01f) {
-            bubbleRim.shader = null
-            bubbleRim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, rimAlpha),
-                Ui.withAlpha(accent, (0.18f * pulse).coerceIn(0f, 0.22f)),
-                0.5f
-            )
-        } else {
-            bubbleRim.shader = bubbleRimShader
-        }
+        // One thin bubble rim (no second ring or inner shimmer circle). Same stable
+        // layering as the bar rim: gradient first, song-colour breath on top.
+        val bubbleStroke = (if (strong) 1.15f else 0.9f) * dm
+        bubbleRim.strokeWidth = bubbleStroke + 0.05f * pulse * dm
+        bubbleRim.shader = bubbleRimShader
         canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
         bubbleRim.shader = null
+        if (pulse > 0.001f) {
+            bubbleRim.color = Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.68f))
+            canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
+        }
         bubbleRim.color = Color.WHITE
         // Expanding light ripple from the touched tab.
         if (!seeThrough && rippleT > 0.001f && rippleT < 0.999f) {
@@ -603,22 +608,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             val iconColor = if (isSelected) selectedInk else Ui.withAlpha(Color.WHITE, 0.72f)
             val iconY = if (hideLabels) cy else cy - 9f * dm
             iconPaint.color = iconColor
-            // Beat-bouncing dock icons: all icons breathe gently with the smooth
-            // beat wave; the selected one bounces a little more. Off keeps them still.
-            val bounce = if (vfxOn && AppState.settings.vfxDockBounce) {
-                val amp = if (isSelected) (if (AppState.settings.glassVfxMode == "insane") 0.065f else 0.042f)
-                else (if (AppState.settings.glassVfxMode == "insane") 0.030f else 0.020f)
-                BpmPulse.value * amp
-            } else 0f
-            if (bounce > 0.001f) {
-                val saveIcon = canvas.save()
-                val k = 1f + bounce
-                canvas.scale(k, k, cx, iconY)
-                Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
-                canvas.restoreToCount(saveIcon)
-            } else {
-                Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
-            }
+            // Dock icons stay perfectly still: no scale, lift or beat redraw, so
+            // they can never look like a flicker glitch.
+            Icons.draw(canvas, icons[i], cx, iconY, 21f * dm, iconPaint)
             if (!hideLabels) {
                 val selectedLabelColor = if (seeThrough) selectedInk else Color.WHITE
                 val base = if (isSelected) selectedLabelColor else Ui.withAlpha(Color.WHITE, 0.68f)

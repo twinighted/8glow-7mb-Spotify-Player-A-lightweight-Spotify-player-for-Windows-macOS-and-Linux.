@@ -1,4 +1,4 @@
-# Pulse sync method (0.2.9.2)
+# Pulse sync method (0.2.9.3)
 
 ## Goal
 
@@ -26,30 +26,48 @@ the whole decoded waveform once:
    The first-play scan runs in the background while the song plays, and the map
    joins the running song as soon as the save finishes.
 
-## Pulse clock
+## Haptics (unchanged from 0.2.9.2)
 
-- `BpmPulse` reads the audio playback position every display frame. With
-  Accurate pulses on and a saved map, the pulse uses the map tempo, beat origin,
-  per-beat energy, quiet rest and drop accents, with the live bass, mid and
-  treble levels on top. Slow songs get a wider, calmer shape; fast songs get a
-  tighter shape. A light frame filter keeps 120 Hz motion smooth without slowing
-  the beat.
-- With Accurate pulses off, the clock keeps the first stable tempo and uses the
-  simpler live EQ path (beat wave plus live levels). No map is used.
-- Without a map yet (before the first scan finishes), the live onset phase
-  estimator refines the grid only when a new measured phase arrives, so the
-  grid does not wobble on the same sample.
-- Beats are a raised cosine with no jump at the beat. The pulse value is exactly
-  zero while idle; GlassSwitch outlines stay solid clear white with no pulse and
-  no fade.
-- Haptics tick every other beat, 18 ms early to cover motor latency, and stop
-  when the screen is off.
+- Haptics tick every other beat, 18 ms early to cover motor latency, skip the
+  first beat after a lock, keep a 90 ms minimum gap and stop when the screen is
+  off. The strength slider and all timing stay exactly as in 0.2.9.2.
+
+## Pulse clock (rewritten in 0.2.9.3)
+
+- `BpmPulse` reads the audio playback position every display frame and uses the
+  same beat grid as the haptic engine. The old live EQ pulse, old map pulse and
+  old pulse helpers are removed.
+- **Normal pulse (Beat filler off)**: peaks only on the real beats the haptic
+  engine ticks on (every other beat). It uses one wide raised-cosine swell per
+  two beats, with the saved map tempo, beat origin, energy, quiet rest and drop
+  accents, plus live levels. Slow songs stay wide and calm, fast songs stay
+  tight, and the peak lands with the haptic hit. A light frame filter keeps
+  120 Hz motion smooth.
+- **Filler pulse (Beat filler on)**: keeps the normal haptic engine and adds a
+  lighter extra tick on the skipped beats (the sub-beat grid at half the haptic
+  rate) and on rising strong kicks/bass hits from the map. Filler ticks stay off
+  in quiet map sections and still stop with the screen off. The visual pulse
+  peaks on every beat, softer on filled beats, and lifts on real kicks from the
+  map. A gentle floor keeps motion going between beats, quiet parts rest, and
+  drops hit harder.
+- With Accurate pulses off, both pulses use the simpler live tempo grid and live
+  equaliser levels. Without a map yet, the live onset phase estimator refines
+  the grid only when a new measured phase arrives.
+- The pulse value is exactly zero while idle; GlassSwitch outlines stay solid
+  clear white with no pulse and no fade.
+- The soft song-palette colour is cached per track (`ImageLoader.pulseColorFor`).
+  It drives the thumbnail glow, the pulse outlines and the haptic visual pulse,
+  with a neutral soft fallback when there is no artwork.
 
 ## Look
 
-The thumbnail and cover pulse is one thin sharp rim with a fine soft glow just
-outside the edge, about one stroke wide. There is no fat halo and no thick ring.
-The button outline flash stays.
+The thumbnail has a soft song-palette glow around it that breathes with the
+beat. Outlines glow clearly in the same colour while staying thin and clean:
+the white glass gradient always stays underneath and the colour layer is added
+with alpha tied to the pulse, so no shader switches at a threshold and nothing
+blinks. Dock icons stay still; the optional dock effect is a soft beat glow on
+the active tab only. There is no fat halo and no thick ring. The button outline
+flash stays.
 
 ## Tests
 

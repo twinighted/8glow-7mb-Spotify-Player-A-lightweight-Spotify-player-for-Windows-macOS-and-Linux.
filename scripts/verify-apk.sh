@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,7 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20902' versionName='0.2.9.2'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20903' versionName='0.2.9.3'" "Unexpected package name or version in APK"
 require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"

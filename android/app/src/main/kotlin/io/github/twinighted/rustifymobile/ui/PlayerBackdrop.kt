@@ -335,6 +335,37 @@ class PlayerBackdropView(context: Context) : View(context) {
         if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim || cachedMode != mode || cachedVfx != vfxKey) {
             buildShaders(w, h)
         }
+        // BitChord bottom blur layer: only the soft blurred band behind the bottom
+        // controls, never a full-screen opaque cover over the crisp art above it.
+        if (bottomBandOnly) {
+            if (drawBottomBand) {
+                val top = h * bottomBandTop
+                val save = canvas.save()
+                canvas.clipRect(0f, top, w.toFloat(), h.toFloat())
+                val bmp = bitmap
+                if (bmp != null) {
+                    val scale = maxOf(w / bmp.width.toFloat(), h / bmp.height.toFloat())
+                    val dw = bmp.width * scale
+                    val dh = bmp.height * scale
+                    dst.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
+                    bitmapPaint.alpha = 190
+                    canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+                    bitmapPaint.alpha = 255
+                }
+                paint.shader = LinearGradient(
+                    0f, top, 0f, h.toFloat(),
+                    intArrayOf(Color.TRANSPARENT, 0xB0000000.toInt(), 0xEA000000.toInt()),
+                    floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, top, w.toFloat(), h.toFloat(), paint)
+                paint.shader = null
+                canvas.restoreToCount(save)
+            }
+            if (insaneOverlay && AppState.settings.glassVfxMode == "insane" && AppState.settings.insaneBackground) {
+                drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
+            }
+            return
+        }
         canvas.drawColor(Color.BLACK)
         // 1) The song's own cover art stretched edge to edge behind the whole screen.
         // It is a small cached bitmap scaled up with bilinear filtering, so it looks

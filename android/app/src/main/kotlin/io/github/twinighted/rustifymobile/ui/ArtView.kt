@@ -17,6 +17,8 @@ import io.github.twinighted.rustifymobile.core.Track
 
 class ArtView(context: Context) : View(context) {
     var accent: Int = Ui.WHITE
+    /** True for the main song thumbnail: draws a soft song-palette glow around the art. */
+    var pulseGlow: Boolean = false
     var cornerDp: Float = 28f
         set(value) {
             if (field != value) {
@@ -116,21 +118,28 @@ class ArtView(context: Context) : View(context) {
         val vfxOn = settings.glassVfxMode != "off"
         val bass = if (playing && vfxOn && settings.vfxBassRim) BpmPulse.bass else 0f
         val energy = maxOf(beat * 0.60f, bass * 0.90f)
+        val pulseCol = if (pulseGlow || energy > 0.001f) BpmPulse.pulseColor(accent) else accent
+        val baseGlow = if (pulseGlow && BpmPulse.glowColor != 0) 0.20f else 0f
         if (bgShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedOutline != outline || cachedStrong != strong) {
             cachedW = width; cachedH = height; cachedAccent = accent; cachedOutline = outline; cachedStrong = strong
             bgShader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, intArrayOf(Ui.lighten(accent, 0.25f), Ui.darken(accent, 0.45f), Ui.darken(accent, 0.72f)), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             topShader = LinearGradient(rect.left, rect.top, rect.left, rect.centerY(), intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
             rimShader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, intArrayOf(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(Color.WHITE, 0.30f * rimAlpha), Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.82f * rimAlpha)), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         }
-        // Thin soft rim glow just outside the art edge, never a fat halo. It sits
-        // one stroke wide and breathes smoothly with the beat and bass.
+        // Soft song-palette halo around the thumbnail, stacked from a tight inner
+        // glow to wider faint layers so it reads soft, never neon. It breathes
+        // smoothly with the beat and bass; alpha is always computed from the pulse,
+        // so the halo never switches on or off.
         glow.style = Paint.Style.STROKE
         glow.alpha = 255
-        if (energy > 0.01f) {
-            glow.strokeWidth = ((2.0f + 0.9f * energy) * dm).coerceAtMost(3.4f * dm)
-            glow.color = Ui.withAlpha(accent, ((0.11f + 0.12f * energy) * (if (strong) 1.2f else 1f)).coerceIn(0f, 0.26f))
-            val out = (0.9f + 0.5f * energy) * dm
-            canvas.drawRoundRect(rect.left - out, rect.top - out, rect.right + out, rect.bottom + out, r + out, r + out, glow)
+        val halo = (baseGlow + 0.28f * energy) * (if (strong) 1.22f else 1f)
+        if (halo > 0.001f) {
+            for (i in 0..3) {
+                val grow = (0.6f + i * 1.1f + 0.8f * energy) * dm
+                glow.strokeWidth = ((1.8f + i * 0.6f) * dm)
+                glow.color = Ui.withAlpha(pulseCol, (halo * (0.62f - i * 0.13f)).coerceIn(0f, 0.46f))
+                canvas.drawRoundRect(rect.left - grow, rect.top - grow, rect.right + grow, rect.bottom + grow, r + grow, r + grow, glow)
+            }
         }
         val save = canvas.save()
         clipPath.reset()
@@ -158,21 +167,19 @@ class ArtView(context: Context) : View(context) {
         canvas.drawRect(rect, bg)
         bg.shader = null
         canvas.restoreToCount(save)
-        // One thin sharp rim. Solid clear white when idle; beat and bass add only
-        // a gentle song-colour breath and almost no width change.
-        rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm + 0.10f * beat * dm
-        if (energy > 0.01f) {
-            rim.shader = null
-            rim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, rimAlpha),
-                Ui.withAlpha(accent, (0.16f * energy).coerceIn(0f, 0.20f)),
-                0.55f
-            )
-        } else {
-            rim.shader = rimShader
-        }
+        // One thin sharp rim. The white glass gradient is always drawn first, then
+        // a vibrant song-colour glow is layered on top with alpha tied to the beat
+        // and bass. No threshold switch, so the art edge never flickers.
+        rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm + 0.06f * beat * dm
+        rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
+        if (energy > 0.001f) {
+            rim.strokeWidth = (if (strong) 1.6f else 1.15f) * dm
+            rim.color = Ui.withAlpha(pulseCol, (0.58f * energy).coerceIn(0f, 0.72f))
+            canvas.drawRoundRect(rect, r, r, rim)
+            rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm
+        }
         rim.color = Color.WHITE
     }
 

@@ -104,6 +104,7 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         val glass = settings.glassOpacity
         val clear = settings.transparentGlass
         val pulse = if (settings.bpmPulse) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
 
         if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent ||
             cachedGlass != glass || cachedOutline != outline || cachedClear != clear) {
@@ -125,7 +126,7 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         }
 
         // Soft outer glow only.
-        glow.color = Ui.withAlpha(accent, (0.16f + 0.26f * pulse + 0.10f * glass).coerceIn(0f, 0.5f))
+        glow.color = Ui.withAlpha(pulseCol, (0.16f + 0.26f * pulse + 0.10f * glass).coerceIn(0f, 0.5f))
         canvas.drawCircle(cxB, cyB, r + 3.2f * dm, glow)
 
         // Single fill: profile bitmap or glass fallback.
@@ -152,20 +153,18 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
             Icons.draw(canvas, "account", cxB, cyB, r * 1.20f, iconPaint)
         }
 
-        // One clean rim; BPM pulse strengthens this same stroke.
-        rim.strokeWidth = (1.5f + 0.8f * pulse) * dm
-        if (pulse > 0.01f) {
-            rim.shader = null
-            rim.color = Ui.mix(
-                Ui.withAlpha(Color.WHITE, (0.85f * outline).coerceIn(0f, 0.9f)),
-                Ui.withAlpha(accent, (0.55f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f)),
-                0.6f
-            )
-        } else {
-            rim.shader = rimShader
-        }
+        // One clean rim; the glass gradient stays underneath and the beat adds a
+        // smooth song-colour glow on top. No shader switch at a threshold.
+        rim.shader = rimShader
+        rim.strokeWidth = 1.5f * dm
         canvas.drawCircle(cxB, cyB, r, rim)
         rim.shader = null
+        if (pulse > 0.001f) {
+            rim.strokeWidth = (1.6f + 0.5f * pulse) * dm
+            rim.color = Ui.withAlpha(pulseCol, (0.55f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f))
+            canvas.drawCircle(cxB, cyB, r, rim)
+            rim.strokeWidth = 1.5f * dm
+        }
         rim.color = Color.WHITE
     }
 

@@ -74,16 +74,17 @@ class SeekBarView(context: Context) : View(context) {
             fill.shader = null
         }
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
         val thumbR = (if (dragging) 10f else 7.5f) * dm
         // Fine glow plus thin rim: no fat ring around the knob.
         val maxGlow = minOf(cy, x, width - x) - 1f * dm
         val glowR = (thumbR + (if (strong) 3.2f else 2.2f) * dm + 1.0f * pulse * dm).coerceAtMost(maxGlow).coerceAtLeast(thumbR)
-        thumb.color = Ui.withAlpha(accent, (0.18f + 0.10f * pulse).coerceIn(0f, 0.32f))
+        thumb.color = Ui.withAlpha(pulseCol, (0.20f + 0.22f * pulse).coerceIn(0f, 0.44f))
         canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
-        rim.strokeWidth = ((if (strong) 1.15f else 0.9f) + 0.25f * pulse) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.20f * pulse), 0.5f)
+        rim.strokeWidth = ((if (strong) 1.15f else 0.9f) + 0.18f * pulse) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, 0.60f * pulse), 0.55f)
         rim.style = Paint.Style.STROKE
         canvas.drawCircle(x, cy, thumbR - rim.strokeWidth / 2f, rim)
     }

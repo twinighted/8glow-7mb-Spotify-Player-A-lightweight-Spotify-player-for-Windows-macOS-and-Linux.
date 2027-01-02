@@ -58,6 +58,7 @@ object AppState {
         outlineOpacity = o.optDouble("outline_opacity", 0.55).toFloat().coerceIn(0f, 1f),
         strongerOutlines = o.optBoolean("stronger_outlines", false),
         accuratePulses = o.optBoolean("accurate_pulses", true),
+        beatFiller = o.optBoolean("beat_filler", false),
         backdropDim = o.optDouble("backdrop_dim", 0.5).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f },
         tabBubbleTransparent = o.optBoolean("tab_bubble_transparent", false),
         resumeLast = o.optBoolean("resume_last", false),

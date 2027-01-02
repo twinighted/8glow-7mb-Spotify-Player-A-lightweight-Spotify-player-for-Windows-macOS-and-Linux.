@@ -33,6 +33,8 @@ object BeatHaptic {
     @Volatile
     private var cachedStrength: Float = -1f
     @Volatile
+    private var cachedScale: Float = -1f
+    @Volatile
     private var cachedEffect: VibrationEffect? = null
 
     @Volatile
@@ -86,26 +88,36 @@ object BeatHaptic {
      * Plays one short tick on the calling thread. Returns true when the vibrator
      * accepted it. Ticks are blocked while the screen is off.
      */
-    fun tick(): Boolean {
+    fun tick(): Boolean = tick(1f)
+
+    /**
+     * Plays one tick. [strengthScale] below 1 makes a lighter tick for filled beats;
+     * the default 1f is the exact normal tick used by the beat engine.
+     */
+    fun tick(strengthScale: Float): Boolean {
         if (!usable || !screenOn()) return false
         val v = vibrator ?: return false
         return runCatching {
             val strength = AppState.settings.hapticStrength.coerceIn(0f, 1f)
+            val scale = strengthScale.coerceIn(0.35f, 1f)
+            val light = scale < 0.999f
+            val duration = if (light) (TICK_MS - 6L).coerceAtLeast(8L) else TICK_MS
             if (amplitudeControl) {
                 val cached = cachedEffect
-                val effect = if (cached != null && cachedStrength == strength) {
+                val effect = if (cached != null && cachedStrength == strength && cachedScale == scale) {
                     cached
                 } else {
-                    val amplitude = (MIN_AMPLITUDE + (MAX_AMPLITUDE - MIN_AMPLITUDE) * strength)
+                    val amplitude = ((MIN_AMPLITUDE + (MAX_AMPLITUDE - MIN_AMPLITUDE) * strength) * scale)
                         .toInt().coerceIn(1, 255)
-                    VibrationEffect.createOneShot(TICK_MS, amplitude).also {
+                    VibrationEffect.createOneShot(duration, amplitude).also {
                         cachedEffect = it
                         cachedStrength = strength
+                        cachedScale = scale
                     }
                 }
                 v.vibrate(effect)
             } else {
-                v.vibrate(VibrationEffect.createOneShot(TICK_MS, VibrationEffect.DEFAULT_AMPLITUDE))
+                v.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE))
             }
             true
         }.onFailure {

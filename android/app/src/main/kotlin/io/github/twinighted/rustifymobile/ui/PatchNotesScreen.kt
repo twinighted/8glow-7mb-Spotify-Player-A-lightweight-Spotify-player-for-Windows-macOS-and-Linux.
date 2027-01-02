@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.2 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.3 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -46,6 +46,19 @@ object PatchNotesScreen {
     }
 
     private val releases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.3",
+            summary = "New pulse systems written from scratch, a Beat filler switch off by default, a soft song-palette glow around the thumbnail, steady dock and buttons, and fixes for the lyrics sheet opening and BitChord album art.",
+            metrics = listOf(
+                m("ui", 97, "A soft song-palette glow sits around the song thumbnail and drives the pulse outline colour. Dock icons stay still with no jump or flicker, and outlines glow clearly in the song colour while staying thin and clean."),
+                m("stability", 96, "The 0.2.9.2 haptic engine stays the same. The normal pulse peaks on the real haptic beats; Beat filler adds lighter extra beats and a filler pulse on the musical grid. The lyrics sheet opens at its final height with a dark translucent wash, and BitChord always shows the full-bleed album art."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in or local playback. All pulse and haptic switches work as before, with Accurate pulses as the simple fallback path."),
+                m("performance", 87, "The new pulse avoids shader switches and icon scaling on the beat. Map lookups are light and the haptic ticks stay short and clean on fast songs up to 600 BPM.")
+            ),
+            knownIssues = listOf(
+                "Real phone frame-cost readings for 0.2.9.3 are not measured yet. The pulse-to-haptic sync, Beat filler switch, song-palette glow, lyrics sheet first frame and BitChord art still need a phone check on a 120 Hz AMOLED screen."
+            )
+        ),
         Release(
             version = "0.2.9.2",
             summary = "Pulse-only polish: no flicker, clean thin thumbnail rim glow, per-song timing map with beats, kicks, drops and quiet parts, and steady timing up to 600 BPM.",

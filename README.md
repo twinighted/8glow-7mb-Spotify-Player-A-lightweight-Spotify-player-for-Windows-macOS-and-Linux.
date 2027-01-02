@@ -1,16 +1,21 @@
-# Rustify Mobile 0.2.9.2
+# Rustify Mobile 0.2.9.3
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9.2` (versionCode `20902`)
+- Version: `0.2.9.3` (versionCode `20903`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk`
 
-## 0.2.9.2 highlights (2027-01-01)
+## 0.2.9.3 highlights (2027-01-02)
 
-- Pulse-only polish: smooth breath with no flicker, thin soft thumbnail rim glow, per-song timing map saved per track, map-driven pulse with live EQ on top, steady timing up to 600 BPM, solid white idle outlines.
-- Accurate pulses on uses the saved map; off uses the simpler live EQ path. No Spyware logging code from 0.2.9.1 is included.
+- Haptics stay exactly as in 0.2.9.2. The old pulse code is removed and two new pulse systems follow the same beat clock and per-song timing map.
+- Normal pulse peaks on the real haptic beats. Beat filler, a new Settings switch off by default, adds lighter extra haptic beats and a softer filler pulse on sub-beats, kicks and drops.
+- Soft song-palette glow around the song thumbnail; the same softened cached colour drives the pulse outlines and the haptic visual pulse, with a neutral fallback when there is no art.
+- Steady dock and glass buttons: no shader switch, icon bounce or size snap on the beat. Dock icons stay still; the optional dock effect is a soft beat glow on the active tab only.
+- Lyrics sheet opens at its final height with a dark translucent wash that hides transport and volume controls at once.
+- BitChord bottom blur now draws only the bottom band, so the full-bleed album art over the dimmed blurred glow shows every time.
+- Accurate pulses on uses the saved timing map; off uses the simpler live tempo and equaliser fallback. No Spyware logging code from 0.2.9.1 is included.
 
 ## 0.2.9 highlights (2027-01-01)
 
@@ -189,10 +194,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.2-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

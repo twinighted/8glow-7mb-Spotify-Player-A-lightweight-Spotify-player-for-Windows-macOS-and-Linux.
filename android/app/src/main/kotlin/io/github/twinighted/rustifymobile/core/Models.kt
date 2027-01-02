@@ -143,6 +143,8 @@ data class Settings(
     val strongerOutlines: Boolean = false,
     /** Re-read the beat and equaliser during the song so the pulse fits slow and fast songs. */
     val accuratePulses: Boolean = true,
+    /** Beat filler: adds filled beats to haptics and the pulse. Off by default. */
+    val beatFiller: Boolean = false,
     /** Dark veil over the player cover backdrop and page wash (0..1, 0.5 = default). */
     val backdropDim: Float = 0.5f,
     /** Hide the glass bubble behind the selected bottom tab. */

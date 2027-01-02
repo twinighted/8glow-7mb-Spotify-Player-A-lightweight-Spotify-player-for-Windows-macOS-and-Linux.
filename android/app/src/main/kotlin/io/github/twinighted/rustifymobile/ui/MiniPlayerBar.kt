@@ -220,6 +220,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         // Pulse is a fine rim/glow breath only; the pill never changes size or
         // turns on/off with the beat, so it stays calm and clean.
         val pillBeat = if (s.animations && s.bpmPulse) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
         val strong = s.strongerOutlines
         val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
         val pillScale = 1f
@@ -328,16 +329,22 @@ class MiniPlayerBar(context: Context) : View(context) {
             val beat = if (playing && s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
             val bass = if (playing && AppState.settings.glassVfxMode != "off" && s.vfxBassRim) BpmPulse.bass else 0f
             val energy = maxOf(beat * 0.55f, bass * 0.85f)
-            if (energy > 0.01f || strong) {
+            if (energy > 0.001f || strong || BpmPulse.glowColor != 0) {
                 glow.style = android.graphics.Paint.Style.STROKE
+                // Two soft layers: a wider faint halo and a tighter inner glow.
+                val baseGlow = (0.14f + 0.24f * energy + if (strong) 0.07f else 0f).coerceIn(0f, 0.40f)
+                glow.strokeWidth = ((2.6f + 0.8f * energy) * dm).coerceAtMost(3.6f * dm)
+                glow.color = Ui.withAlpha(pulseCol, baseGlow * 0.45f)
+                val wide = (1.4f + 0.6f * energy) * dm
+                canvas.drawRoundRect(thumb.left - wide, thumb.top - wide, thumb.right + wide, thumb.bottom + wide, 12f * dm + wide, 12f * dm + wide, glow)
                 glow.strokeWidth = ((1.4f + 0.6f * energy) * dm).coerceAtMost(2.4f * dm)
-                glow.color = Ui.withAlpha(accent, (0.10f * energy + if (strong) 0.07f else 0f).coerceIn(0f, 0.20f))
+                glow.color = Ui.withAlpha(pulseCol, baseGlow)
                 val g = (0.8f + 0.4f * energy) * dm
                 canvas.drawRoundRect(thumb.left - g, thumb.top - g, thumb.right + g, thumb.bottom + g, 12f * dm + g, 12f * dm + g, glow)
                 glow.style = android.graphics.Paint.Style.FILL
             }
-            rim.strokeWidth = ((if (strong) 1.2f else 0.88f) + 0.10f * beat + 0.14f * bass) * dm
-            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.14f * energy), 0.5f)
+            rim.strokeWidth = ((if (strong) 1.2f else 0.88f) + 0.08f * beat + 0.10f * bass) * dm
+            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, 0.52f * energy), 0.55f)
             canvas.drawRoundRect(thumb, 12f * dm, 12f * dm, rim)
         }
 
@@ -377,9 +384,10 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.restoreToCount(saveContent)
         }
 
-        // 6) One thin glass rim. Solid white when idle; the beat only breathes it.
-        rim.strokeWidth = ((if (strong) 1.25f else 0.95f) + 0.25f * pillBeat) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(accent, 0.16f * pillBeat), 0.5f)
+        // 6) One thin glass rim. Solid white when idle; the beat adds a smooth
+        // song-colour glow on the same stroke.
+        rim.strokeWidth = ((if (strong) 1.25f else 0.95f) + 0.06f * pillBeat) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, 0.56f * pillBeat), 0.55f)
         canvas.drawRoundRect(drawPill, r, r, rim)
         if (strong) {
             rim.strokeWidth = 0.7f * dm

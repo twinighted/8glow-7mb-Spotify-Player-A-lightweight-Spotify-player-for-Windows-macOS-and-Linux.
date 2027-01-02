@@ -361,6 +361,11 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             s.accuratePulses
         ) { on -> AppState.update(JSONObject().put("accurate_pulses", on)) })
         anim.addView(switchRow(
+            "Beat filler",
+            "Off by default. Adds lighter extra beats to haptics and fills the gaps between real beats with softer pulses and map kicks. Normal haptic ticks stay the same.",
+            s.beatFiller
+        ) { on -> AppState.update(JSONObject().put("beat_filler", on)) })
+        anim.addView(switchRow(
             "Lyrics pulse",
             "The current lyric line pulses gently on the beat in the playing song's colour. Stops when lyrics are hidden or animation is off.",
             s.pulseLyrics
@@ -524,8 +529,8 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             s.vfxBassRim
         ) { on -> AppState.update(JSONObject().put("vfx_bass_rim", on)) })
         vfx.addView(switchRow(
-            "Beat-bouncing dock icons",
-            "Bottom dock icons hop and squash gently in time with the beat. Off keeps the dock still.",
+            "Beat glow on the dock tab",
+            "The selected bottom tab gets a soft song-colour glow in time with the beat. Icons stay still. Off keeps the dock glow steady.",
             s.vfxDockBounce
         ) { on -> AppState.update(JSONObject().put("vfx_dock_bounce", on)) })
         vfx.addView(switchRow(

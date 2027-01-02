@@ -160,11 +160,44 @@ object ImageLoader {
         return SongPalette.NEUTRAL.dominant
     }
 
+    private val softGlows = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Soft, not neon song-palette colour for the thumbnail glow and every pulse
+     * outline. Cached per track artwork; neutral fallback when there is no art.
+     */
+    fun pulseColorFor(track: Track?): Int {
+        if (track == null) return soften(SongPalette.NEUTRAL.dominant)
+        val key = track.artUrl.ifEmpty { "_neutral" }
+        softGlows[key]?.let { return it }
+        // paletteFor also reads the saved prefs palette, so a cached song still gets its colour.
+        val pal = paletteFor(track) ?: return soften(SongPalette.NEUTRAL.dominant)
+        val soft = soften(pal.dominant)
+        softGlows[key] = soft
+        return soft
+    }
+
+    /** Lowers saturation and lifts the colour a little so the glow stays soft and clean. */
+    private fun soften(color: Int): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = (hsv[1] * 0.78f).coerceIn(0f, 0.72f)
+        hsv[2] = (hsv[2] * 0.94f + 0.06f).coerceIn(0.35f, 0.92f)
+        val soft = Color.HSVToColor(hsv)
+        // A small white lift keeps the glow gentle on black.
+        return Color.rgb(
+            (Color.red(soft) + (255 - Color.red(soft)) * 10 / 100).coerceIn(0, 255),
+            (Color.green(soft) + (255 - Color.green(soft)) * 10 / 100).coerceIn(0, 255),
+            (Color.blue(soft) + (255 - Color.blue(soft)) * 10 / 100).coerceIn(0, 255)
+        )
+    }
+
     private fun hashKey(url: String): String =
         MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
 
     private fun savePalette(url: String, pal: SongPalette) {
         palettes[url] = pal
+        softGlows.remove(url)
         val p = prefs ?: return
         runCatching {
             if (p.all.size > 400) p.edit().clear().apply()
@@ -374,7 +407,7 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.2")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.3")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null

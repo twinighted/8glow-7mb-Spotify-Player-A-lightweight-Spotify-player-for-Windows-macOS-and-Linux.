@@ -395,6 +395,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             // so it works even when touch feedback is off on the phone.
             if (resumed && AppState.settings.pulseHaptic) BeatHaptic.tick()
         }
+        BpmPulse.onFillerBeat = {
+            // Lighter extra tick on the filled beats; the normal tick above stays unchanged.
+            if (resumed && AppState.settings.pulseHaptic && AppState.settings.beatFiller) BeatHaptic.tick(0.55f)
+        }
         root.viewTreeObserver.addOnScrollChangedListener { onScrollActivity() }
 
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -1008,6 +1012,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             pulseMap = PulseMap.parse(mapText)
         }
         val map = if (settings.accuratePulses) pulseMap else null
+        // Soft song-palette colour shared by the thumbnail glow, pulse outlines and haptic visual pulse.
+        val pulseCol = if (s.track == null) 0 else if (settings.pulseMode == "custom") {
+            runCatching { Color.parseColor(settings.customColor) }.getOrDefault(ImageLoader.pulseColorFor(s.track))
+        } else ImageLoader.pulseColorFor(s.track)
+        BpmPulse.setGlowColor(pulseCol)
         val mapBpm = map?.bpm ?: 0f
         val validBpm = (mapBpm.isFinite() && mapBpm >= 40f && mapBpm <= 600f) ||
             (s.bpm.isFinite() && s.bpm >= 40f && s.bpm <= 600f)
@@ -1416,6 +1425,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         BpmPulse.onBeat = null
+        BpmPulse.onFillerBeat = null
         for (v in weatherViews) v.paused = true
         screenBg.stopAnimations()
         controller.removeListener(this)

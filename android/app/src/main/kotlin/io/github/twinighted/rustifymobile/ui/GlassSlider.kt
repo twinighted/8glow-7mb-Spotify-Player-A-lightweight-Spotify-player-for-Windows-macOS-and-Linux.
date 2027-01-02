@@ -64,24 +64,25 @@ class GlassSlider(context: Context) : View(context) {
         val r = (if (dragging) 10f else 8f) * dm
         val settings = AppState.settings
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
         val strong = settings.strongerOutlines
         val outline = settings.outlineOpacity
         val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
         // Thin track rim stays solid white when idle; the beat only breathes it slightly.
         rect.set(left, cy - h / 2f, right, cy + h / 2f)
         rim.strokeWidth = (if (strong) 1.1f else 0.85f) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(accent, 0.18f * pulse), 0.45f)
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, 0.58f * pulse), 0.55f)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, rim)
         // Never let the pulsing glow grow past the view edge (it would clip into a
         // half-circle shard at the ends of the slider).
         val maxR = minOf(cy, x, width - x) - 1f * dm
         val glowR = (r + (if (strong) 3.0f else 2.0f) * dm + 1.0f * pulse * dm).coerceAtMost(maxR).coerceAtLeast(r)
-        thumb.color = Ui.withAlpha(accent, (0.20f + 0.10f * pulse).coerceIn(0f, 0.34f))
+        thumb.color = Ui.withAlpha(pulseCol, (0.22f + 0.22f * pulse).coerceIn(0f, 0.46f))
         canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
         rim.strokeWidth = (if (strong) 1.2f else 0.9f) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(accent, 0.22f * pulse), 0.5f)
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, 0.60f * pulse), 0.55f)
         canvas.drawCircle(x, cy, r - rim.strokeWidth / 2f, rim)
     }
 

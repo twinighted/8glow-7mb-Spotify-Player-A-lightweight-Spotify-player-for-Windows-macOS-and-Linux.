@@ -56,15 +56,16 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val settings = AppState.settings
         val playing = BpmPulse.isRunning
         val pulse = if (playing && settings.animations && settings.bpmPulse) BpmPulse.value else 0f
+        val pulseCol = BpmPulse.pulseColor(accent)
         val strong = settings.strongerOutlines
         val outline = settings.outlineOpacity
         val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
         // Settings row outlines stay solid clear white and never fade or pulse while
         // nothing plays. Only an audible song adds the gentle song-colour breath.
         rim.strokeWidth = (if (strong) 1.2f else 0.95f) * dm + (if (playing) 0.16f * pulse * dm else 0f)
-        rim.color = if (playing && pulse > 0.01f) Ui.mix(
+        rim.color = if (playing && pulse > 0.001f) Ui.mix(
             Ui.withAlpha(Color.WHITE, base),
-            Ui.withAlpha(accent, (0.18f * pulse).coerceIn(0f, 0.22f)),
+            Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.72f)),
             0.55f
         ) else Ui.withAlpha(Color.WHITE, base)
         canvas.drawRoundRect(rect, r, r, rim)
@@ -79,7 +80,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val cx = left + knobR + 4f * dm + (trackW - knobR * 2f - 8f * dm) * knobT
         val cy = height / 2f
         // One soft static knob glow; no pulse or extra ring while idle.
-        knob.color = Ui.withAlpha(accent, (0.22f + (if (playing) 0.08f * pulse else 0f)) * knobT)
+        knob.color = Ui.withAlpha(pulseCol, (0.22f + (if (playing) 0.12f * pulse else 0f)) * knobT)
         canvas.drawCircle(cx, cy, knobR + (if (strong) 3.2f else 2.2f) * dm + (if (playing) 0.5f * pulse * dm else 0f), knob)
         knob.color = Color.WHITE
         canvas.drawCircle(cx, cy, knobR, knob)

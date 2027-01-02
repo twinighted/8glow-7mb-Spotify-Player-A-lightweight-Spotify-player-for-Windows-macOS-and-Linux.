@@ -18,6 +18,12 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         set(value) {
             if (field != value) { field = value; invalidate() }
         }
+    /** Dark translucent wash drawn when the glass background is off (lyrics sheet). */
+    var sheetDim: Float = 0f
+        set(value) {
+            val v = value.coerceIn(0f, 1f)
+            if (field != v) { field = v; invalidate() }
+        }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
@@ -45,8 +51,26 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!drawGlassBackground) return
         val dm = resources.displayMetrics.density
+        if (!drawGlassBackground) {
+            if (sheetDim > 0.001f && width > 0 && height > 0) {
+                val r = cornerDp * dm
+                rect.set(0f, 0f, width.toFloat(), height.toFloat())
+                fill.shader = null
+                fill.color = Color.argb((sheetDim * 255f).toInt().coerceIn(0, 255), 5, 6, 9)
+                canvas.drawRoundRect(rect, r, r, fill)
+                // Faint top sheen keeps the panel from looking flat.
+                highlightShader = LinearGradient(
+                    0f, 0f, 0f, height * 0.40f,
+                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.07f), Color.TRANSPARENT),
+                    null, Shader.TileMode.CLAMP
+                )
+                fill.shader = highlightShader
+                canvas.drawRoundRect(rect, r, r, fill)
+                fill.shader = null
+            }
+            return
+        }
         val r = cornerDp * dm
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         val glass = AppState.settings.glassOpacity

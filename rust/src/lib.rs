@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.9.2";
+const VERSION: &str = "0.2.9.3";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -260,6 +260,8 @@ pub struct Settings {
     pub stronger_outlines: bool,
     /// Re-read the beat and equaliser during the song so the pulse fits slow and fast songs.
     pub accurate_pulses: bool,
+    /// Beat filler: adds lighter filled beats to haptics and a continuous pulse. Off by default.
+    pub beat_filler: bool,
     /// Dark veil over the full-player cover backdrop and page colour wash (0..1, 0.5 is the default look).
     pub backdrop_dim: f32,
     /// Hidden glass circle behind the selected bottom tab (off keeps the glass bubble).
@@ -411,6 +413,7 @@ impl Default for Settings {
             outline_opacity: 0.55,
             stronger_outlines: false,
             accurate_pulses: true,
+            beat_filler: false,
             backdrop_dim: 0.5,
             tab_bubble_transparent: false,
             resume_last: false,
