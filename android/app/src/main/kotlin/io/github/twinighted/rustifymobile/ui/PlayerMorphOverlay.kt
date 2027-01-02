@@ -94,13 +94,11 @@ class PlayerMorphOverlay(context: Context) : FrameLayout(context) {
             hide()
             return
         }
-        val bmp = state.bitmap ?: mini.currentBitmap()
-        if (bmp == null || bmp.isRecycled) {
-            art.visibility = View.INVISIBLE
-        } else {
-            art.setMorphBitmap(bmp, state.accent)
-            art.visibility = View.VISIBLE
-        }
+        val bmp = (state.bitmap ?: mini.currentBitmap())?.takeIf { !it.isRecycled }
+        // A null bitmap still draws ArtView's normal placeholder, so a missing or
+        // still-loading cover never leaves a blank square while both statics hide.
+        art.setMorphBitmap(bmp, state.accent)
+        art.visibility = View.VISIBLE
         if (visibility != View.VISIBLE) visibility = View.VISIBLE
         getLocationInWindow(loc)
         val w = (state.coverW + 0.5f).toInt()
