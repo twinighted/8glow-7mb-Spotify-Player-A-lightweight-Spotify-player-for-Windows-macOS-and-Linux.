@@ -3,11 +3,18 @@
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9.6` (versionCode `20906`)
+- Version: `0.2.9.6 Spyware` logging edition (versionCode `20906`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.6-logging-arm64-v8a.apk`
+- Clean edition: `apk/0.2.9.6`, APK `android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk` (untouched, zero logging code)
 
-## 0.2.9.6 highlights (2027-01-02)
+## 0.2.9.6 Spyware logging edition highlights (2027-01-02)
+
+- Logging edition built from clean 0.2.9.6 commit `f25c23b` on `apk/0.2.9.6-logging`; same versionCode `20906`, versionName `0.2.9.6 Spyware`. Haptics and beat engine stay exactly as clean 0.2.9.6.
+- Ports all 0.2.9.4 Spyware telemetry and adds the 18 newer data points: 50-action crash/ANR ring buffer, per-song loudness and peak, per-screen on/off and session screen-on time, per-effect frame drops, audio focus changes with reaction delay, logger self-cost and CPU share, active settings profile and changes, skips/repeats/queue edits with tap-to-sound delay, audio route changes with move delay, storage and cache timer samples, per-song cache/network load split, scroll jank and distance per screen, charging state and temperature range, OS kill reports, transport split load times, token refresh timing without secrets, opens and session length per day, and art load failures.
+- Logs stay in never-deleted rolling 25 MB `.txt` files with Export and Share in Settings, no in-app clear, and MARK on long press. Patch notes list both editions from 0.2.3 to 0.2.9.6 newest first. See `RELEASE-NOTES-0.2.9.6-logging.md`.
+
+## 0.2.9.6 clean edition highlights (2027-01-02)
 
 - **Performance**: release build ships a baseline profile (startup and scroll paths), Rust release profile keeps LTO with one codegen unit, cover art stays at display size with a hard 1024 px cap and 6 MB memory cap, and bitmaps for songs leaving the queue are evicted. Blur and glow layers skip hidden/background/screen-off states, the strip blur radius has a hard 14 dp cap, and pulse/visualizer/dock redraw only when the visible frame changes. No logging code.
 - **Blur strength**: a 0 to 100 percent slider sits next to the bottom bar blur switch (low 30 percent default); the switch stays the master on/off. Low keeps the strip soft and light, high spreads the blur wider.
@@ -210,10 +217,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.6-logging-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.6-logging-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

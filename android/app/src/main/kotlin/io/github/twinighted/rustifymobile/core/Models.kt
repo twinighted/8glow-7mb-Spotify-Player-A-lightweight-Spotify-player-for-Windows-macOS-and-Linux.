@@ -78,6 +78,13 @@ data class PlaybackState(
     val treble: Float = 0f,
     /** Beat grid phase relative to track start, in ms. */
     val beatPhaseMs: Float = 0f,
+    /** Known/measured song loudness in LUFS and peak in dB, when available. */
+    val loudnessLufs: Float? = null,
+    val peakDb: Float? = null,
+    /** Per-song load source and split cache/network time in ms. */
+    val audioLoadSource: String = "none",
+    val audioLoadCacheMs: Long = 0L,
+    val audioLoadNetworkMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeatMode: String = "off",
     val contextUri: String? = null

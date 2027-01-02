@@ -149,18 +149,38 @@ object AppState {
         return if (out.isEmpty()) "off" else out.joinToString(",")
     }
 
+    @Volatile private var rawSettingsJson: String = "{}"
+
     fun loadFromCore() {
         val res = Core.settingsGet()
+        if (res.optBoolean("ok", false)) {
+            val raw = res.optJSONObject("settings") ?: res
+            rawSettingsJson = raw.toString()
+            SpyLogger.event("SET", "loaded keys=${raw.length()}")
+        } else {
+            SpyLogger.error("SET", "FAIL load errorHash=${Integer.toHexString(res.optString("error", "unknown").hashCode())}")
+        }
         if (res.optBoolean("ok", true) && res.has("amoled_idle")) {
             rawSettings = JSONObject(res.toString())
             settings = parse(res)
         }
+        SpyLogger.event("SET", "values " + settingsSnapshot(settings))
+    }
+
+    /** Short key=value snapshot of feature settings for the logging edition (no secrets). */
+    private fun settingsSnapshot(s: Settings): String {
+        val sb = StringBuilder("beatFiller=${s.beatFiller} bpmPulse=${s.bpmPulse} haptic=${s.pulseHaptic} accuratePulses=${s.accuratePulses} ")
+        sb.append("animations=${s.animations} weather=${s.weatherType} vfx=${s.glassVfxMode} bitchord=${s.bitchordPlayer} lyricsTranslate=${s.translateLyrics} ")
+        sb.append("offline=${s.offlineMode} discord=${s.discordPresence} pulseLyrics=${s.pulseLyrics} pulseThumb=${s.pulseThumbnail} hapticStrength=${s.hapticStrength} ")
+        sb.append("startPage=${s.startPage} cacheLimitMb=${s.cacheLimitMb} shuffle=see_play repeat=see_play")
+        return sb.toString()
     }
 
     /** Loads profiles and applies the active profile snapshot on startup when it differs. */
     fun bootstrapProfiles(context: android.content.Context) {
         SettingsProfiles.init(context, rawSettings)
         val active = SettingsProfiles.activeName
+        SpyLogger.noteProfile(active)
         val snap = SettingsProfiles.snapshot(active) ?: return
         if (snap.toString() == rawSettings.toString()) return
         val res = Core.settingsSet(snap)
@@ -210,7 +230,14 @@ object AppState {
         applyProfileSnapshot(snap, onResult) { SettingsProfiles.setActive(name) }
     }
 
-    fun renameProfile(oldName: String, newName: String): String? = SettingsProfiles.rename(oldName, newName)
+    fun renameProfile(oldName: String, newName: String): String? {
+        val err = SettingsProfiles.rename(oldName, newName)
+        if (err == null && SettingsProfiles.activeName == newName) {
+            SpyLogger.noteAction("profile_rename", "new=${newName.take(32)}")
+            SpyLogger.noteProfile(newName)
+        }
+        return err
+    }
 
     /** Deletes a profile; when the active profile is deleted, Default is applied first, then it is removed. */
     fun deleteProfile(name: String, onResult: (String?) -> Unit) {
@@ -255,6 +282,7 @@ object AppState {
                 settings = next
                 onSuccess()
                 SettingsProfiles.recordActive(raw)
+                SpyLogger.noteProfile(SettingsProfiles.activeName)
                 notifyChanged()
                 onResult(null)
             }
@@ -266,13 +294,31 @@ object AppState {
     /** Applies a settings patch in the Rust core and reports on the main thread whether it was saved. */
     fun update(patch: JSONObject, onResult: ((Boolean) -> Unit)? = null) {
         Repo.bg {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val old = runCatching { JSONObject(rawSettingsJson) }.getOrNull()
             val res = Core.settingsSet(patch)
             val ok = res.optBoolean("ok", false)
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
             if (ok) {
                 val s = res.optJSONObject("settings")
+                if (s != null) {
+                    val it = patch.keys()
+                    while (it.hasNext()) {
+                        val key = it.next()
+                        val before = old?.opt(key)?.toString() ?: "?"
+                        val after = s.opt(key)?.toString() ?: "null"
+                        if (before != after) {
+                            SpyLogger.event("SET", "key=$key oldHash=${Integer.toHexString(before.hashCode())} newHash=${Integer.toHexString(after.hashCode())} ms=$ms")
+                            SpyLogger.noteAction("setting", "key=$key oldHash=${Integer.toHexString(before.hashCode())} newHash=${Integer.toHexString(after.hashCode())}")
+                        }
+                    }
+                    rawSettingsJson = s.toString()
+                }
+                if (ms >= 300L) SpyLogger.slow("setting", "save", ms, "keys=${patch.keys().asSequence().joinToString(",").take(120)}")
                 val next = if (s != null) parse(s) else settings
                 val raw = if (s != null) JSONObject(s.toString()) else rawSettings
                 SettingsProfiles.recordActive(raw)
+                SpyLogger.noteProfile(SettingsProfiles.activeName)
                 main.post {
                     rawSettings = raw
                     settings = next
@@ -280,6 +326,7 @@ object AppState {
                     onResult?.invoke(true)
                 }
             } else {
+                SpyLogger.error("SET", "FAIL save keys=${patch.keys().asSequence().joinToString(",").take(120)} ms=$ms errorHash=${Integer.toHexString(res.optString("error", "unknown").hashCode())}")
                 main.post { onResult?.invoke(false) }
             }
         }

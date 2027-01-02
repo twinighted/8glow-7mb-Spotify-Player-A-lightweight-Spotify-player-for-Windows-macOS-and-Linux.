@@ -194,6 +194,14 @@ pub struct PlayerState {
     pub treble: f32,
     /// Beat grid phase relative to track start, in ms.
     pub beat_phase_ms: f32,
+    /// Measured/known song loudness in LUFS, when available.
+    pub loudness_lufs: Option<f32>,
+    /// Measured/known song peak in dB, when available.
+    pub peak_db: Option<f32>,
+    /// Load source (cache, network, local, dj) and split times in ms.
+    pub audio_load_source: &'static str,
+    pub audio_load_cache_ms: u64,
+    pub audio_load_network_ms: u64,
     /// Whole-track timing map text (few KB), empty until the map is ready.
     pub timing_text: String,
     pub upcoming: Arc<Vec<UpcomingItem>>,
@@ -247,6 +255,11 @@ impl Default for PlayerState {
             mid: 0.,
             treble: 0.,
             beat_phase_ms: 0.,
+            loudness_lufs: None,
+            peak_db: None,
+            audio_load_source: "none",
+            audio_load_cache_ms: 0,
+            audio_load_network_ms: 0,
             timing_text: String::new(),
             upcoming: Arc::new(Vec::new()),
         }
@@ -2070,7 +2083,13 @@ impl Engine {
 
     fn publish(&self) {
         let song_pace = self.state.now_playing.as_ref().map_or(1., |t| self.paces.pace(t));
-        let mut next = PlayerState { song_pace, ..self.state.clone() };
+        let level = self.state.now_playing.as_ref().and_then(|t| self.known_level(&t.uri)).map(|l| l.song);
+        let mut next = PlayerState {
+            song_pace,
+            loudness_lufs: level.map(|l| l.level),
+            peak_db: level.map(|l| l.peak),
+            ..self.state.clone()
+        };
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         next.clock_serial = g.clock_serial.wrapping_add(u64::from(clock_rate(&g) != clock_rate(&next)));
         let wake = self.playback_wake.callback.get().is_some() && transport_changed(&g, &next);
@@ -2428,7 +2447,11 @@ impl Engine {
             track = self.begin_track(track);
             self.release_load(Some(&track.uri));
             self.cancel_prefetch_except(Some(&track.uri));
+            let load_started = Instant::now();
             if let Some(clip) = &track.narration {
+                self.state.audio_load_source = "dj";
+                self.state.audio_load_cache_ms = 0;
+                self.state.audio_load_network_ms = 0;
                 match clip.decode() {
                     Ok(audio) => {
                         let window = (audio.sample_rate as usize / 40 * audio.channels as usize).max(1);
@@ -2450,6 +2473,9 @@ impl Engine {
                 return;
             }
             if rustify_core::local_files::is_local_uri(&track.uri) {
+                self.state.audio_load_source = "local";
+                self.state.audio_load_cache_ms = 0;
+                self.state.audio_load_network_ms = 0;
                 self.state.format_label = "Decoding local file…".into();
                 self.state.stream_format = None;
                 self.state.sample_rate = 0;
@@ -2477,6 +2503,8 @@ impl Engine {
                 }
                 return;
             }
+            let mut cache_probe_ms = 0u64;
+            let mut load_source = "cache";
             let mut opened: Option<Result<(u32, StreamDecoder), SpotifyError>> =
                 self.open_cached(&track.uri).map(Ok);
             if matches!(&opened, Some(Ok((_, audio))) if is_other_song(&track, audio)) {
@@ -2488,6 +2516,7 @@ impl Engine {
                 self.start_load(&track.uri);
                 // Finished between the two checks above.
                 opened = self.open_cached(&track.uri).map(Ok);
+                cache_probe_ms = load_started.elapsed().as_millis() as u64;
             }
             let load = self.active.clone();
             let interrupted = match (&opened, load) {
@@ -2499,17 +2528,20 @@ impl Engine {
                                     "cache entry is not playable",
                                 )))
                             }),
-                            Ok(Loaded::Stream(format, audio)) => match StreamDecoder::growing(audio) {
-                                Ok(decoder) => Ok((format, decoder)),
-                                Err(e) => {
-                                    // The stream cannot be decoded; stop feeding it.
-                                    self.release_load(None);
-                                    self.cache.remove(&track.uri);
-                                    self.cache.remove_pin(&track.uri);
-                                    self.fail(format!("Decode error: {e}"));
-                                    return;
+                            Ok(Loaded::Stream(format, audio)) => {
+                                load_source = "network";
+                                match StreamDecoder::growing(audio) {
+                                    Ok(decoder) => Ok((format, decoder)),
+                                    Err(e) => {
+                                        // The stream cannot be decoded; stop feeding it.
+                                        self.release_load(None);
+                                        self.cache.remove(&track.uri);
+                                        self.cache.remove_pin(&track.uri);
+                                        self.fail(format!("Decode error: {e}"));
+                                        return;
+                                    }
                                 }
-                            },
+                            }
                             Err(e) => Err(e),
                         });
                         false
@@ -2528,6 +2560,10 @@ impl Engine {
                 }
                 return;
             }
+            let load_total_ms = load_started.elapsed().as_millis() as u64;
+            self.state.audio_load_source = load_source;
+            self.state.audio_load_cache_ms = if load_source == "network" { cache_probe_ms } else { load_total_ms };
+            self.state.audio_load_network_ms = if load_source == "network" { load_total_ms.saturating_sub(cache_probe_ms) } else { 0 };
             match opened {
                 Some(Ok((format, decoder))) => self.play_stream(track, format, decoder),
                 Some(Err(e)) => {

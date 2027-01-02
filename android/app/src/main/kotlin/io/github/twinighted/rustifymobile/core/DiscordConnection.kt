@@ -151,6 +151,7 @@ object DiscordConnection {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
         val text = "$stamp · " + stage.trim().take(200)
         prefs.edit().putString("last_signin_attempt", text).apply()
+        SpyLogger.event("DISCORD", "auth_stage hash=${Integer.toHexString(stage.hashCode())} len=${stage.length}")
         notifyChanged()
     }
 
@@ -537,6 +538,7 @@ object DiscordConnection {
         }
         notifyChanged()
         worker.execute {
+            val tRefresh = android.os.SystemClock.elapsedRealtime()
             var result = ""
             try {
                 val clientId = prefs.getString("client_id", "").orEmpty().ifEmpty { DISCORD_DEFAULT_APP_ID }
@@ -594,6 +596,7 @@ object DiscordConnection {
                                 saved
                             }
                         }
+                        SpyLogger.event("DISCORD", "token_refresh http=${reply.code} ok=$ok ms=${android.os.SystemClock.elapsedRealtime() - tRefresh}")
                         if (ok) {
                             result = newAccess
                             if (rejectedToken == null) main.post { onTokenChanged?.invoke(newAccess) }
@@ -606,6 +609,7 @@ object DiscordConnection {
                         if (!ok) notifyRefreshFailedIfExpired(rejectedToken, startEpoch)
                     } else {
                         val err = json?.optString("error", "").orEmpty()
+                        SpyLogger.warn("DISCORD", "token_refresh http=${reply.code} ok=false ms=${android.os.SystemClock.elapsedRealtime() - tRefresh} errHash=${Integer.toHexString(err.hashCode())}")
                         synchronized(lock) {
                             refreshing = false
                             lastError = if (err == "invalid_grant") {

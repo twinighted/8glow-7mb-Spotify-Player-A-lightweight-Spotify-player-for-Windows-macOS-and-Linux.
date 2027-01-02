@@ -4,6 +4,7 @@ import android.view.Choreographer
 import android.view.View
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.BeatHaptic
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import java.util.WeakHashMap
 import kotlin.math.PI
 import kotlin.math.abs
@@ -64,6 +65,17 @@ object BpmPulse {
     private var lastFillTickAtMs = 0L
     private var lastKickAt = 0f
     private var lastKickTickAtMs = 0L
+    // Logging edition counters (no effect on pulse or haptic behavior).
+    private var logPulseFrames = 0
+    private var logRealPeaks = 0
+    private var logFillPeaks = 0
+    private var logPulseMathNs = 0L
+    private var logPulseMathMaxNs = 0L
+    private var logLastStatAt = 0L
+    private var logLastPeakBeat = Long.MIN_VALUE
+    private var logRefineOffsetMs = 0.0
+    private var logSkipAt = HashMap<String, Long>()
+    private var logLastPulseMs = 0L
     private var lastFillerOn = false
     private var lastPosition = Long.MIN_VALUE
     private var lastRawPhase = Float.NaN
@@ -141,12 +153,18 @@ object BpmPulse {
                 lastPosition = position
             }
             val visualChanged = if (visual) {
+                val pStart = System.nanoTime()
                 val next = when {
                     filler && accurateNow && map != null -> pulseFillerMap(position)
                     filler -> pulseFillerLive(position)
                     accurateNow && map != null -> pulseNormalMap(position)
                     else -> pulseNormalLive(position)
                 }
+                val pNs = (System.nanoTime() - pStart).coerceAtLeast(0L)
+                logPulseFrames++
+                logPulseMathNs += pNs
+                if (pNs > logPulseMathMaxNs) logPulseMathMaxNs = pNs
+                logPulsePeaks(position)
                 // A light frame filter keeps the smooth rise and fall clean on 120 Hz.
                 val smoothed = value + (next - value) * SMOOTH
                 val changed = abs(smoothed - value) > 0.0004f
@@ -158,6 +176,7 @@ object BpmPulse {
             } else {
                 false
             }
+            if (visualChanged) SpyLogger.noteRedraw("pulse")
             // Beat/outline targets redraw only when the visible value really moves;
             // level-driven views redraw on real bass/mid/treble changes even when the
             // BPM pulse switch is off. Haptic timing above is untouched.
@@ -168,7 +187,53 @@ object BpmPulse {
             if (levelsChanged) invalidateLevelTargets()
             fireBeatIfNeeded(position)
             if (filler) fireFillerHapticsIfNeeded(position)
+            logPulseStats(position)
             choreographer.postFrameCallback(this)
+        }
+    }
+
+    private fun logPulsePeaks(position: Long) {
+        if (anchorBpm < MIN_BPM) return
+        if (map == null && !accurateNow) return
+        val beatMs = 60_000.0 / anchorBpm.toDouble()
+        val index = floor((position.toDouble() - anchorPosMs) / beatMs).toLong()
+        if (index == logLastPeakBeat) return
+        logLastPeakBeat = index
+        if ((index and 1L) == 0L) logRealPeaks++ else logFillPeaks++
+    }
+
+    private fun logPulseStats(position: Long) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (logLastStatAt == 0L) {
+            logLastStatAt = now
+            return
+        }
+        val elapsed = now - logLastStatAt
+        if (elapsed < 1000L) return
+        val s = AppState.settings
+        val visual = s.animations && s.bpmPulse
+        val secs = elapsed / 1000.0
+        val mathMs = logPulseMathNs / 1_000_000.0
+        val drift = if (anchorBpm > 0f) logRefineOffsetMs else 0.0
+        SpyLogger.event("PULSE", "stats bpm=${"%.2f".format(anchorBpm)} map=${if (map != null) 1 else 0} accurate=$accurateNow filler=${s.beatFiller} visual=$visual pulsesPerSec=${"%.1f".format(logPulseFrames / secs)} beatsPerSec=${"%.2f".format(anchorBpm / 60f)} realPeaks=$logRealPeaks filledPeaks=$logFillPeaks pulseMathAvgMs=${"%.3f".format(if (logPulseFrames > 0) mathMs / logPulseFrames else 0.0)} pulseMathMaxMs=${"%.3f".format(logPulseMathMaxNs / 1_000_000.0)} pulseFrameMsAvg=${"%.2f".format(if (logPulseFrames > 0) elapsed.toDouble() / logPulseFrames else 0.0)} phaseDriftMs=${"%.2f".format(drift)} screen=${SpyLogger.currentScreen ?: "?"} liveBass=${"%.2f".format(bass)} quiet=${"%.2f".format(map?.quietAt(position.toDouble()) ?: 0f)}")
+        SpyLogger.notePulseMath(mathMs.toLong())
+        if (map != null) {
+            SpyLogger.event("PULSE", "accuracy anchorDriftMs=${"%.2f".format(drift)} posMs=$position lastPulseMs=$logLastPulseMs glowColor=${Integer.toHexString(glowColor)}")
+        }
+        logPulseFrames = 0
+        logRealPeaks = 0
+        logFillPeaks = 0
+        logPulseMathNs = 0L
+        logPulseMathMaxNs = 0L
+        logLastStatAt = now
+    }
+
+    private fun logHapticSkip(reason: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = logSkipAt[reason] ?: 0L
+        if (now - last >= 60_000L) {
+            logSkipAt[reason] = now
+            SpyLogger.hapticSkipped(reason)
         }
     }
 
@@ -209,9 +274,13 @@ object BpmPulse {
         if (diff < -beatMs / 2.0) diff += beatMs
         when {
             // A fresh lock after a seek may be far from the old grid: snap to it.
-            abs(diff) > 80.0 -> anchorPosMs += diff
+            abs(diff) > 80.0 -> { anchorPosMs += diff; logRefineOffsetMs += diff }
             // Small refinements glide softly.
-            abs(diff) > 4.0 -> anchorPosMs += diff.coerceIn(-6.0, 6.0)
+            abs(diff) > 4.0 -> {
+                val d = diff.coerceIn(-6.0, 6.0)
+                anchorPosMs += d
+                logRefineOffsetMs += d
+            }
         }
     }
 
@@ -226,8 +295,18 @@ object BpmPulse {
      * other beat, asked slightly before the beat to cover motor latency.
      */
     private fun fireBeatIfNeeded(positionMs: Long) {
-        if (!active || !AppState.settings.pulseHaptic) return
-        if (!BeatHaptic.available() || !BeatHaptic.screenOn()) return
+        if (!active || !AppState.settings.pulseHaptic) {
+            logHapticSkip("haptic_off")
+            return
+        }
+        if (!BeatHaptic.available()) {
+            logHapticSkip("unsupported")
+            return
+        }
+        if (!BeatHaptic.screenOn()) {
+            logHapticSkip("screen_off")
+            return
+        }
         val beatMs = anchorBeatMs
         if (!beatMs.isFinite() || beatMs <= 0.0) return
         // Haptic motors start a few milliseconds after the call; ask slightly before the beat.
@@ -240,9 +319,16 @@ object BpmPulse {
         // Skip every other beat: one clear tick per two beats, never a continuous buzz.
         if (index and 1L != 0L) return
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        if (nowElapsed - lastTickAtMs < 90L) return
+        if (nowElapsed - lastTickAtMs < 90L) {
+            logHapticSkip("gap_90ms")
+            return
+        }
         lastTickAtMs = nowElapsed
-        runCatching { onBeat?.invoke() }
+        val expectedBeatMs = anchorPosMs + index * beatMs
+        SpyLogger.pulseBeat(true, false, expectedBeatMs.toLong(), positionMs, "real_haptic")
+        SpyLogger.event("HAPTIC", "tick_trigger index=$index posMs=$positionMs expectedBeatMs=${expectedBeatMs.toLong()} leadMs=$HAPTIC_LEAD_MS wallMs=$nowElapsed filler=0")
+        logLastPulseMs = nowElapsed
+        runCatching { onBeat?.invoke() }.onFailure { SpyLogger.error("HAPTIC", "onBeat callback failed", it) }
     }
 
     /**
@@ -251,7 +337,14 @@ object BpmPulse {
      */
     private fun fireFillerHapticsIfNeeded(positionMs: Long) {
         if (!active || !AppState.settings.pulseHaptic || !AppState.settings.beatFiller) return
-        if (!BeatHaptic.available() || !BeatHaptic.screenOn()) return
+        if (!BeatHaptic.available()) {
+            logHapticSkip("unsupported")
+            return
+        }
+        if (!BeatHaptic.screenOn()) {
+            logHapticSkip("screen_off")
+            return
+        }
         val beatMs = anchorBeatMs
         if (!beatMs.isFinite() || beatMs <= 0.0) return
         val ahead = positionMs + HAPTIC_LEAD_MS
@@ -272,6 +365,8 @@ object BpmPulse {
             // grid at half the haptic rate. These ticks are lighter than real ticks.
             if (!first && (index and 1L) != 0L && nowElapsed - lastFillTickAtMs >= 90L && nowElapsed - lastTickAtMs >= 90L) {
                 lastFillTickAtMs = nowElapsed
+                val expectedBeatMs = anchorPosMs + index * beatMs
+                SpyLogger.pulseBeat(false, true, expectedBeatMs.toLong(), positionMs, "filler_subbeat")
                 fireFillerTick()
                 lastKickAt = m?.kickAt(ahead.toDouble()) ?: 0f
                 return
@@ -287,6 +382,7 @@ object BpmPulse {
             if (rising && gapOk) {
                 lastKickTickAtMs = nowElapsed
                 lastFillTickAtMs = nowElapsed
+                SpyLogger.pulseBeat(false, true, positionMs, positionMs, "filler_kick")
                 fireFillerTick()
             }
         } else {
@@ -390,6 +486,7 @@ object BpmPulse {
             lastRawPhase = Float.NaN
             currentTrack = trackKey
             map = if (useTiming) timing else null
+            logMap("load", map)
             if (validBpm) {
                 setAnchor(readyBpm)
                 anchorPosMs = if (useTiming) {
@@ -413,6 +510,7 @@ object BpmPulse {
             currentTrack = trackKey
             val nextMap = if (useTiming) timing else null
             map = nextMap
+            logMap("track_change", nextMap)
             if (validBpm) {
                 setAnchor(readyBpm)
                 anchorPosMs = if (nextMap != null) {
@@ -432,6 +530,7 @@ object BpmPulse {
         val nextMap = if (useTiming) timing else null
         if (nextMap !== map) {
             map = nextMap
+            logMap("map_ready", nextMap)
             if (nextMap != null && validBpm) {
                 setAnchor(nextMap.bpm)
                 anchorPosMs = normalizePhase(nextMap.phaseMs, nextMap.bpm)
@@ -488,6 +587,14 @@ object BpmPulse {
         }
     }
 
+    private fun logMap(tag: String, m: PulseMap?) {
+        if (m == null) {
+            SpyLogger.event("MAP", "$tag source=live no_map=1 bpm=${"%.2f".format(anchorBpm)} accurate=$accurateNow")
+            return
+        }
+        SpyLogger.event("MAP", "$tag bpm=${"%.2f".format(m.bpm)} phaseMs=${"%.2f".format(m.phaseMs)} durationMs=${m.durationMs} beats=${m.beatCount} quietBeats=${m.quietCount} kicks=${m.kickCount} drops=${m.dropCount}")
+    }
+
     private fun resetBeatTracking() {
         lastBeatIndex = Long.MIN_VALUE
         lastFillBeatIndex = Long.MIN_VALUE
@@ -516,6 +623,7 @@ object BpmPulse {
     /** Stops all callbacks and clears the glow on every attached glass view. */
     fun stop() {
         if (!active && !posted && value == 0f && bass == 0f && mid == 0f && treble == 0f) return
+        if (active) SpyLogger.event("PULSE", "stop posMs=$lastPosition bpm=${"%.2f".format(anchorBpm)} filler=${AppState.settings.beatFiller} screen=${SpyLogger.currentScreen ?: "?"}")
         runCatching { BeatHaptic.cancel() }
         active = false
         isRunning = false
@@ -541,6 +649,14 @@ object BpmPulse {
         lastFillerOn = false
         currentTrack = ""
         lastNotifiedValue = Float.NaN
+        logPulseFrames = 0
+        logRealPeaks = 0
+        logFillPeaks = 0
+        logPulseMathNs = 0L
+        logPulseMathMaxNs = 0L
+        logLastStatAt = 0L
+        logLastPeakBeat = Long.MIN_VALUE
+        logRefineOffsetMs = 0.0
         if (posted) {
             posted = false
             choreographer.removeFrameCallback(frame)

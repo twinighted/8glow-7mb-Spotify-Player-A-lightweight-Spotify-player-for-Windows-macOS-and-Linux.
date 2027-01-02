@@ -18,7 +18,7 @@ impl Engine {
         known.album.filter(|_| whole).unwrap_or(known.song).gain(wanted)
     }
 
-    fn known_level(&self, uri: &str) -> Option<SongLoudness> {
+    pub(super) fn known_level(&self, uri: &str) -> Option<SongLoudness> {
         self.levels.get(uri).or_else(|| self.levels.get(&known_relink(uri)?))
     }
 

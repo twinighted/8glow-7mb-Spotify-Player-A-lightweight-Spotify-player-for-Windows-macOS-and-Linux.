@@ -38,10 +38,15 @@ class TokenStore(context: Context) {
     /** Encrypts and stores the tokens. On a broken keystore key it resets the key and retries once. */
     @Synchronized
     fun save(tokens: SavedTokens): Boolean {
-        if (encryptAndStore(tokens)) return true
+        if (encryptAndStore(tokens)) {
+            SpyLogger.event("TOKEN", "save ok expiresInMs=${(tokens.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)}")
+            return true
+        }
         runCatching { keyStore().deleteEntry(ALIAS) }
         prefs.edit().remove(KEY_BLOB).commit()
-        return encryptAndStore(tokens)
+        val ok = encryptAndStore(tokens)
+        SpyLogger.warn("TOKEN", "save first_failed key_reset retry_ok=$ok")
+        return ok
     }
 
     private fun encryptAndStore(tokens: SavedTokens): Boolean = runCatching {
@@ -72,9 +77,10 @@ class TokenStore(context: Context) {
 
     @Synchronized
     fun load(): SavedTokens? = try {
-        decryptStored()
+        decryptStored().also { SpyLogger.event("TOKEN", "load found=${it != null} expired=${it != null && it.expiresAtMs <= System.currentTimeMillis()}") }
     } catch (t: Throwable) {
         // Unreadable blob (for example after a keystore reset): drop it and treat as signed out.
+        SpyLogger.warn("TOKEN", "load failed type=${t.javaClass.name} blob_removed=1")
         prefs.edit().remove(KEY_BLOB).commit()
         null
     }
@@ -83,6 +89,7 @@ class TokenStore(context: Context) {
     fun clear() {
         prefs.edit().clear().commit()
         runCatching { keyStore().deleteEntry(ALIAS) }
+        SpyLogger.event("TOKEN", "clear done")
     }
 
     companion object {

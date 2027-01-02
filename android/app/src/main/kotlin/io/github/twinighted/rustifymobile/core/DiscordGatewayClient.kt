@@ -109,6 +109,9 @@ internal class DiscordGatewayClient(private val listener: Listener) {
     private var heartbeatFuture: ScheduledFuture<*>? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
     private var lastAck = true
+    @Volatile private var lastHeartbeatSentAt = 0L
+    @Volatile private var heartbeatRtts = 0L
+    @Volatile private var heartbeatCount = 0L
     private var backoffMs = INITIAL_BACKOFF_MS
     private var lastRestCheck = "Not checked yet."
     private var lastIdentifyInfo = "No IDENTIFY sent yet."
@@ -464,6 +467,13 @@ internal class DiscordGatewayClient(private val listener: Listener) {
             }
             OP_HEARTBEAT_ACK -> {
                 synchronized(lock) { lastAck = true }
+                val sent = lastHeartbeatSentAt
+                if (sent > 0L) {
+                    val rtt = android.os.SystemClock.elapsedRealtime() - sent
+                    heartbeatRtts += rtt
+                    heartbeatCount++
+                    SpyLogger.event("DISCORD", "heartbeat_ack rttMs=$rtt count=$heartbeatCount avgRttMs=${heartbeatRtts / heartbeatCount.coerceAtLeast(1)}")
+                }
                 listener.onStep(gen, "Heartbeat ACK received")
             }
             OP_HEARTBEAT -> {
@@ -599,12 +609,14 @@ internal class DiscordGatewayClient(private val listener: Listener) {
         }
         if (missed) {
             // Close outside the lock: TLS close can wait on network I/O and would block the UI.
+            SpyLogger.warn("DISCORD", "heartbeat_missed count=$heartbeatCount")
             closeQuietly(socketToClose)
             listener.onError(gen, "Heartbeat ACK not received; reconnecting")
             listener.onStep(gen, "Heartbeat ACK missed; closing socket")
             return
         }
         if (out == null) return
+        lastHeartbeatSentAt = android.os.SystemClock.elapsedRealtime()
         try {
             val msg = JSONObject()
                 .put("op", OP_HEARTBEAT)

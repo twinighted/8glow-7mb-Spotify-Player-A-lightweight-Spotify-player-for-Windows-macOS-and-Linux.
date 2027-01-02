@@ -54,6 +54,9 @@ object DiscordGatewayPresence {
     @Volatile private var appContext: Context? = null
     @Volatile private var lastState: PlaybackState? = null
     @Volatile private var authRetryUsed = false
+    @Volatile private var lastCardChangeAt = 0L
+    @Volatile private var reconnectCount = 0L
+    @Volatile private var lastErrorHash = 0
 
     @Volatile private var statusListener: ((String) -> Unit)? = null
     @Volatile private var diagnosticsListener: ((DiscordGatewayDiagnostics.Diagnostics) -> Unit)? = null
@@ -61,6 +64,11 @@ object DiscordGatewayPresence {
     private val client = DiscordGatewayClient(object : DiscordGatewayClient.Listener {
         override fun onSocketState(session: Long, state: String) {
             if (!isCurrentSession(session)) return
+            if (state.startsWith("Connecting")) {
+                reconnectCount++
+                SpyLogger.event("DISCORD", "reconnect count=$reconnectCount socketStateHash=${Integer.toHexString(state.hashCode())} lastErrorHash=$lastErrorHash")
+            }
+            SpyLogger.event("DISCORD", "socket_state hash=${Integer.toHexString(state.hashCode())} len=${state.length}")
             handleSocketState(state)
         }
 
@@ -76,6 +84,7 @@ object DiscordGatewayPresence {
                 initFailed = false
                 authRetryUsed = false
                 AppState.discordInitFailed = false
+                SpyLogger.event("DISCORD", "session_ready")
                 scheduleTokenRefresh()
                 setStatus(STATUS_CONNECTED)
                 updateDiagnostics {
@@ -88,8 +97,11 @@ object DiscordGatewayPresence {
         }
 
         override fun onPresenceResult(session: Long, result: String, activity: String) {
+            val cardChangeAt = lastCardChangeAt
+            val delayMs = if (cardChangeAt > 0L) android.os.SystemClock.elapsedRealtime() - cardChangeAt else -1L
             main.post {
                 if (!runtimeOn || !isCurrentSession(session)) return@post
+                SpyLogger.event("DISCORD", "presence_result hash=${Integer.toHexString(result.hashCode())} len=${result.length} activityLen=${activity.length} cardDelayMs=$delayMs")
                 updateDiagnostics {
                     it.withToken().copy(
                         lastPresenceResult = result,
@@ -103,6 +115,7 @@ object DiscordGatewayPresence {
         }
 
         override fun onPresenceCleared(session: Long, result: String) {
+            SpyLogger.event("DISCORD", "presence_cleared hash=${Integer.toHexString(result.hashCode())} len=${result.length}")
             main.post {
                 if (!isCurrentSession(session)) return@post
                 updateDiagnostics {
@@ -117,6 +130,8 @@ object DiscordGatewayPresence {
         }
 
         override fun onError(session: Long, message: String) {
+            lastErrorHash = message.hashCode()
+            SpyLogger.warn("DISCORD", "error hash=${Integer.toHexString(message.hashCode())} len=${message.length} reconnects=$reconnectCount")
             main.post {
                 if (!isCurrentSession(session)) return@post
                 updateDiagnostics { it.withToken().copy(lastError = message) }
@@ -316,6 +331,7 @@ object DiscordGatewayPresence {
             largeImage = payload.largeImage,
             appId = appId
         )
+        lastCardChangeAt = android.os.SystemClock.elapsedRealtime()
         client.setCard(card)
         if (!ready) {
             setStatus("Connecting to the Discord gateway to share ${payload.label}…")

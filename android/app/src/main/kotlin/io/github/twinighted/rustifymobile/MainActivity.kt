@@ -23,7 +23,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -40,6 +42,7 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Json
 import io.github.twinighted.rustifymobile.core.Native
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SpyLogger
 import io.github.twinighted.rustifymobile.core.Track
 import io.github.twinighted.rustifymobile.core.WrappedStats
 import io.github.twinighted.rustifymobile.ui.BpmPulse
@@ -85,6 +88,28 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private lateinit var wrapped: WrappedScreen
 
     private var currentTab = 0
+    // Spyware logging state (events only; no behavior change).
+    private var activityCreateAt = 0L
+    private var startupLogged = false
+    private var everResumed = false
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchDownAt = 0L
+    private var touchTargetName = ""
+    private var touchMoved = false
+    private var touchMaxDist = 0f
+    private var touchDownViewClickable = true
+    private var markLoggedForTouch = false
+    private var lastScrollLogAt = 0L
+    private var lastScrollY = 0
+    private var lastScrollX = 0
+    private val touchSlopPx by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+    private val markHoldRunnable = Runnable {
+        if (touchDownAt > 0L && !touchMoved) {
+            markLoggedForTouch = true
+            SpyLogger.noteLongPress(touchTargetName, android.os.SystemClock.elapsedRealtime() - touchDownAt, "long_press_hold")
+        }
+    }
     private var topInset = 0
     private var bottomInset = 0
     private var imeBottom = 0
@@ -98,6 +123,18 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var autoPausedByUnplug = false
     private var routePausedAtMs = 0L
     private var routeResumePending: Runnable? = null
+    private fun audioRouteLabel(): String {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "unknown"
+        val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrDefault(emptyArray())
+        return when {
+            devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER } -> "bluetooth"
+            devices.any { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY } -> "usb"
+            devices.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> "headset"
+            devices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } -> "speaker"
+            else -> "other"
+        }
+    }
+
     private fun scheduleRouteResume(delayMs: Long) {
         routeResumePending?.let { main.removeCallbacks(it) }
         val run = Runnable {
@@ -110,7 +147,10 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             }
             routePausedAtMs = 0L
             autoPausedByUnplug = false
-            if (!controller.state.isPlaying && controller.state.track != null) controller.onMediaPlay()
+            if (!controller.state.isPlaying && controller.state.track != null) {
+                controller.onMediaPlay()
+                SpyLogger.noteRouteMoved(audioRouteLabel())
+            }
         }
         routeResumePending = run
         // Short settle delay so Android finishes routing audio to the new output first.
@@ -118,8 +158,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
     private val routeCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            if (routePausedAtMs <= 0L) return
             if (addedDevices.isNullOrEmpty()) return
+            if (routePausedAtMs <= 0L) {
+                val label = audioRouteLabel()
+                SpyLogger.noteRouteChange(label)
+                main.postDelayed({ if (controller.state.isPlaying) SpyLogger.noteRouteMoved(label) else SpyLogger.clearRouteChange() }, 300L)
+                return
+            }
             scheduleRouteResume(300L)
         }
     }
@@ -146,6 +191,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
                         }
                     } ?: false
                     if (!hasPrivateOutput) {
+                        SpyLogger.noteRouteChange("speaker")
                         if (!AppState.settings.pauseOnUnplug) return@onReceive
                         routeResumePending?.let { main.removeCallbacks(it) }
                         routeResumePending = null
@@ -153,6 +199,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
                         autoPausedByUnplug = true
                         controller.onMediaPause()
                     } else {
+                        SpyLogger.noteRouteChange(audioRouteLabel())
                         routePausedAtMs = android.os.SystemClock.elapsedRealtime()
                         controller.onMediaPause()
                         // Some output switches send no device-added callback, so resume
@@ -204,6 +251,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as RustifyApp
+        activityCreateAt = android.os.SystemClock.elapsedRealtime()
+        SpyLogger.event("APP", "activityCreate fresh=${savedInstanceState == null} sinceStartMs=${SpyLogger.startupMs()}")
         Repo.app = app
         // Cold start never touches Discord Rich Presence; the gateway client starts only after the
         // user switches Share playing song on in Settings.
@@ -243,6 +292,133 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         showStartupLogsIfAny()
         registerBackCallback()
         requestNotificationPermission()
+        // Spyware logging: first drawn frame, cold/warm/hot start and startup split.
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                if (!startupLogged) {
+                    startupLogged = true
+                    val ms = SpyLogger.startupMs()
+                    val kind = if (savedInstanceState == null) "cold" else "warm"
+                    SpyLogger.event("STARTUP", "firstFrame ms=$ms kind=$kind splash=${splash != null} tab=${tabName(currentTab)} createMs=${android.os.SystemClock.elapsedRealtime() - activityCreateAt} firstScreen=${SpyLogger.currentScreen ?: "none"}")
+                    if (ms > 3000L) SpyLogger.slow("startup", "coldStart", ms, "splash=${splash != null} kind=$kind")
+                }
+                return true
+            }
+        })
+    }
+
+    private fun tabName(index: Int): String = when (index) {
+        0 -> "home"
+        1 -> "search"
+        2 -> "library"
+        else -> "settings"
+    }
+
+    // ---- Spyware logging touch/gesture helpers (do not change app behavior) ----
+
+    private fun hitTest(v: View, rawX: Float, rawY: Float): View? {
+        if (v.visibility != View.VISIBLE) return null
+        if (v is android.view.ViewGroup) {
+            for (i in v.childCount - 1 downTo 0) {
+                hitTest(v.getChildAt(i), rawX, rawY)?.let { return it }
+            }
+        }
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        return if (rawX >= loc[0] && rawX < loc[0] + v.width && rawY >= loc[1] && rawY < loc[1] + v.height) v else null
+    }
+
+    private fun viewLogName(v: View): String {
+        // Never read view text or contentDescription: both can hold song, playlist or profile names.
+        return when {
+            v is GlassButton -> "GlassButton"
+            v is android.widget.EditText -> "EditText"
+            v is TextView -> "TextView"
+            v.id != View.NO_ID -> runCatching { resources.getResourceEntryName(v.id) }.getOrDefault(v.javaClass.simpleName)
+            else -> v.javaClass.simpleName
+        }
+    }
+
+    private fun touchTargetAt(rawX: Float, rawY: Float): String {
+        return runCatching {
+            val decor = window?.decorView
+            if (decor == null) "?" else viewLogName(hitTest(decor, rawX, rawY) ?: decor)
+        }.getOrDefault("?")
+    }
+
+    private fun coarseArea(x: Float, y: Float): String {
+        val w = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val h = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        return (if (x < w / 3f) "left" else if (x < w * 2f / 3f) "center" else "right") + "_" +
+            (if (y < h / 3f) "top" else if (y < h * 2f / 3f) "middle" else "bottom")
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        runCatching {
+            val now = android.os.SystemClock.elapsedRealtime()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = ev.rawX
+                    touchDownY = ev.rawY
+                    touchDownAt = now
+                    touchMoved = false
+                    markLoggedForTouch = false
+                    touchMaxDist = 0f
+                    touchTargetName = touchTargetAt(ev.rawX, ev.rawY)
+                    touchDownViewClickable = runCatching {
+                        var v: View? = window?.decorView?.let { hitTest(it, ev.rawX, ev.rawY) }
+                        var clickable = false
+                        while (v != null) {
+                            if (v.isClickable || v.isLongClickable) { clickable = true; break }
+                            v = v.parent as? View
+                        }
+                        clickable
+                    }.getOrDefault(true)
+                    main.removeCallbacks(markHoldRunnable)
+                    main.postDelayed(markHoldRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - touchDownX
+                    val dy = ev.rawY - touchDownY
+                    val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    if (dist > touchMaxDist) touchMaxDist = dist
+                    if (!touchMoved && dist > touchSlopPx) {
+                        touchMoved = true
+                        main.removeCallbacks(markHoldRunnable)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(markHoldRunnable)
+                    val dx = ev.rawX - touchDownX
+                    val dy = ev.rawY - touchDownY
+                    val dur = now - touchDownAt
+                    val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    val area = coarseArea(ev.rawX, ev.rawY)
+                    if (!touchMoved && dist <= touchSlopPx) {
+                        if (dur >= ViewConfiguration.getLongPressTimeout()) {
+                            if (!markLoggedForTouch) SpyLogger.noteLongPress(touchTargetName, dur, "long_press")
+                        } else {
+                            SpyLogger.noteTap(touchTargetName, area, dur, now, dx, dy)
+                        }
+                        if (!touchDownViewClickable) SpyLogger.noteMissedTap(ev.rawX, ev.rawY, touchTargetName)
+                    } else if (kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                        SpyLogger.noteScroll(SpyLogger.currentScreen ?: tabName(currentTab), dy.toInt(), ((ev.rawY / resources.displayMetrics.heightPixels.coerceAtLeast(1)) * 100).toInt())
+                        SpyLogger.event("UI", "scroll_gesture screen=${SpyLogger.currentScreen ?: tabName(currentTab)} target=$touchTargetName durMs=$dur dx=${dx.toInt()} dy=${dy.toInt()} dyPerSec=${if (dur > 0) (dy * 1000 / dur).toInt() else 0}")
+                    } else {
+                        SpyLogger.event("UI", "swipe screen=${SpyLogger.currentScreen ?: tabName(currentTab)} target=$touchTargetName durMs=$dur dx=${dx.toInt()} dy=${dy.toInt()} area=$area")
+                    }
+                    if (dur > 1500L) SpyLogger.slow("gesture", "touch", dur, "target=$touchTargetName")
+                    touchDownAt = 0L
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(markHoldRunnable)
+                    if (touchDownAt > 0L) SpyLogger.event("UI", "cancel target=$touchTargetName durMs=${now - touchDownAt}")
+                    touchDownAt = 0L
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun requestNotificationPermission() {
@@ -400,13 +576,28 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             if (resumed && AppState.settings.pulseHaptic && AppState.settings.beatFiller) BeatHaptic.tick(0.55f)
         }
         root.viewTreeObserver.addOnScrollChangedListener { onScrollActivity() }
+        root.viewTreeObserver.addOnScrollChangedListener {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val dy = root.scrollY - lastScrollY
+            val dx = root.scrollX - lastScrollX
+            lastScrollY = root.scrollY; lastScrollX = root.scrollX
+            if ((dx != 0 || dy != 0) && now - lastScrollLogAt >= 180L) {
+                lastScrollLogAt = now
+                SpyLogger.event("UI", "scroll_changed screen=${SpyLogger.currentScreen ?: tabName(currentTab)} dx=$dx dy=$dy")
+            }
+        }
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val ime = insets.getInsets(WindowInsets.Type.ime())
+            val oldTop = topInset; val oldBottom = bottomInset; val oldIme = imeBottom
             topInset = bars.top
             bottomInset = bars.bottom
             imeBottom = ime.bottom
+            if (topInset != oldTop || bottomInset != oldBottom || imeBottom != oldIme) {
+                SpyLogger.noteInset(topInset, bottomInset, imeBottom)
+                if ((imeBottom > 0) != (oldIme > 0)) SpyLogger.noteKeyboard(imeBottom > 0, SpyLogger.currentScreen ?: tabName(currentTab))
+            }
             applyInsets()
             insets
         }
@@ -492,6 +683,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun selectTab(index: Int, animate: Boolean) {
+        val tabT0 = android.os.SystemClock.elapsedRealtime()
+        val fromName = tabName(currentTab)
         var target = index.coerceIn(0, screens.size - 1)
         if (!tabVisible(target)) target = fallbackTab(target)
         val changed = target != currentTab
@@ -506,6 +699,15 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         tabBar.setSelectedScreen(currentTab, animate = animate)
         app.store.lastTab = currentTab
         if (::mini.isInitialized) mini.invalidateSnapshot()
+        val name = tabName(currentTab)
+        if (changed) {
+            SpyLogger.event("SCREEN", "tab from=$fromName to=$name animate=$animate loadMs=${android.os.SystemClock.elapsedRealtime() - tabT0}")
+            SpyLogger.noteTab(fromName, name, animate)
+            SpyLogger.setScreen(name)
+        }
+        val tabMs = android.os.SystemClock.elapsedRealtime() - tabT0
+        if (tabMs > 400L) SpyLogger.slow("screen", "tab:$name", tabMs, "from=$fromName")
+        if (currentTab == 3 || currentTab == 0) SpyLogger.event("UI", "screen_content active=${currentTab} tab=$name views=${screens.getOrNull(currentTab)?.childCount ?: 0}")
     }
 
     fun openAccount() {
@@ -513,6 +715,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     fun openLogin() {
+        SpyLogger.event("SCREEN", "open name=login from=${SpyLogger.currentScreen ?: tabName(currentTab)}")
+        SpyLogger.setScreen("login")
         login.prepare()
         login.visibility = View.VISIBLE
         login.bringToFront()
@@ -523,6 +727,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     fun closeLogin() {
         login.cancelLogin()
         login.visibility = View.GONE
+        if (SpyLogger.currentScreen == "login") SpyLogger.setScreen(tabName(currentTab))
         updateWeather()
     }
 
@@ -544,6 +749,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     fun openDetail(kind: String, id: String) {
+        SpyLogger.event("SCREEN", "open name=detail:$kind id=$id from=${SpyLogger.currentScreen ?: tabName(currentTab)}")
+        SpyLogger.setScreen("detail:$kind")
         screens[currentTab].visibility = View.GONE
         detail.visibility = View.VISIBLE
         detail.bringToFront()
@@ -552,9 +759,11 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun closeDetail() {
         if (detail.visibility != View.VISIBLE) return
+        SpyLogger.event("SCREEN", "close name=detail from=${SpyLogger.currentScreen ?: "detail"}")
         detail.visibility = View.GONE
         screens[currentTab].visibility = View.VISIBLE
         screens[currentTab].onShown()
+        SpyLogger.setScreen(tabName(currentTab))
     }
 
     /** Every song tap, Play all and Shuffle comes here: playback starts and the full player opens. */
@@ -582,6 +791,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     fun openPlayer() {
         if (controller.state.track == null) return
         if (detail.visibility == View.VISIBLE) closeDetail()
+        SpyLogger.event("SCREEN", "open name=player trackHash=${Integer.toHexString(controller.state.track?.id?.hashCode() ?: 0)} from=${SpyLogger.currentScreen ?: tabName(currentTab)}")
+        SpyLogger.setScreen("player")
         // Keep the page and mini pill visible behind the player while the cover art
         // grows out of the pill and the wash fades in; chrome hides when motion ends.
         player.open()
@@ -589,11 +800,16 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Called by the full player when the open motion has fully covered the page. */
     fun onPlayerOpened() {
-        if (::player.isInitialized && player.isOpen) setChromeVisible(false)
+        if (::player.isInitialized && player.isOpen) {
+            setChromeVisible(false)
+            SpyLogger.event("SCREEN", "shown name=player")
+        }
     }
 
     private fun onPlayerMinimized() {
         setChromeVisible(true)
+        SpyLogger.event("SCREEN", "close name=player")
+        if (SpyLogger.currentScreen == "player") SpyLogger.setScreen(tabName(currentTab))
     }
 
     // ---- Shared art <-> mini pill morph (called by FullPlayer) ----
@@ -703,6 +919,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun showWrapped() {
         if (!::wrapped.isInitialized) return
+        SpyLogger.event("SCREEN", "open name=wrapped from=${SpyLogger.currentScreen ?: tabName(currentTab)}")
+        SpyLogger.setScreen("wrapped")
         dismissPlaybackError()
         wrapped.show()
         wrapped.bringToFront()
@@ -986,6 +1204,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun removeSplash() {
+        SpyLogger.event("SPLASH", "end toHomeMs=${SpyLogger.startupMs()}")
         splash?.let { runCatching { root.removeView(it) } }
         splash = null
         GlassMotion.setForeground(resumed)
@@ -1049,6 +1268,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun showStartupLogsIfAny() {
         val crash = if (app.nativeReady) Core.readCrash() else app.fallbackCrashText()
         val watchdog = if (app.nativeReady) Core.readWatchdog() else ""
+        if (watchdog.isNotEmpty() || crash.isNotEmpty()) SpyLogger.event("APP", "startupLogs crash=${crash.length} watchdog=${watchdog.length}")
         if (watchdog.isNotEmpty() && crash.isEmpty()) {
             showLogOverlay("Watchdog report", watchdog, "The app was busy on the last run", showClear = true)
         } else if (crash.isNotEmpty()) {
@@ -1194,6 +1414,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     private fun registerBackCallback() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            SpyLogger.noteBack()
             handleBack()
         }
     }
@@ -1202,7 +1423,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         when {
             playbackDialog != null -> dismissPlaybackError()
             wrapped.isShowing() -> {
+                SpyLogger.event("SCREEN", "close name=wrapped")
                 wrapped.hide()
+                if (SpyLogger.currentScreen == "wrapped") SpyLogger.setScreen(tabName(currentTab))
                 updateWeather()
             }
             overlay != null -> dismissOverlay()
@@ -1360,12 +1583,22 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onStart() {
         super.onStart()
+        SpyLogger.appInForeground = true
+        SpyLogger.event("APP", "activityStart")
         controller.setVisible(true)
         login.onHostResume()
     }
 
     override fun onResume() {
         super.onResume()
+        SpyLogger.appInForeground = true
+        if (!everResumed) {
+            everResumed = true
+            SpyLogger.event("STARTUP", "resume kind=initial sinceStartMs=${SpyLogger.startupMs()} screen=${SpyLogger.currentScreen ?: "?"}")
+        } else {
+            SpyLogger.event("STARTUP", "hot_resume sinceStartMs=${SpyLogger.startupMs()} screen=${SpyLogger.currentScreen ?: "?"}")
+        }
+        SpyLogger.event("APP", "resume fg=1 screen=${SpyLogger.currentScreen ?: "?"}")
         resumed = true
         io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(true)
         applyRefreshRate(false)
@@ -1390,6 +1623,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onPause() {
+        SpyLogger.event("APP", "pause fg=0 screen=${SpyLogger.currentScreen ?: "?"}")
+        SpyLogger.appInForeground = false
         resumed = false
         io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
         main.removeCallbacks(resumeTick)
@@ -1411,6 +1646,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onStop() {
         io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
+        SpyLogger.event("APP", "stop background=1 screen=${SpyLogger.currentScreen ?: "?"}")
+        SpyLogger.appInForeground = false
         controller.setVisible(false)
         controller.flushResume()
         DiscordConnection.setForeground(false)
@@ -1423,11 +1660,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         hideSnack()
         playbackDialogTicker?.let { main.removeCallbacks(it) }
         main.removeCallbacksAndMessages(null)
+        SpyLogger.sessionCheckpoint("onStop")
         super.onStop()
     }
 
     override fun onDestroy() {
         io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
+        SpyLogger.sessionCheckpoint("onDestroy")
+        SpyLogger.event("APP", "destroy isFinishing=$isFinishing screen=${SpyLogger.currentScreen ?: "?"}")
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         BpmPulse.onBeat = null
@@ -1458,11 +1698,24 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     // Drops cached artwork under memory pressure (halves at RUNNING_LOW, clears at COMPLETE).
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        SpyLogger.onTrimMemory(level)
         ImageLoader.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        SpyLogger.onLowMemory()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        SpyLogger.onWindowFocus(hasFocus)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        SpyLogger.noteOrientation(newConfig.orientation)
+        SpyLogger.event("SYS", "config_change orientation=${newConfig.orientation} screen=${SpyLogger.currentScreen ?: "?"}")
         root.post { applyInsets() }
     }
 
