@@ -22,17 +22,22 @@ object RenderGate {
 
     private var initialized = false
     private var appContext: Context? = null
+    /** Main thread hook so the Activity can restart pulse and weather after screen on. */
+    var onScreenStateChanged: (() -> Unit)? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn = false
+                    runCatching { BpmPulse.stop() }
                     runCatching { GlassMotion.onScreenStateChanged() }
+                    runCatching { onScreenStateChanged?.invoke() }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
                     runCatching { GlassMotion.onScreenStateChanged() }
+                    runCatching { onScreenStateChanged?.invoke() }
                 }
             }
         }

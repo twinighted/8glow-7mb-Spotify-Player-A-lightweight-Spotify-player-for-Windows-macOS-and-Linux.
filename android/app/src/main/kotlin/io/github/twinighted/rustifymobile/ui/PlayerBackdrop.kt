@@ -60,7 +60,7 @@ class PlayerBackdropView(context: Context) : View(context) {
             insaneAnimator?.cancel()
             insaneAnimator = null
             insaneT = 0f
-            invalidate()
+            if (RenderGate.foreground) invalidate()
         }
     }
 
@@ -161,7 +161,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         } else {
             applyPalette(null, accentColor, animate = false)
         }
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     /** Palette colour transitions run only while audio is playing and the player is visible. */
@@ -170,7 +170,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         playing = value
         if (!value) {
             // Pause cancels any running palette transition so nothing ticks while paused.
-            wash.stop { rebuild() }
+            wash.stop { if (RenderGate.foreground) rebuild() }
             idleAnimator?.cancel()
             idleAnimator = null
         }
@@ -188,7 +188,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         fadeShader = null
         sweepShader = null
         bandShader = null
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     /** Dims the wash slightly while paused when AMOLED idle is on; animates once then rests. */
@@ -250,7 +250,7 @@ class PlayerBackdropView(context: Context) : View(context) {
         ImageLoader.get(nextUrl, px) { bmp ->
             if (url == nextUrl && requestedPx == px) {
                 bitmap = bmp
-                invalidate()
+                if (RenderGate.foreground) invalidate()
             }
         }
     }

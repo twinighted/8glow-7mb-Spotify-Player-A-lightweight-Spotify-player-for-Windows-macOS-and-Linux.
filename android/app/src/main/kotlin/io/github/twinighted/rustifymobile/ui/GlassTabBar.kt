@@ -10,8 +10,6 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
@@ -26,7 +24,7 @@ import io.github.twinighted.rustifymobile.core.BeatHaptic
  * Hold or drag: one clean bubble follows the finger and glides to the selected tab.
  * No snapshot blur is captured while dragging.
  */
-class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface {
+class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, GlassSurface, PulseDirtyTarget {
     private val allLabels = arrayOf("Home", "Search", "Library", "Settings")
     private val allIcons = arrayOf("home", "search", "library", "settings")
     /** Screen indices shown, in order: 0 Home, 1 Search, 2 Library, 3 Settings (always on). */
@@ -45,24 +43,25 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     var accent: Int = Ui.WHITE
     var onSelect: ((Int) -> Unit)? = null
     var bottomInsetPx: Int = 0
-    /** Optional half-size capture of the strip behind this bar, used only when tab strip blur is on. */
-    var snapshotProvider: ((Int, Int, Int) -> Bitmap?)? = null
+    /** Shared capture of the strip behind this bar: (w, h, left, top) in window pixels. */
+    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
 
     private var stripSnapshot: Bitmap? = null
     private var stripSnapshotDirty = true
     private var stripSnapshotPending = false
     private val loc = IntArray(2)
-    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val blurNode = RenderNode("tabStripBlur")
-    private var blurRadiusPx = -1f
-    private var blurEffect: RenderEffect? = null
+    private val lens = LiquidGlassLens()
+    private var softBitmap: Bitmap? = null
+    private var softSource: Bitmap? = null
+    private var softDirty = true
+    private var softStrength = -1f
     private val stripRefresh = Runnable {
         stripSnapshotPending = false
         stripSnapshotDirty = true
         invalidate()
     }
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        if (!AppState.settings.tabStripBlur || AppState.settings.tabBlurStrength <= 0.001f || stripSnapshotPending) return@OnScrollChangedListener
+        if (stripSnapshotPending) return@OnScrollChangedListener
         if (!RenderGate.effectsAllowed(this@GlassTabBar)) return@OnScrollChangedListener
         stripSnapshotPending = true
         postDelayed(stripRefresh, 140L)
@@ -81,7 +80,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
     private val barRect = RectF()
     private val bubbleRect = RectF()
-    private val blurRect = RectF()
 
     private var bubbleCenterX = Float.NaN
     private var bubbleTargetX = Float.NaN
@@ -437,12 +435,12 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                     floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                 )
             } else {
-                val topAlpha = (0.16f + glass * 0.95f).coerceIn(0.12f, 0.68f)
+                val topAlpha = (0.14f + glass * 0.34f).coerceIn(0.10f, 0.40f)
                 bodyShader = LinearGradient(
                     0f, barRect.top, 0f, barRect.bottom,
                     intArrayOf(
                         Ui.withAlpha(Ui.mix(Color.WHITE, accent, 0.18f), topAlpha),
-                        Ui.withAlpha(Ui.mix(Ui.darken(accent, 0.6f), Color.BLACK, 0.35f), topAlpha * 0.82f)
+                        Ui.withAlpha(Ui.mix(Ui.lighten(accent, 0.25f), Color.WHITE, 0.10f), topAlpha * 0.72f)
                     ),
                     null, Shader.TileMode.CLAMP
                 )
@@ -464,50 +462,63 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             clipPath.reset()
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
         }
-        // Optional strip blur: draw only the cached blurred bottom strip, clipped to the bar.
-        // The blur radius is capped, set by the strength slider, and skipped when the
-        // app is in the background, the screen is off or the bar is hidden.
+        // Liquid glass lens uses the cached bottom strip capture. Optional blur is
+        // a tiny cached downsample, and both stop when the app is not on screen.
         val fxAllowed = RenderGate.effectsAllowed(this)
         val blurStrength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
-        val stripBlur = AppState.settings.tabStripBlur && fxAllowed && blurStrength > 0.001f
-        if (!stripBlur) {
-            stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
+        val stripBlur = AppState.settings.tabStripBlur && blurStrength > 0.001f
+        if (!fxAllowed) {
+            // The provider owns the reused capture bitmap, so only drop our reference.
             stripSnapshot = null
+            softBitmap?.let { if (!it.isRecycled) it.recycle() }
+            softBitmap = null
+            softSource = null
             stripSnapshotDirty = true
-            blurRadiusPx = -1f
-            blurEffect = null
-        } else {
-            if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true) && stripSnapshotProvider()) {
+            softDirty = true
+        }
+        if (fxAllowed) {
+            if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true) && snapshotProvider != null) {
+                getLocationInWindow(loc)
+                val bw = barRect.width().toInt().coerceAtLeast(1)
+                val bh = barRect.height().toInt().coerceAtLeast(1)
+                val fresh = runCatching {
+                    snapshotProvider?.invoke(bw, bh, loc[0] + barRect.left.toInt(), loc[1] + barRect.top.toInt())
+                }.getOrNull()
                 stripSnapshotDirty = false
-            }
-            val radiusPx = (blurStrength * MAX_TAB_BLUR_DP * dm).coerceAtMost(MAX_TAB_BLUR_DP * dm).coerceAtLeast(0.5f)
-            if (blurRadiusPx != radiusPx) {
-                blurRadiusPx = radiusPx
-                blurEffect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+                if (fresh != null) {
+                    stripSnapshot = fresh
+                    softDirty = true
+                }
             }
             val snap = stripSnapshot
             if (snap != null && !snap.isRecycled) {
-                val saveBlur = canvas.save()
+                // Optional strip blur: one tiny cached downsample of the captured
+                // strip (no RenderEffect, no full-size offscreen layer). The liquid
+                // lens then bends that result, so blur and refraction run together.
+                var source = snap
+                if (stripBlur) {
+                    if (softDirty || softSource !== snap || softStrength != blurStrength || softBitmap?.isRecycled == true) {
+                        softDirty = false
+                        softSource = snap
+                        softStrength = blurStrength
+                        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        val div = 1f + 6f * blurStrength
+                        val tw = maxOf(8, (snap.width / div).toInt())
+                        val th = maxOf(4, (snap.height / div).toInt())
+                        softBitmap = runCatching { Bitmap.createScaledBitmap(snap, tw, th, true) }.getOrNull()
+                    }
+                    softBitmap?.takeIf { !it.isRecycled }?.let { source = it }
+                }
+                val saveLens = canvas.save()
                 canvas.clipPath(clipPath)
-                blurPaint.alpha = 255
-                blurRect.set(0f, 0f, width.toFloat(), height.toFloat())
-                // RenderEffect runs on a small RenderNode, so the blur is capped and
-                // only the strip is blurred, never the rest of the screen.
-                val drewBlur = runCatching {
-                    blurNode.setRenderEffect(blurEffect)
-                    val rec = blurNode.beginRecording(width, height)
-                    rec.drawBitmap(snap, null, blurRect, blurPaint)
-                    blurNode.endRecording()
-                    canvas.drawRenderNode(blurNode)
-                    true
-                }.getOrDefault(false)
-                if (!drewBlur) canvas.drawBitmap(snap, null, blurRect, blurPaint)
-                canvas.restoreToCount(saveBlur)
+                lens.draw(canvas, barRect, r, source, 16f * dm, 18f * dm)
+                canvas.restoreToCount(saveLens)
+            } else {
+                fill.shader = bodyShader
+                canvas.drawRoundRect(barRect, r, r, fill)
+                fill.shader = null
             }
         }
-        fill.shader = bodyShader
-        canvas.drawRoundRect(barRect, r, r, fill)
-        fill.shader = null
         if (fxAllowed && (pulse > 0.01f || strong)) {
             glowPaint.color = Ui.withAlpha(if (pulse > 0.001f) pulseCol else accent, (0.10f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.24f))
             val grow = (1.5f + 1.0f * pulse) * dm
@@ -787,17 +798,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         invalidate()
     }
 
-    private fun stripSnapshotProvider(): Boolean {
-        val provider = snapshotProvider ?: return false
-        if (!RenderGate.effectsAllowed(this)) return false
-        if (width <= 0 || height <= 0 || !isShown || windowVisibility != View.VISIBLE) return false
-        getLocationInWindow(loc)
-        val bmp = runCatching { provider(width, height, loc[1]) }.getOrNull() ?: return false
-        stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
-        stripSnapshot = bmp
-        return true
-    }
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this) {
@@ -816,9 +816,28 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         if (visibility != View.VISIBLE) cancelOneShotAnimators() else stripSnapshotDirty = true
     }
 
+    /** Marks the strip behind the dock for one fresh capture (tab switch, song change). */
+    fun invalidateSnapshot() {
+        stripSnapshotDirty = true
+        if (RenderGate.foreground) invalidate()
+    }
+
     override fun onMotionStopped() {
+        removeCallbacks(stripRefresh)
+        stripSnapshotPending = false
         cancelOneShotAnimators()
-        invalidate()
+        if (RenderGate.foreground) invalidate()
+    }
+
+    /** The beat pulse changes only the dock bar rim and bubble glow. */
+    override fun pulseDirtyRect(out: android.graphics.Rect): Boolean {
+        if (width <= 0 || height <= 0) return false
+        updateBarRect()
+        val pad = (8f * dm).toInt()
+        val top = maxOf(0, barRect.top.toInt() - pad)
+        val bottom = minOf(height, barRect.bottom.toInt() + pad)
+        out.set(0, top, width, bottom)
+        return bottom > top
     }
 
     /** The dock idle frame only changes while breathing or bubble sheen is enabled. */

@@ -10,7 +10,7 @@ if [ ! -x "$JAVAC" ]; then JAVAC=javac; JAVA=java; fi
 "$JAVAC" -d "$OUT" "$ROOT/scripts/host/MainThreadHostTest.java" "$ROOT/scripts/host/PlayingHostBench.java"
 echo "== Main-thread 100 ms test =="
 "$JAVA" -cp "$OUT" MainThreadHostTest
-echo "== Playing host harness (before 0.2.9.10 rates) =="
-"$JAVA" -cp "$OUT" PlayingHostBench before 60
-echo "== Playing host harness (after 0.2.9.11 rates) =="
-"$JAVA" -cp "$OUT" PlayingHostBench after 60
+for mode in old capped foreground background minimized; do
+  echo "== Playing host harness ($mode) =="
+  "$JAVA" -cp "$OUT" PlayingHostBench "$mode" 20
+done

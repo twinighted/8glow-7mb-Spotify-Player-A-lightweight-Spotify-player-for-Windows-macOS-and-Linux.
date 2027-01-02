@@ -56,7 +56,7 @@ class SongBackgroundView(context: Context) : View(context) {
 
     private fun rebuild() {
         base = null
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     fun setIdle(isIdle: Boolean, animate: Boolean) {

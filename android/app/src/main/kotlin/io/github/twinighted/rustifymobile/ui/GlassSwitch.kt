@@ -154,7 +154,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         animator?.cancel()
         animator = null
         knobT = if (checked) 1f else 0f
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     override fun onAttachedToWindow() {

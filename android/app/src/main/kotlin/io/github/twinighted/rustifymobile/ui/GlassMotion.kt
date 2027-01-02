@@ -27,7 +27,6 @@ object GlassMotion {
     private var playing = false
     private var posted = false
     private var lastFrameNs = 0L
-    private var lastTickNs = 0L
 
     /** Seconds on the shared animation clock, scaled by the speed setting. */
     @Volatile
@@ -54,11 +53,9 @@ object GlassMotion {
                 if (dt > 0f && dt < 0.25f) timeSec += dt * speed()
             }
             lastFrameNs = frameTimeNanos
-            // About 30 updates per second: smooth glass shimmer at half the redraw cost.
-            if (lastTickNs == 0L || frameTimeNanos - lastTickNs >= TICK_NS) {
-                lastTickNs = frameTimeNanos
-                invalidateTargets()
-            }
+            // Full display refresh rate (120 Hz on a 120 Hz screen). Idle targets
+            // that are off screen are skipped inside invalidateTargets().
+            invalidateTargets()
             choreographer.postFrameCallback(this)
         }
     }
@@ -105,7 +102,6 @@ object GlassMotion {
             if (!posted) {
                 posted = true
                 lastFrameNs = 0L
-                lastTickNs = 0L
                 choreographer.postFrameCallback(frame)
             }
         } else if (posted) {
@@ -150,7 +146,4 @@ object GlassMotion {
     /** Scales a base duration by the speed setting (2x speed = half duration). */
     fun duration(ms: Long): Long = (ms / speed()).toLong().coerceAtLeast(16L)
 
-    // 64 ms = about 16 updates per second. Slow sheen and breathing look the same
-    // and halve the redraw work while music plays.
-    private const val TICK_NS = 64_000_000L
 }

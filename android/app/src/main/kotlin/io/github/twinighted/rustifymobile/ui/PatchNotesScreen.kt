@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.11 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.12 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.12",
+            summary = "Full-rate glass and heavy culling: effects, pulses, weather and glass motion run at the full display refresh rate while the app is on screen, every effect stops when the app is not on screen, the mini player and dock use true liquid glass that bends the content behind them, and playing CPU and memory work are cut. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The 60 fps cap is gone, so pulses, weather and glass motion run at 120 Hz on a 120 Hz screen. The mini player and the dock now bend and magnify the page behind them like a glass lens, with a thin bright rim, a soft top highlight and no dark slab fill. The hard dark band above the mini player is removed and page rows scroll right up to and under the glass. The white rim outlines, the dock glow rim, the fog, rain and glass effects all stay on."),
+                m("stability", 98, "When the app goes to the background, another app covers it or the screen turns off, every render clock, frame callback, animator, effect layer, glass capture and wakeup stops, so the app draws no frames while minimized and audio keeps playing. On return there is no splash and no shader warm-up, and the beat pulse rejoins the song position and beat map. Output change pause, the silent-playback watchdog, TikTok focus, the settings load fix, double tap like and the removed Quick startup all stay as they were."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads, output handling or profiles. The app version is 0.2.9.12 with versionCode 20912."),
+                m("performance", 97, "Off-screen pulse targets now redraw only their small rim area instead of the whole view, and off-screen weather and glass work is skipped. Frosted cards and the dock strip reuse one small half-size capture and draw it with bilinear filtering instead of a RenderEffect RenderNode, which removes the large GPU scratch work behind long frames. Backdrop captures use the lighter RGB_565 format, the mini player text no longer builds a full layer every frame, and the glass lens reuses one shader, paint, path and matrix. A host harness reports foreground, background and minimized numbers as a model only; real phone frame times and memory still need a phone check.")
+            ),
+            knownIssues = listOf(
+                "Liquid glass refraction, the removed scroll band, 120 Hz smoothness, quick resume, background zero-draw behavior, CPU and memory need a check on a real phone. The host harness cannot run the Android UI, RenderThread, SurfaceFlinger or GPU."
+            )
+        ),
         Release(
             version = "0.2.9.11",
             summary = "Output change pause and playing power fix: every audio output change now pauses the song, the app never resumes on the new output by itself, playing effects draw at about 60 fps on 120 Hz screens, and the host checks now include a 100 ms main-thread test and a playing CPU and memory harness. Clean edition only.",

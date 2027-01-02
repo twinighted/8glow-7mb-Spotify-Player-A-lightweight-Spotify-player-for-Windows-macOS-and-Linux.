@@ -34,6 +34,12 @@ import kotlin.math.pow
  * Tempos from 40 to 600 BPM are supported. Everything stops when playback stops,
  * the screen is off or the app is hidden, and the value is exactly zero while idle.
  */
+/** A view that knows the small area changed by the beat pulse, for dirty-rect redraws. */
+interface PulseDirtyTarget {
+    /** Fills [out] with the dirty rectangle in view coordinates. Returns false for a full redraw. */
+    fun pulseDirtyRect(out: android.graphics.Rect): Boolean
+}
+
 object BpmPulse {
     private val targets = WeakHashMap<View, () -> Boolean>()
     private val levelTargets = WeakHashMap<View, () -> Boolean>()
@@ -41,6 +47,16 @@ object BpmPulse {
     private val alwaysOn: () -> Boolean = { true }
     private val textTargets = WeakHashMap<View, Boolean>()
     private val visibleRects = android.graphics.Rect()
+    private val dirtyRect = android.graphics.Rect()
+
+    private fun redraw(v: View) {
+        val partial = v as? PulseDirtyTarget
+        if (partial != null && partial.pulseDirtyRect(dirtyRect) && !dirtyRect.isEmpty) {
+            v.invalidate(dirtyRect.left, dirtyRect.top, dirtyRect.right, dirtyRect.bottom)
+        } else {
+            v.invalidate()
+        }
+    }
 
     private var active = false
     private var anchorBpm = 0f
@@ -118,22 +134,21 @@ object BpmPulse {
     /** One accessor for the pulse/glow colour: the soft palette colour, or the given accent fallback. */
     fun pulseColor(fallback: Int): Int = if (glowColor != 0) glowColor else fallback
 
-    private var lastFrameNs = 0L
-
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!active) {
                 posted = false
                 return
             }
-            // Pulse, glow and level redraws run at about 60 fps on 120 Hz screens.
-            // The beat value changes slowly, so the look stays the same with half
-            // the frame work.
-            if (lastFrameNs != 0L && frameTimeNanos - lastFrameNs < 15_000_000L) {
-                choreographer.postFrameCallback(this)
+            // Stop at once if the app is hidden or the screen turns off before
+            // onPause arrives. No pulse math, haptics or frame callbacks after this.
+            if (!RenderGate.foreground || !RenderGate.screenOn) {
+                posted = false
+                active = false
+                isRunning = false
                 return
             }
-            lastFrameNs = frameTimeNanos
+            // Full display refresh rate (120 Hz on a 120 Hz screen). No 60 fps cap.
             val position = provider?.invoke() ?: 0L
             val s = AppState.settings
             val visual = s.animations && s.bpmPulse
@@ -570,9 +585,13 @@ object BpmPulse {
             posted = false
             choreographer.removeFrameCallback(frame)
         }
-        invalidateTargets(forceAll = true)
-        invalidateLevelTargets()
-        invalidateGlowTargets(forceAll = true)
+        // When the app is paused or hidden, clear the values without dirtying any
+        // view, so the background window draws zero frames.
+        if (RenderGate.foreground && RenderGate.screenOn) {
+            invalidateTargets(forceAll = true)
+            invalidateLevelTargets()
+            invalidateGlowTargets(forceAll = true)
+        }
     }
 
     private fun invalidateGlowTargets(forceAll: Boolean = false) {
@@ -580,7 +599,7 @@ object BpmPulse {
             for ((v, gate) in glowTargets) {
                 if (!forceAll && !gate()) continue
                 if (!forceAll && !RenderGate.canAnimate(v)) continue
-                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) redraw(v)
             }
         }
     }
@@ -590,7 +609,7 @@ object BpmPulse {
             for ((v, gate) in levelTargets) {
                 if (!gate()) continue
                 if (!RenderGate.canAnimate(v)) continue
-                if (v.isAttachedToWindow && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                if (v.isAttachedToWindow && v.getGlobalVisibleRect(visibleRects)) redraw(v)
             }
         }
     }
@@ -600,14 +619,14 @@ object BpmPulse {
             for ((v, gate) in targets) {
                 if (!forceAll && !gate()) continue
                 if (!forceAll && !RenderGate.canAnimate(v)) continue
-                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) redraw(v)
             }
         }
         if (AppState.settings.animations && AppState.settings.pulseAllText) {
             synchronized(textTargets) {
                 for (v in textTargets.keys) {
                     if (!forceAll && !RenderGate.canAnimate(v)) continue
-                    if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                    if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) redraw(v)
                 }
             }
         }

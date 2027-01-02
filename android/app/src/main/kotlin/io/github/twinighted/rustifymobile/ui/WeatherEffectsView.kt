@@ -1,8 +1,6 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.content.Context
-import android.os.PowerManager
-import android.os.SystemClock
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -179,7 +177,8 @@ class WeatherEffectsView(context: Context) : View(context) {
             field = value
             if (value) stopFrames() else syncFrames()
             if (value) lastFrameNs = 0L
-            invalidate()
+            // Do not dirty the view while the app is going to the background.
+            if (!value || RenderGate.foreground) invalidate()
         }
 
     private val dm = resources.displayMetrics.density
@@ -187,9 +186,6 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val loc = IntArray(2)
     private var posted = false
     private var lastFrameNs = 0L
-    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-    private var saveMode = false
-    private var saveModeCheckedAt = 0L
     private var elapsed = 0f
     private var rnd = Random(7L)
     private var fieldType = ""
@@ -276,6 +272,11 @@ class WeatherEffectsView(context: Context) : View(context) {
         if (visibility != VISIBLE) stopFrames() else syncFrames()
     }
 
+    /** Restarts or stops this layer when the screen turns on or off. */
+    fun onScreenStateChanged() {
+        if (isActiveNow()) syncFrames() else stopFrames()
+    }
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) syncFrames() else stopFrames()
@@ -339,20 +340,8 @@ class WeatherEffectsView(context: Context) : View(context) {
             if (lastFrameNs == 0L) {
                 lastFrameNs = frameTimeNanos
             }
-            // Battery saver: draw and update at about 30 fps instead of every display frame.
-            val wall = SystemClock.elapsedRealtime()
-            if (wall - saveModeCheckedAt >= 1000L) {
-                saveModeCheckedAt = wall
-                saveMode = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
-            }
+            // Full display refresh rate (120 Hz on a 120 Hz screen).
             val since = frameTimeNanos - lastFrameNs
-            // Slow effects run at about 60 fps on 120 Hz screens: half the draw
-            // work with the same visible motion. Battery saver stays at 30 fps.
-            val minStep = if (saveMode) 26_000_000L else 15_000_000L
-            if (since > 0L && since < minStep) {
-                choreographer.postFrameCallback(this)
-                return
-            }
             val dt = (since / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
             lastFrameNs = frameTimeNanos
             if (dt > 0f) {

@@ -35,7 +35,8 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
  * cover art overlay. MainActivity sets [thumbHidden] and [morphProgress] so the
  * glass pill forms around the arriving art instead of popping in.
  */
-class MiniPlayerBar(context: Context) : View(context) {
+class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
+    private val lens = LiquidGlassLens()
     var onOpen: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
@@ -59,8 +60,8 @@ class MiniPlayerBar(context: Context) : View(context) {
     private var lastBodyTapX = 0f
     private var lastBodyTapY = 0f
 
-    /** Captures the page strip behind the pill: (width, height, topInRootPx) -> bitmap. */
-    var snapshotProvider: ((Int, Int, Int) -> Bitmap?)? = null
+    /** Shared capture of the page behind the pill: (w, h, left, top) in window pixels. */
+    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
 
     var accent: Int = Color.WHITE
         private set
@@ -68,7 +69,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
-                invalidate()
+                if (RenderGate.foreground) invalidate()
             }
         }
     var morphProgress: Float = 1f
@@ -76,7 +77,7 @@ class MiniPlayerBar(context: Context) : View(context) {
             val v = value.coerceIn(0f, 1f)
             if (field != v) {
                 field = v
-                invalidate()
+                if (RenderGate.foreground) invalidate()
             }
         }
 
@@ -109,15 +110,8 @@ class MiniPlayerBar(context: Context) : View(context) {
     private val clip = Path()
     private val matrix = Matrix()
     private val loc = IntArray(2)
-    private var fillPillShader: LinearGradient? = null
     private var sheenPillShader: LinearGradient? = null
     private var thumbShader: LinearGradient? = null
-    private var cachedFillL = Float.NaN
-    private var cachedFillT = Float.NaN
-    private var cachedFillR = Float.NaN
-    private var cachedFillB = Float.NaN
-    private var cachedFillGlass = -1f
-    private var cachedFillClear = false
     private var cachedSheenL = Float.NaN
     private var cachedSheenT = Float.NaN
     private var cachedSheenB = Float.NaN
@@ -139,7 +133,6 @@ class MiniPlayerBar(context: Context) : View(context) {
     private var requestedUrl: String = ""
     private var snapshot: Bitmap? = null
     private var snapshotTried: Boolean = false
-    private var softBitmap: Bitmap? = null
     private var pressed: Boolean = false
     private var downZone: Int = 0
 
@@ -197,12 +190,10 @@ class MiniPlayerBar(context: Context) : View(context) {
 
     /** Drops the cached blurred backdrop when the page behind changes. */
     fun invalidateSnapshot() {
-        snapshot?.let { if (!it.isRecycled) it.recycle() }
+        // The provider owns the reused capture bitmap, so only drop our reference.
         snapshot = null
-        softBitmap?.let { if (!it.isRecycled) it.recycle() }
-        softBitmap = null
         snapshotTried = false
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     /** Thumb rectangle in window coordinates; used as the full-player cover morph target. */
@@ -300,65 +291,39 @@ class MiniPlayerBar(context: Context) : View(context) {
             canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
         }
 
-        // 2) Blurred live backdrop clipped to the pill.
-        var save = canvas.save()
+        // 2) True liquid glass: the cached backdrop behind the pill is bent and
+        // magnified through a rounded lens. No dark slab fill, no RenderEffect.
+        val save = canvas.save()
         clip.reset()
         clip.addRoundRect(drawPill, r, r, Path.Direction.CW)
         canvas.clipPath(clip)
         if (fxAllowed && !snapshotTried) {
             snapshotTried = true
             getLocationInWindow(loc)
-            snapshot = runCatching { snapshotProvider?.invoke(width, height, loc[1]) }.getOrNull()
-            softBitmap?.let { if (!it.isRecycled) it.recycle() }
-            softBitmap = null
+            val pw = drawPill.width().toInt().coerceAtLeast(1)
+            val ph = drawPill.height().toInt().coerceAtLeast(1)
+            snapshot = runCatching {
+                snapshotProvider?.invoke(pw, ph, loc[0] + drawPill.left.toInt(), loc[1] + drawPill.top.toInt())
+            }.getOrNull()
         }
         val bmp = snapshot
         if (fxAllowed && bmp != null && !bmp.isRecycled) {
-            // Cheap cached frosted backdrop: one tiny bilinear downsample drawn back
-            // through the rounded clip. No RenderNode or RenderEffect, so beating
-            // redraws never glitch the pill shape.
-            val soft = softBitmap ?: runCatching {
-                Bitmap.createScaledBitmap(bmp, maxOf(2, width / 22), maxOf(2, height / 22), true)
-            }.getOrNull()?.also { softBitmap = it }
-            if (soft != null && !soft.isRecycled) {
-                matrix.reset()
-                matrix.setScale(width / soft.width.toFloat(), height / soft.height.toFloat())
-                shaderFill(soft, matrix)
-                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
-                fill.shader = null
-            }
+            lens.draw(canvas, drawPill, r, bmp, 14f * dm, 16f * dm)
+        } else {
+            // Fallback with no capture: a thin clear white glass tint, never a dark slab.
+            fill.shader = null
+            fill.color = Color.argb(18, 255, 255, 255)
+            canvas.drawRoundRect(drawPill, r, r, fill)
         }
-
-        // 3) Neutral frosted glass fill (never green; song colour only as the glow/thumb/progress).
-        val topAlpha = if (s.transparentGlass) (0.10f + glass * 0.34f).coerceIn(0.08f, 0.42f)
-        else (0.30f + glass * 0.55f).coerceIn(0.22f, 0.66f)
-        if (fillPillShader == null || cachedFillL != drawPill.left || cachedFillT != drawPill.top ||
-            cachedFillR != drawPill.right || cachedFillB != drawPill.bottom ||
-            cachedFillGlass != glass || cachedFillClear != s.transparentGlass) {
-            cachedFillL = drawPill.left; cachedFillT = drawPill.top; cachedFillR = drawPill.right; cachedFillB = drawPill.bottom
-            cachedFillGlass = glass; cachedFillClear = s.transparentGlass
-            fillPillShader = LinearGradient(
-                drawPill.left, drawPill.top, drawPill.right, drawPill.bottom,
-                intArrayOf(
-                    Ui.withAlpha(Color.WHITE, topAlpha),
-                    Ui.withAlpha(Color.BLACK, (0.26f + glass * 0.22f).coerceIn(0.20f, 0.46f))
-                ),
-                null, Shader.TileMode.CLAMP
-            )
-        }
+        // Thin soft highlight along the top of the lens.
         if (sheenPillShader == null || cachedSheenL != drawPill.left || cachedSheenT != drawPill.top || cachedSheenB != drawPill.bottom) {
             cachedSheenL = drawPill.left; cachedSheenT = drawPill.top; cachedSheenB = drawPill.bottom
             sheenPillShader = LinearGradient(
                 drawPill.left, drawPill.top, drawPill.left, drawPill.top + drawPill.height() * 0.5f,
-                intArrayOf(Ui.withAlpha(Color.WHITE, 0.18f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
+                intArrayOf(Ui.withAlpha(Color.WHITE, 0.16f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
                 null, Shader.TileMode.CLAMP
             )
         }
-        fill.shader = fillPillShader
-        fill.alpha = 255
-        canvas.drawRoundRect(drawPill, r, r, fill)
-        fill.shader = null
-        fill.alpha = 255
         sheen.shader = sheenPillShader
         canvas.drawRoundRect(drawPill, r, r, sheen)
         sheen.shader = null
@@ -422,7 +387,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         run {
             // Draw text and controls over the full pill bounds so the cover and
             // play/next buttons stay visible while the pill grows around the art.
-            val saveContent = canvas.saveLayerAlpha(pill.left, pill.top, pill.right, pill.bottom, 255)
+            val saveContent = canvas.save()
             val textLeft = thumb.right + 10f * dm
             val textRight = playZone.left - 6f * dm
             val maxW = (textRight - textLeft).coerceAtLeast(10f)
@@ -480,12 +445,6 @@ class MiniPlayerBar(context: Context) : View(context) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
             canvas.drawRoundRect(drawPill, r, r, fill)
         }
-    }
-
-    private fun shaderFill(bmp: Bitmap, m: Matrix) {
-        val sh = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        sh.setLocalMatrix(m)
-        fill.shader = sh
     }
 
     private fun zoneAt(x: Float, y: Float): Int {
@@ -607,6 +566,23 @@ class MiniPlayerBar(context: Context) : View(context) {
         return true
     }
 
+    /** The beat pulse changes only the pill glow, thumb rim and title tint. */
+    override fun pulseDirtyRect(out: android.graphics.Rect): Boolean {
+        if (width <= 0 || height <= 0) return false
+        computeRects()
+        val pad = (8f * dm).toInt()
+        out.set(0, 0, width, height)
+        return true
+    }
+
+    /** Stops pending tap and flash callbacks while the app is not on screen. */
+    fun onHostPaused() {
+        pendingOpen?.let { tapHandler.removeCallbacks(it) }
+        pendingOpen = null
+        tapHandler.removeCallbacks(clearLikeFlash)
+        likeFlashLiked = null
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this) { AppState.settings.pulseAllText || AppState.settings.pulseThumbnail || AppState.settings.vfxBassRim }
@@ -620,10 +596,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         BpmPulse.unregister(this)
         BpmPulse.unregisterGlow(this)
         EffectSurfaces.unregister(this)
-        snapshot?.let { if (!it.isRecycled) it.recycle() }
         snapshot = null
-        softBitmap?.let { if (!it.isRecycled) it.recycle() }
-        softBitmap = null
         super.onDetachedFromWindow()
     }
 }

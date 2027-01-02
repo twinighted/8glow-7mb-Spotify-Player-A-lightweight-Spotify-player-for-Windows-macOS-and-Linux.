@@ -57,7 +57,7 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
             accent = color
             bodyShader = null
             rimShader = null
-            invalidate()
+            if (RenderGate.foreground) invalidate()
         }
     }
 
@@ -66,19 +66,19 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         name = displayName
         contentDescription = if (displayName.isBlank()) "Account and profile" else "Account: $displayName"
         if (newUrl == url) {
-            invalidate()
+            if (RenderGate.foreground) invalidate()
             return
         }
         url = newUrl
         bitmap = null
         bitmapShader = null
-        invalidate()
+        if (RenderGate.foreground) invalidate()
         if (newUrl.isEmpty()) return
         ImageLoader.get(newUrl, 128) { bmp ->
             if (url == newUrl) {
                 bitmap = bmp
                 bitmapShader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
-                invalidate()
+                if (RenderGate.foreground) invalidate()
             }
         }
     }
@@ -174,7 +174,7 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
     }
 
     override fun onMotionStopped() {
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     override fun onAttachedToWindow() {

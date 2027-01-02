@@ -8,8 +8,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.SystemClock
 import io.github.twinighted.rustifymobile.core.AppState
@@ -51,10 +49,8 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     private var cachedSheetH = 0
     private val loc = IntArray(2)
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val blurNode = RenderNode("glassCardBlur")
     private val clipPath = Path()
-    private var blurEffect: RenderEffect? = null
-    private var blurRadiusPx = -1f
+    private val fullRect = RectF()
 
     init {
         setWillNotDraw(false)
@@ -76,33 +72,21 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         if (!RenderGate.effectsAllowed(this)) return
         val strength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
         if (strength <= 0.001f) return
-        val bmp = GlassBackdrop.snapshot(SystemClock.uptimeMillis()) ?: return
-        if (bmp.isRecycled) return
-        val radiusPx = (strength * 14f * dm).coerceAtLeast(0.5f)
-        if (blurRadiusPx != radiusPx) {
-            blurRadiusPx = radiusPx
-            blurEffect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-        }
+        val now = SystemClock.uptimeMillis()
+        val base = GlassBackdrop.snapshot(now) ?: return
+        if (base.isRecycled) return
+        // One shared small softened copy for every card, cached per backdrop and
+        // strength. Stronger slider = smaller downsample = softer blur.
+        val soft = GlassBackdrop.softSnapshot(now, strength) ?: base
         getLocationInWindow(loc)
         clipPath.reset()
         clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
         val save = canvas.save()
         canvas.clipPath(clipPath)
+        fullRect.set(0f, 0f, base.width * 2f, base.height * 2f)
         blurPaint.alpha = 255
-        val full = RectF(0f, 0f, bmp.width * 2f, bmp.height * 2f)
-        val drew = runCatching {
-            blurNode.setRenderEffect(blurEffect)
-            val rec = blurNode.beginRecording(width, height)
-            rec.translate(-loc[0].toFloat(), -loc[1].toFloat())
-            rec.drawBitmap(bmp, null, full, blurPaint)
-            blurNode.endRecording()
-            canvas.drawRenderNode(blurNode)
-            true
-        }.getOrDefault(false)
-        if (!drew) {
-            canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
-            canvas.drawBitmap(bmp, null, full, blurPaint)
-        }
+        canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
+        canvas.drawBitmap(soft, null, fullRect, blurPaint)
         canvas.restoreToCount(save)
     }
 
@@ -239,6 +223,26 @@ object GlassBackdrop {
         }
     }
 
+    private var softBitmap: Bitmap? = null
+    private var softGeneration = -1L
+    private var softStrength = -1f
+    private var generation = 0L
+
+    @Synchronized
+    fun softSnapshot(now: Long, strength: Float): Bitmap? {
+        val base = snapshot(now) ?: return null
+        if (base.isRecycled) return null
+        if (softGeneration == generation && softStrength == strength && softBitmap?.isRecycled == false) return softBitmap
+        softGeneration = generation
+        softStrength = strength
+        softBitmap?.let { if (!it.isRecycled) it.recycle() }
+        val div = 1f + 9f * strength
+        val tw = maxOf(8, (base.width / div).toInt())
+        val th = maxOf(4, (base.height / div).toInt())
+        softBitmap = runCatching { Bitmap.createScaledBitmap(base, tw, th, true) }.getOrNull()
+        return softBitmap ?: base
+    }
+
     @Synchronized
     fun snapshot(now: Long): Bitmap? {
         val cur = cached
@@ -251,6 +255,7 @@ object GlassBackdrop {
         cur?.let { if (it !== fresh && !it.isRecycled) it.recycle() }
         cached = fresh
         cachedAt = now
+        generation++
         return fresh
     }
 }

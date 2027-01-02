@@ -685,7 +685,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun onMotionStopped() {
         cancelAnimators()
-        invalidate()
+        if (RenderGate.foreground) invalidate()
     }
 
     private fun cancelAnimators() {

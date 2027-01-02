@@ -213,6 +213,7 @@ class SplashView(context: Context) : View(context) {
     private var finished = false
     private var needsFrames = false
     private var posted = false
+    private var hostVisible = true
     private var onFinished: (() -> Unit)? = null
 
     private val frame = object : Choreographer.FrameCallback {
@@ -270,13 +271,29 @@ class SplashView(context: Context) : View(context) {
     }
 
     private fun postFrame() {
-        if (!needsFrames || posted || finished || !isShown) return
+        if (!needsFrames || posted || finished || !isShown || !hostVisible) return
         posted = true
         choreographer.postFrameCallback(frame)
     }
 
+    /** Stops the intro frame callback while the app is paused or hidden. */
+    fun pause() {
+        hostVisible = false
+        if (posted) {
+            posted = false
+            choreographer.removeFrameCallback(frame)
+        }
+    }
+
+    /** Restarts the intro callback on resume; no shader or bitmap warm-up is needed. */
+    fun resume() {
+        if (hostVisible) return
+        hostVisible = true
+        if (needsFrames) postFrame()
+    }
+
     private fun onFrame() {
-        if (finished) return
+        if (finished || !hostVisible) return
         if (exiting) {
             val exitT = ((System.nanoTime() - exitStartNs) / 1_000_000f / EXIT_MS).coerceIn(0f, 1f)
             if (exitT >= 1f) {

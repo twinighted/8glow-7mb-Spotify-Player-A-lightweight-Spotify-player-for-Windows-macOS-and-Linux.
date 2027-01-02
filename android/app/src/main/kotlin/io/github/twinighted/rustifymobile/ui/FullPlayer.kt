@@ -1758,6 +1758,10 @@ class FullPlayer(
     fun stopMotionForPause() {
         endNextHold()
         nextLongHold = false
+        mainHandler.removeCallbacks(nextHoldStart)
+        mainHandler.removeCallbacks(hideLikeHint)
+        likeHint.visibility = View.GONE
+        removeCallbacks(noticeHide)
         cancelAllMotion()
         hideNotice()
         if (isOpen) {

@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.twinighted.rustifymobile"
         minSdk = 33
         targetSdk = 36
-        versionCode = 20911
-        versionName = "0.2.9.11"
+        versionCode = 20912
+        versionName = "0.2.9.12"
         androidResources {
             localeFilters += listOf("en")
         }
