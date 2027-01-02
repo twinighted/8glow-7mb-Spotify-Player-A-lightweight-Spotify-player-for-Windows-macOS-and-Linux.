@@ -218,11 +218,7 @@ data class Settings(
     val weatherSpeed: Float = 1f,
     val weatherOpacity: Float = 0.85f,
     val weatherIntensity: Float = 0.6f,
-    val weatherWetGlass: Boolean = true,
     val weatherPile: Boolean = true,
-    val weatherLightning: Boolean = true,
-    val weatherSunMoon: Boolean = true,
-    val weatherFog: Boolean = true,
     val weatherSongPetals: Boolean = true,
     /** Second rain design: drops stick to glass buttons and move with them. */
     val rainStyle: String = "classic",

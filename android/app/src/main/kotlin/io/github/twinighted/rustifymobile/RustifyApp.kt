@@ -125,7 +125,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.9.7"
-        const val VERSION_CODE = 20907
+        const val VERSION_NAME = "0.2.9.8"
+        const val VERSION_CODE = 20908
     }
 }

@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.7 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.8 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.8",
+            summary = "Performance and culling pass with a search shader fix: effects keep running while the search bar is active, hidden work is skipped, and unused legacy settings are removed. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "No layout, wording, animation, effect look or haptic change. Opening search no longer hides the weather and shader layers; the keyboard inset no longer pauses them, so effects keep running while typing and while results load. Every other hidden, background, screen-off and no-song pause stays the same."),
+                m("stability", 98, "Every effect, palette wash, weather layer and list keeps the existing hidden, background and screen-off gates. Palette wash now also checks foreground and screen state, and the full player and Wrapped screens build on first open instead of at cold start. No effect look changed."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads or profiles. Legacy unused weather keys are dropped from saved settings; old settings files still load because missing keys fall back to defaults. The app version is 0.2.9.8 with versionCode 20908."),
+                m("performance", 97, "Cold start avoids building the full player and Wrapped views until needed; the full-screen song background skips its offscreen layer at full opacity; palette colour conversion and weather gradients are cached; repeated searches reuse a short result cache; hidden and off-screen work is skipped. Unused legacy settings, an unused redirect constant and an unreferenced Rust reading module are removed.")
+            ),
+            knownIssues = listOf(
+                "Phone frame-cost, cold-start, CPU and RAM readings for 0.2.9.8 still need a phone check; host measurements and build checks are reported separately. The search shader fix and culling gates need a visual check on a phone screen."
+            )
+        ),
         Release(
             version = "0.2.9.7",
             summary = "Soft linear pulse on by default with the old pulse style behind a switch, an optional moving cover-colour glow around the dock, mini player and dock icon outlines, and frosted glass cards on Settings and the player control panel. Clean edition only.",

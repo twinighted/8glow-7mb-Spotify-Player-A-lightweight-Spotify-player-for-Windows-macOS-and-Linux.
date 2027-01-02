@@ -33,7 +33,7 @@ class SongBackgroundView(context: Context) : View(context) {
     private var cachedBase = 0
     private var cachedGlass = -1f
     private var cachedMode = ""
-    private val hsv = FloatArray(3)
+    private val palette = PaletteColorCache()
 
     // Shared animated palette wash state.
     private val wash = PaletteWash()
@@ -105,8 +105,9 @@ class SongBackgroundView(context: Context) : View(context) {
         }
         // Animated overlay strength follows the Glass & overlay transparency value.
         val strength = ((0.42f + glass * 0.62f) * vfx).coerceIn(0.28f, 1f)
-        val dom = if (mode == "insane") saturated(wash.dom, 1.26f) else wash.dom
-        val sec = if (mode == "insane") saturated(wash.sec, 1.26f) else wash.sec
+        palette.update(wash.dom, wash.sec, mode, 1.26f)
+        val dom = palette.dom
+        val sec = palette.sec
         val b = wash.base
         val top = Ui.mix(b, dom, (0.34f * strength).coerceIn(0f, 0.55f))
         val mid = Ui.mix(b, Color.BLACK, 0.28f)
@@ -152,8 +153,11 @@ class SongBackgroundView(context: Context) : View(context) {
         val settings = AppState.settings
         val glass = settings.glassOpacity
         val mode = settings.glassVfxMode
-        val dom = if (mode == "insane") saturated(wash.dom, 1.26f) else wash.dom
-        val sec = if (mode == "insane") saturated(wash.sec, 1.26f) else wash.sec
+        val rawDom = wash.dom
+        val rawSec = wash.sec
+        palette.update(rawDom, rawSec, mode, 1.26f)
+        val dom = palette.dom
+        val sec = palette.sec
         if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedMode != mode) {
             buildShaders(w, h)
         }
@@ -161,7 +165,9 @@ class SongBackgroundView(context: Context) : View(context) {
         val vis = 1f - idleT
         val fxAllowed = RenderGate.effectsAllowed(this)
         if (vis > 0.005f) {
-            val s = canvas.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), (vis * 255f).toInt())
+            // At full opacity draw straight to the canvas: no full-screen offscreen layer.
+            val alpha255 = (vis * 255f).toInt()
+            val layer = if (alpha255 >= 255) 0 else canvas.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), alpha255)
             paint.shader = base
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
             if (fxAllowed) {
@@ -179,10 +185,10 @@ class SongBackgroundView(context: Context) : View(context) {
                 dimVeil.color = Color.argb((((dim - 0.5f) * 2f * 0.62f) * 255f).toInt().coerceIn(0, 180), 0, 0, 0)
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), dimVeil)
             } else if (dim < 0.495f) {
-                dimVeil.color = Ui.withAlpha(wash.dom, ((0.5f - dim) * 2f * 0.26f).coerceIn(0f, 0.30f))
+                dimVeil.color = Ui.withAlpha(rawDom, ((0.5f - dim) * 2f * 0.26f).coerceIn(0f, 0.30f))
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), dimVeil)
             }
-            canvas.restoreToCount(s)
+            if (layer != 0) canvas.restoreToCount(layer)
         }
         // When idle with AMOLED on, the screen is True Black: no ember, so AMOLED pixels stay off.
     }
@@ -199,10 +205,4 @@ class SongBackgroundView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
-    private fun saturated(color: Int, factor: Float): Int {
-        Color.colorToHSV(color, hsv)
-        hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
-        hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)
-        return Color.HSVToColor(hsv)
-    }
 }

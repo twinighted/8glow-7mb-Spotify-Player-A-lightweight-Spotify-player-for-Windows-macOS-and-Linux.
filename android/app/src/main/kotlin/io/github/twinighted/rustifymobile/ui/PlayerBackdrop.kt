@@ -111,7 +111,6 @@ class PlayerBackdropView(context: Context) : View(context) {
     private var bandShader: LinearGradient? = null
     private var bandTop = -1f
     private var bandH = 0
-    private val hsv = FloatArray(3)
     private var url: String? = null
     private var bitmap: Bitmap? = null
     private var requestedPx = 0
@@ -124,6 +123,7 @@ class PlayerBackdropView(context: Context) : View(context) {
     private var cachedDim = -1f
     private var cachedMode = ""
     private var cachedVfx = -1
+    private val palette = PaletteColorCache()
     private var base: LinearGradient? = null
     private var mist: LinearGradient? = null
     private var glowTop: RadialGradient? = null
@@ -285,8 +285,9 @@ class PlayerBackdropView(context: Context) : View(context) {
             else -> 1.08f
         }
         val strength = ((0.42f + glass * 0.62f) * vfx).coerceIn(0.30f, 1f)
-        val dom = if (mode == "insane") saturated(wash.dom, 1.28f) else wash.dom
-        val sec = if (mode == "insane") saturated(wash.sec, 1.28f) else wash.sec
+        palette.update(wash.dom, wash.sec, mode, 1.28f)
+        val dom = palette.dom
+        val sec = palette.sec
         val b = wash.base
         // Dark readable veil over the full-screen art: light at the top, deep at the bottom.
         base = LinearGradient(
@@ -354,8 +355,11 @@ class PlayerBackdropView(context: Context) : View(context) {
             (if (settings.vfxColorDrift) 2 else 0) or
             (if (settings.vfxPlayFade) 4 else 0)
         val mode = settings.glassVfxMode
-        val dom = if (mode == "insane") saturated(wash.dom, 1.28f) else wash.dom
-        val sec = if (mode == "insane") saturated(wash.sec, 1.28f) else wash.sec
+        val rawDom = wash.dom
+        val rawSec = wash.sec
+        palette.update(rawDom, rawSec, mode, 1.28f)
+        val dom = palette.dom
+        val sec = palette.sec
         if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim || cachedMode != mode || cachedVfx != vfxKey) {
             buildShaders(w, h)
         }
@@ -452,10 +456,4 @@ class PlayerBackdropView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
-    private fun saturated(color: Int, factor: Float): Int {
-        Color.colorToHSV(color, hsv)
-        hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
-        hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)
-        return Color.HSVToColor(hsv)
-    }
 }

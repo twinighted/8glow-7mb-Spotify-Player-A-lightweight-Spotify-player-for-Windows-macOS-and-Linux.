@@ -1,11 +1,17 @@
-# Rustify Mobile 0.2.9.7
+# Rustify Mobile 0.2.9.8
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9.7` (versionCode `20907`)
+- Version: `0.2.9.8` (versionCode `20908`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.8-arm64-v8a.apk`
+
+## 0.2.9.8 highlights (2027-01-02)
+
+- **Search shader fix**: the keyboard inset no longer pauses the weather/shader layers, so effects keep running while the search bar is active, while typing and while results load. Hidden, background, screen-off and no-song pauses stay the same.
+- **Performance and culling**: the full player and Wrapped views build on first open instead of at cold start; the full-screen song background skips its offscreen layer at full opacity; palette colour conversion and weather gradients are cached; repeated search results reuse a short cache; hidden and off-screen work is skipped.
+- **Unused code removed**: legacy unused weather settings, an unused redirect constant, an unreferenced Rust reading module and five uncalled vendored player methods are gone. Every feature, layout, effect look, wording and haptic stays exactly as in 0.2.9.7. Clean edition only.
 
 ## 0.2.9.7 highlights (2027-01-02)
 
@@ -218,10 +224,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.8-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.7-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.8-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

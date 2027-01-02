@@ -204,8 +204,4 @@ class Store(context: Context) {
 
     /** Home cache file lives in filesDir and is small (recent, top, playlists only). */
     fun homeCacheFile(): File = File(appContext.filesDir, "home-cache.json")
-
-    companion object {
-        const val DEFAULT_REDIRECT = "rustifymobile://callback"
-    }
 }

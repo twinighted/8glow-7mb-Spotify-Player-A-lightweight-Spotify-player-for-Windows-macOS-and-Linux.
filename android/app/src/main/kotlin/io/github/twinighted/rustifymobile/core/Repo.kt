@@ -85,6 +85,11 @@ object Repo {
     private val homeFetchLock = Any()
     /** Bumped on sign out / cache clear so an old in-flight Home request is dropped. */
     private var homeEpoch = 0
+    private data class SearchCacheEntry(val result: SearchResults, val at: Long)
+    private val searchCacheLock = Any()
+    private val searchCache = object : LinkedHashMap<String, SearchCacheEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchCacheEntry>?): Boolean = size > 16
+    }
     /** Epoch of the active Home request, or -1 when no request is running. */
     private var homeFetchingEpoch = -1
     private val homeWaiters = ArrayList<HomeRequest>()
@@ -304,6 +309,7 @@ object Repo {
             lastHomeResult = null
             lastHomeAt = 0L
             homeWaiters.clear()
+            synchronized(searchCacheLock) { searchCache.clear() }
             // Delete under the same lock as cache writes so a new-epoch fetch cannot be
             // saved between the epoch bump and the delete.
             if (::app.isInitialized) runCatching { store.homeCacheFile().delete() }
@@ -374,6 +380,14 @@ object Repo {
     }
 
     fun search(query: String, cb: (Result<SearchResults>) -> Unit) = bgResult({
+        val cacheKey = query.trim()
+        if (cacheKey.isNotEmpty() && !offlineOn()) {
+            val now = SystemClock.elapsedRealtime()
+            val hit = synchronized(searchCacheLock) {
+                searchCache[cacheKey]?.takeIf { now - it.at < 60_000L }?.result
+            }
+            if (hit != null) return@bgResult hit
+        }
         val res = get("/search?q=${enc(query)}&type=track,artist,album,playlist&limit=12")
         if (!res.ok) throw IllegalStateException(apiError(res, "Search failed."))
         val root = res.asObject() ?: throw IllegalStateException("Search failed.")
@@ -390,7 +404,17 @@ object Repo {
         root.optJSONObject("playlists")?.optJSONArray("items")?.let { arr ->
             for (i in 0 until arr.length()) Json.parsePlaylist(arr.optJSONObject(i))?.let { playlists.add(it) }
         }
-        if (offlineOn()) SearchResults(tracks = offlineTracks(tracks)) else SearchResults(tracks, artists, albums, playlists)
+        if (offlineOn()) {
+            SearchResults(tracks = offlineTracks(tracks))
+        } else {
+            val result = SearchResults(tracks, artists, albums, playlists)
+            if (cacheKey.isNotEmpty()) {
+                synchronized(searchCacheLock) {
+                    searchCache[cacheKey] = SearchCacheEntry(result, SystemClock.elapsedRealtime())
+                }
+            }
+            result
+        }
     }, cb)
 
     fun loadLibrary(kind: String, cb: (Result<LibraryData>) -> Unit) = bgResult({
@@ -999,6 +1023,7 @@ object Repo {
         val artFreed = ImageLoader.clearCache()
         lyricCache.evictAll()
         translationMiss.evictAll()
+        synchronized(searchCacheLock) { searchCache.clear() }
         audioFreed + artFreed
     }, cb)
 

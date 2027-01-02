@@ -1,6 +1,7 @@
 package io.github.twinighted.rustifymobile.ui
 
 import android.animation.ValueAnimator
+import android.graphics.Color
 import android.view.animation.DecelerateInterpolator
 import io.github.twinighted.rustifymobile.core.AppState
 import io.github.twinighted.rustifymobile.core.SongPalette
@@ -48,7 +49,7 @@ class PaletteWash {
         animator = null
         // Cover-colour drift follows the VFX setting; when it is off, colours snap.
         val driftOn = AppState.settings.vfxColorDrift && AppState.settings.glassVfxMode != "off"
-        if (!animate || !GlassMotion.wash() || !driftOn) {
+        if (!animate || !GlassMotion.wash() || !driftOn || !RenderGate.foreground || !RenderGate.screenOn) {
             snap(target, onFrame)
             return
         }
@@ -136,5 +137,31 @@ class PaletteWash {
 
         fun fallbackPalette(color: Int): SongPalette =
             SongPalette(color, Ui.mix(Ui.lighten(color, 0.22f), Ui.rotateHue(color, 24f), 0.5f), fallbackBase(color))
+    }
+}
+
+/** Caches the Insane-mode boosted palette colours so draw calls skip HSV conversion. */
+internal class PaletteColorCache {
+    var dom: Int = Ui.GREEN
+        private set
+    var sec: Int = Ui.rotateHue(Ui.GREEN, 26f)
+        private set
+    private var srcDom = 0
+    private var srcSec = 0
+    private var mode = ""
+    private val hsv = FloatArray(3)
+
+    fun update(rawDom: Int, rawSec: Int, nextMode: String, factor: Float) {
+        if (mode == nextMode && srcDom == rawDom && srcSec == rawSec) return
+        mode = nextMode; srcDom = rawDom; srcSec = rawSec
+        dom = if (nextMode == "insane") saturated(rawDom, factor) else rawDom
+        sec = if (nextMode == "insane") saturated(rawSec, factor) else rawSec
+    }
+
+    private fun saturated(color: Int, factor: Float): Int {
+        Color.colorToHSV(color, hsv)
+        hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)
+        return Color.HSVToColor(hsv)
     }
 }

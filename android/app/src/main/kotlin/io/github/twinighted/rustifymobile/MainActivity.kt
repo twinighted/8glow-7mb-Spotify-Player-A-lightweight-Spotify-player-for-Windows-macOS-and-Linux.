@@ -364,12 +364,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         root.addView(tabBar)
         GlassBackdrop.provider = { captureGlassWindow() }
 
-        player = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
-        player.onSheetChanged = { open ->
-            sheetOpenForWeather = open
-            updateWeather()
-        }
-        root.addView(player, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // The full player is built on first open so cold start stays light; ensurePlayer()
+        // inserts it above the page/pill/tab bar and just below the weather layers.
 
         // Up to seven cheap weather/shader layers above the player and glass chrome,
         // below login, guide and Wrapped. Several effects can run together (sakura,
@@ -387,10 +383,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
         login = LoginScreen(this, this)
         root.addView(login, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-
-        wrapped = WrappedScreen(this, this)
-        wrapped.visibility = View.GONE
-        root.addView(wrapped, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         BpmPulse.onBeat = {
             // Direct Vibrator tick on the main thread; no view haptic feedback is used,
@@ -432,7 +424,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         for (s in screens) s.setInsets(topInset, chromeBottom)
         detail.setInsets(topInset, chromeBottom)
         login.setInsets(topInset, maxOf(bottomInset, imeBottom) + (8f * dm).toInt())
-        player.setInsets(topInset, bottomInset)
+        if (::player.isInitialized) player.setInsets(topInset, bottomInset)
         if (::mini.isInitialized) {
             val lp = mini.layoutParams as? FrameLayout.LayoutParams
             if (lp != null) {
@@ -597,11 +589,30 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     internal fun isSplashActive(): Boolean = splash != null
 
+    private fun ensurePlayer() {
+        if (::player.isInitialized) return
+        val p = FullPlayer(this, app, { onPlayerMinimized() }, { msg -> showPlayerNotice(msg) })
+        p.onSheetChanged = { open ->
+            sheetOpenForWeather = open
+            updateWeather()
+        }
+        p.setInsets(topInset, bottomInset)
+        // Insert just below the first weather layer, matching the original build order.
+        val playerIndex = if (weatherViews.isNotEmpty()) root.indexOfChild(weatherViews[0]).coerceAtLeast(0) else root.childCount
+        root.addView(p, playerIndex, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        player = p
+    }
+
+    private fun playerOpen(): Boolean = ::player.isInitialized && player.isOpen
+
+    private fun wrappedShowing(): Boolean = ::wrapped.isInitialized && wrapped.isShowing()
+
     fun openPlayer() {
         if (controller.state.track == null) return
         if (detail.visibility == View.VISIBLE) closeDetail()
         // Keep the page and mini pill visible behind the player while the cover art
         // grows out of the pill and the wash fades in; chrome hides when motion ends.
+        ensurePlayer()
         player.open()
     }
 
@@ -720,8 +731,14 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     fun showWrapped() {
-        if (!::wrapped.isInitialized) return
         dismissPlaybackError()
+        if (!::wrapped.isInitialized) {
+            wrapped = WrappedScreen(this, this)
+            wrapped.visibility = View.GONE
+            // Keep the original layer order: directly above login and below runtime overlays.
+            val wrappedIndex = (root.indexOfChild(login) + 1).coerceIn(0, root.childCount)
+            root.addView(wrapped, wrappedIndex, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
         wrapped.show()
         wrapped.bringToFront()
         updateWeather()
@@ -938,13 +955,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         }
     }
 
-    /** Weather pauses when the app is hidden, the splash or a sheet/guide/Wrapped is up, or the keyboard is open. */
+    /** Weather pauses when the app is hidden, the splash or a sheet/guide/Wrapped is up. */
     private fun updateWeather() {
         if (weatherViews.isEmpty()) return
         val s = AppState.settings
-        val basePaused = !resumed || splash != null || imeBottom > 0 || sheetOpenForWeather ||
+        val basePaused = !resumed || splash != null || sheetOpenForWeather ||
             (::player.isInitialized && player.sheetOpen) ||
-            (::wrapped.isInitialized && wrapped.isShowing()) ||
+            wrappedShowing() ||
             (::login.isInitialized && login.visibility == View.VISIBLE)
         val types = if (s.weatherType == "off") emptyList() else AppState.parseWeatherTypes(s.weatherType).split(',').filter { it.isNotBlank() && it != "off" }
         val base = weatherConfigFrom(s)
@@ -1220,13 +1237,13 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private fun handleBack() {
         when {
             playbackDialog != null -> dismissPlaybackError()
-            wrapped.isShowing() -> {
+            (::wrapped.isInitialized && wrapped.isShowing()) -> {
                 wrapped.hide()
                 updateWeather()
             }
             overlay != null -> dismissOverlay()
             login.visibility == View.VISIBLE -> closeLogin()
-            player.isOpen -> {
+            playerOpen() -> {
                 if (!player.closeSheetIfOpen()) player.minimize()
             }
             detail.visibility == View.VISIBLE -> closeDetail()
@@ -1489,7 +1506,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onTrackChanged() {
         applyLook()
-        if (player.isOpen) player.bindTrack()
+        if (playerOpen()) player.bindTrack()
         for (s in screens) s.refreshNowPlaying()
         detail.refreshNowPlaying()
         applyInsets()
@@ -1508,23 +1525,23 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onPlaybackChanged() {
         if (controller.state.isPlaying) autoPausedByUnplug = false
-        if (player.isOpen) player.updatePlayback()
+        if (playerOpen()) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
         updateMini()
         updateBpmPulse()
     }
 
     override fun onProgress() {
-        if (player.isOpen) player.onProgress()
+        if (playerOpen()) player.onProgress()
         updateMini()
     }
 
     override fun onLyricsChanged() {
-        if (player.isOpen) player.onLyricsChanged()
+        if (playerOpen()) player.onLyricsChanged()
     }
 
     override fun onQueueChanged() {
-        if (player.isOpen) player.onQueueChanged()
+        if (playerOpen()) player.onQueueChanged()
     }
 
     override fun onError(message: String) {

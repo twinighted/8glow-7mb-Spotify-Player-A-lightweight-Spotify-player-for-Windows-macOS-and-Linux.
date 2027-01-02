@@ -350,16 +350,8 @@ pub struct Settings {
     pub weather_opacity: f32,
     /// Weather density.
     pub weather_intensity: f32,
-    /// Wet glass reflections and drop glints in rain.
-    pub weather_wet_glass: bool,
     /// Let rain, snow, petals and leaves rest on glass buttons and the tab bar.
     pub weather_pile: bool,
-    /// Rare soft lightning in rain.
-    pub weather_lightning: bool,
-    /// Show a sun or moon in the corner for day and night.
-    pub weather_sun_moon: bool,
-    /// Light fog drifting at the bottom.
-    pub weather_fog: bool,
     /// Let sakura petals pick up the playing song's cover-art colour.
     pub weather_song_petals: bool,
     /// Rain design: classic (default) or sticky drops that ride glass buttons.
@@ -468,11 +460,7 @@ impl Default for Settings {
             weather_speed: 1.0,
             weather_opacity: 0.85,
             weather_intensity: 0.6,
-            weather_wet_glass: true,
             weather_pile: true,
-            weather_lightning: true,
-            weather_sun_moon: true,
-            weather_fog: true,
             weather_song_petals: true,
             rain_style: "classic".into(),
             fx_rain: true,
@@ -2667,7 +2655,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"weather_lightning":false,"weather_sun_moon":false,"weather_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"fx_lightning":false,"fx_sun":false,"fx_moon":false,"fx_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2681,9 +2669,10 @@ mod tests {
         assert_eq!(s["weather_direction"], "side");
         assert_eq!(s["weather_speed"], 2.0);
         assert_eq!(s["weather_pile"], false);
-        assert_eq!(s["weather_lightning"], false);
-        assert_eq!(s["weather_sun_moon"], false);
-        assert_eq!(s["weather_fog"], false);
+        assert_eq!(s["fx_lightning"], false);
+        assert_eq!(s["fx_sun"], false);
+        assert_eq!(s["fx_moon"], false);
+        assert_eq!(s["fx_fog"], false);
         assert_eq!(s["weather_song_petals"], false);
         assert_eq!(s["volume_normalise"], true);
         assert_eq!(s["offline_mode"], true);
@@ -2720,7 +2709,7 @@ mod tests {
         assert!(!defaults.bitchord_player && !defaults.bitchord_glass_circle && !defaults.lyrics_centered);
         assert!(!defaults.weather_shader);
         assert_eq!(defaults.weather_type, "off");
-        assert!(defaults.weather_pile && defaults.weather_lightning && defaults.weather_sun_moon && defaults.weather_fog);
+        assert!(defaults.weather_pile);
         assert!(!defaults.volume_normalise);
         assert!(defaults.backdrop_dim == 0.5 && !defaults.tab_bubble_transparent && !defaults.resume_last && !defaults.double_tap_seek && defaults.double_tap_seek_seconds == 10 && defaults.text_size == "normal" && !defaults.discord_presence);
         assert!(defaults.discord_line_template == "Listening to {song}" && defaults.discord_order == "song_first" && defaults.discord_join_words == "by" && !defaults.discord_show_album && defaults.discord_show_progress && defaults.discord_cover_art && defaults.discord_idle_text.is_empty() && !defaults.double_tap_mini_skip && defaults.pause_on_unplug);

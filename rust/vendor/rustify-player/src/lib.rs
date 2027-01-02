@@ -520,10 +520,6 @@ impl Player {
         self.send(PlayerCommand::SetVolume(volume));
     }
 
-    pub fn reload_audio(&self) {
-        self.send(PlayerCommand::ReloadAudio);
-    }
-
     pub fn set_equalizer(&self, enabled: bool, gains: [f32; EQ_BANDS]) {
         self.eq.set(enabled, &gains);
     }
@@ -537,10 +533,6 @@ impl Player {
         self.send(PlayerCommand::SetTranspose(transpose));
     }
 
-    pub fn set_paces(&self, paces: Paces) {
-        self.send(PlayerCommand::SetPaces(paces));
-    }
-
     pub fn equalizer(&self) -> &EqShared {
         &self.eq
     }
@@ -551,10 +543,6 @@ impl Player {
 
     pub fn set_shuffle(&self, on: bool) {
         self.send(PlayerCommand::SetShuffle(on));
-    }
-
-    pub fn set_smart_shuffle(&self, on: bool) {
-        self.send(PlayerCommand::SetSmartShuffle(on));
     }
 
     pub fn cycle_repeat(&self) {
@@ -573,20 +561,12 @@ impl Player {
         self.send(PlayerCommand::SetAutoplay(on));
     }
 
-    pub fn set_blocked_artists(&self, artists: Vec<String>) {
-        self.send(PlayerCommand::SetBlockedArtists(artists));
-    }
-
     pub fn play_next(&self, track: Track) {
         self.send(PlayerCommand::PlayNext(track));
     }
 
     pub fn add_to_queue(&self, track: Track) {
         self.send(PlayerCommand::AddToQueue(track));
-    }
-
-    pub fn play_upcoming(&self, index: usize) {
-        self.send(PlayerCommand::PlayUpcoming(index));
     }
 
     pub fn move_upcoming(&self, from: usize, to: usize) {

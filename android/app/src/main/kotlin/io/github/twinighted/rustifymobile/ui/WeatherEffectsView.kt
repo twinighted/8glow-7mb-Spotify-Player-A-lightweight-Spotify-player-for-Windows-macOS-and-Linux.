@@ -214,6 +214,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val petalPath = Path()
     private val rectTmp = RectF()
     private var fogShader: LinearGradient? = null
+    private var fogOpacityBits = 0
     private var wetShader: LinearGradient? = null
     private var wetW = 0
     private var wetH = 0
@@ -860,8 +861,10 @@ class WeatherEffectsView(context: Context) : View(context) {
     private fun drawFog(canvas: Canvas, w: Float, h: Float, opacity: Float, strength: Float = 0.24f) {
         if (!config.fog || !config.fxFog || vfxOff()) return
         val fogH = (h * 0.22f).toInt().coerceAtLeast(40)
-        if (fogShader == null || fogH != this.fogH) {
+        val opacityBits = opacity.toRawBits()
+        if (fogShader == null || fogH != this.fogH || opacityBits != fogOpacityBits) {
             this.fogH = fogH
+            fogOpacityBits = opacityBits
             fogShader = LinearGradient(
                 0f, (h - fogH).coerceAtLeast(0f), 0f, h,
                 intArrayOf(al(0xFFDDE8F2.toInt(), 0f), al(0xFFDDE8F2.toInt(), 0.16f * strength / 0.24f), al(0xFFEAF3FA.toInt(), 0.22f * strength / 0.24f)),
