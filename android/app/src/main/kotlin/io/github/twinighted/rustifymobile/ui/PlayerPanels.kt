@@ -19,22 +19,6 @@ import io.github.twinighted.rustifymobile.core.Track
 
 /** Shared small helpers for the player panels. */
 internal object PanelUi {
-    fun scrollColumn(context: Context): Pair<ScrollView, LinearLayout> {
-        val dm = context.resources.displayMetrics.density
-        val scroll = ScrollView(context).apply {
-            isFillViewport = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-        }
-        val col = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = (14f * dm).toInt()
-            setPadding(p, p, p, p)
-        }
-        scroll.addView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        return scroll to col
-    }
-
     fun trackRow(
         context: Context,
         track: Track,

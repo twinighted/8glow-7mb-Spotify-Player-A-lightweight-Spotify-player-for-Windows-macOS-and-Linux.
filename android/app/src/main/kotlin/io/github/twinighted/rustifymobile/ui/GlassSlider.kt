@@ -66,12 +66,14 @@ class GlassSlider(context: Context) : View(context) {
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val pulseCol = BpmPulse.pulseColor(accent)
         val strong = settings.strongerOutlines
-        val outline = settings.outlineOpacity
-        val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
+        val outline = Ui.outlineStrength(settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(settings.outlineOpacity)
+        val base = Ui.outlineRimAlpha(settings.outlineOpacity, strong, soft = true)
         // Thin track rim stays solid white when idle; the beat only breathes it slightly.
         rect.set(left, cy - h / 2f, right, cy + h / 2f)
-        rim.strokeWidth = (if (strong) 1.1f else 0.85f) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, 0.58f * pulse), 0.55f)
+        rim.strokeWidth = (if (strong) 1.1f else 0.85f) * dm * outlineWidth
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, (0.58f + 0.14f * outlineExtra) * pulse), 0.55f)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, rim)
         // Never let the pulsing glow grow past the view edge (it would clip into a
         // half-circle shard at the ends of the slider).
@@ -81,8 +83,8 @@ class GlassSlider(context: Context) : View(context) {
         canvas.drawCircle(x, cy, glowR, thumb)
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
-        rim.strokeWidth = (if (strong) 1.2f else 0.9f) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, 0.60f * pulse), 0.55f)
+        rim.strokeWidth = (if (strong) 1.2f else 0.9f) * dm * outlineWidth
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, base), Ui.withAlpha(pulseCol, (0.60f + 0.14f * outlineExtra) * pulse), 0.55f)
         canvas.drawCircle(x, cy, r - rim.strokeWidth / 2f, rim)
     }
 

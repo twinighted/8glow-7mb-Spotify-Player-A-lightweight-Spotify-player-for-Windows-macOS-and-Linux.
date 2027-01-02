@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
@@ -106,6 +107,11 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
+    private var sheenShader: LinearGradient? = null
+    private val sheenMatrix = Matrix()
+    private var cachedSheenW = 0
+    private var cachedSheenH = 0
+    private var cachedSheenAlpha = -1f
     private var pressAnimator: ValueAnimator? = null
     private var releaseAnimator: ValueAnimator? = null
     private var burstAnimator: ValueAnimator? = null
@@ -317,9 +323,11 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         if (right <= left || bottom <= top) return
         val radius = (bottom - top) / 2f
         val settings = AppState.settings
-        val outline = settings.outlineOpacity
+        val outline = Ui.outlineStrength(settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(settings.outlineOpacity)
         val strong = settings.strongerOutlines
-        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
+        val rimAlpha = Ui.outlineRimAlpha(settings.outlineOpacity, strong)
         val glass = settings.glassOpacity
         val clear = settings.transparentGlass
         val pulse = if (settings.animations && settings.bpmPulse) BpmPulse.value else 0f
@@ -355,7 +363,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         }
         val burstGlow = if (burstT > 0.001f && burstT < 0.999f) burstPeak * overlayScale else 0f
         val breathGlow = breath * (if (filled || active) 0.24f else 0.12f) * overlayScale
-        val glowBoost = if (strong) 1.25f else 1f
+        val glowBoost = (if (strong) 1.25f else 1f) * (1f + 0.30f * outlineExtra)
         val glowActive = vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.001f || burstGlow > 0.005f || breathGlow > 0.005f || strong)
         if (glowActive) {
             val strength = ((if (filled) 0.45f else 0.18f) + pressT * 0.40f + (if (active) 0.20f else 0f) +
@@ -439,29 +447,37 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
             val period = 5.5f
             val phase = ((GlassMotion.timeSec % period) / period).coerceIn(0.02f, 0.98f)
             val sheenAlpha = (0.085f + glass * 0.10f).coerceIn(0f, 0.22f)
-            val a = (phase - 0.16f).coerceIn(0f, 0.90f)
-            val c = (phase + 0.16f).coerceIn(a + 0.04f, 1f)
-            fillPaint.shader = LinearGradient(
-                left, top, right, top,
-                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, sheenAlpha), Color.TRANSPARENT),
-                floatArrayOf(a, (a + c) / 2f, c), Shader.TileMode.CLAMP
-            )
-            rect.set(left, top, right, bottom)
-            canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            fillPaint.shader = null
+            val faceW = right - left
+            if (faceW > 0f) {
+                if (sheenShader == null || cachedSheenW != width || cachedSheenH != height || cachedSheenAlpha != sheenAlpha) {
+                    cachedSheenW = width; cachedSheenH = height; cachedSheenAlpha = sheenAlpha
+                    sheenShader = LinearGradient(
+                        0f, 0f, faceW, 0f,
+                        intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, sheenAlpha), Color.TRANSPARENT),
+                        floatArrayOf(0.34f, 0.5f, 0.66f), Shader.TileMode.CLAMP
+                    )
+                }
+                // Move the fixed sheen band with a local matrix: no Gradient object per frame.
+                sheenMatrix.setTranslate(left + (phase - 0.5f) * faceW, 0f)
+                sheenShader?.setLocalMatrix(sheenMatrix)
+                fillPaint.shader = sheenShader
+                rect.set(left, top, right, bottom)
+                canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                fillPaint.shader = null
+            }
         }
 
         // One thin rim. The white glass gradient is always drawn first, then a
         // song-colour glow and tint sit on top with alpha tied to the beat. Nothing
         // switches shader at a threshold, so buttons never blink or pop on the beat.
         rect.set(left, top, right, bottom)
-        val baseStroke = (if (strong) 1.25f else 0.95f) * dm
+        val baseStroke = (if (strong) 1.25f else 0.95f) * dm * outlineWidth
         if (pulse > 0.001f) {
             // Tight aura just outside the edge; clamped inside the view padding.
             rimPaint.shader = null
-            rimPaint.strokeWidth = baseStroke + 1.1f * dm
-            val auraRect = 0.55f * dm
-            rimPaint.color = Ui.withAlpha(pulseCol, (0.34f * pulse).coerceIn(0f, 0.42f))
+            rimPaint.strokeWidth = (baseStroke + 1.1f * dm * outlineWidth).coerceAtMost(3.2f * dm)
+            val auraRect = 0.55f * dm * outlineWidth
+            rimPaint.color = Ui.withAlpha(pulseCol, ((0.34f + 0.12f * outlineExtra) * pulse).coerceIn(0f, 0.56f))
             canvas.drawRoundRect(left - auraRect, top - auraRect, right + auraRect, bottom + auraRect, radius + auraRect, radius + auraRect, rimPaint)
         }
         rimPaint.strokeWidth = baseStroke + 0.06f * pulse * dm

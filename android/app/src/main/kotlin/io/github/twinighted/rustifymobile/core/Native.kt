@@ -122,9 +122,6 @@ object Native {
     external fun nativePlayerSetRepeat(mode: String): String
 
     @JvmStatic
-    external fun nativePlayerSetAutoAdvance(on: Boolean): String
-
-    @JvmStatic
     external fun nativePlayerSetNormalize(on: Boolean): String
 
     @JvmStatic
@@ -275,8 +272,6 @@ object Core {
     fun playerSetShuffle(on: Boolean): JSONObject = call { Native.nativePlayerSetShuffle(on) }
 
     fun playerSetRepeat(mode: String): JSONObject = call { Native.nativePlayerSetRepeat(mode) }
-
-    fun playerSetAutoAdvance(on: Boolean): JSONObject = call { Native.nativePlayerSetAutoAdvance(on) }
 
     fun playerSetNormalize(on: Boolean): JSONObject = call { Native.nativePlayerSetNormalize(on) }
 

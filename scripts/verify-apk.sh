@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.3-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.5-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,7 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20903' versionName='0.2.9.3'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20905' versionName='0.2.9.5'" "Unexpected package name or version in APK"
 require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
@@ -156,7 +156,8 @@ do
     exit 1
   fi
 done
-SOURCE_PATHS=("$ROOT/android/app/src/main/kotlin" "$ROOT/android/app/src/main/AndroidManifest.xml" "$ROOT/rust/src" "$ROOT/android/app/build.gradle.kts" "$ROOT/android/app/proguard-rules.pro")
+SOURCE_PATHS=("$ROOT/android/app/src/main/kotlin" "$ROOT/android/app/src/main/res" "$ROOT/android/app/src/main/AndroidManifest.xml" "$ROOT/rust/src" "$ROOT/android/app/build.gradle.kts" "$ROOT/android/app/proguard-rules.pro")
+[ -d "$ROOT/android/app/src/main/assets" ] && SOURCE_PATHS+=("$ROOT/android/app/src/main/assets")
 if grep -rnE 'DiscordRichPresence|DiscordPresenceProtocol|DiscordPresenceService|DiscordHostActivity|discord_partner_sdk|libdiscord_partner_sdk|DiscordSocialSdkInit|com\.discord\.socialsdk|nativeDiscord|discord\.com[^[:space:]"]*oauth2/device' \
   "${SOURCE_PATHS[@]}" >/dev/null; then
   echo "Old Discord SDK or device-flow reference still exists in active source:" >&2
@@ -195,6 +196,26 @@ if ! grep -q 'status_display_type' "$ROOT/android/app/src/main/kotlin/io/github/
 fi
 if ! grep -q 'activity.put("type", 2)' "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/DiscordGatewayClient.kt"; then
   echo "Discord activity type is not Listening (2)" >&2
+  exit 1
+fi
+
+echo "== Clean edition guard =="
+for gone_file in \
+  "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/SpyLogger.kt" \
+  "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/core/SpyLogProvider.kt"
+do
+  if [ -e "$gone_file" ]; then
+    echo "Logging code from the Spyware edition exists in this clean build: $gone_file" >&2
+    exit 1
+  fi
+done
+if grep -rnE 'Spyware|SpyLogger|SpyLogProvider' "${SOURCE_PATHS[@]}" >/dev/null; then
+  echo "Spyware logging references exist in active source:" >&2
+  grep -rnE 'Spyware|SpyLogger|SpyLogProvider' "${SOURCE_PATHS[@]}" >&2 || true
+  exit 1
+fi
+if printf '%s\n' "$DEXDUMP" | grep -aE 'Spyware|SpyLogger|SpyLogProvider' >/dev/null; then
+  echo "Spyware logging strings or symbols are still in the APK dex" >&2
   exit 1
 fi
 

@@ -248,26 +248,41 @@ impl TimingScanner {
             return;
         }
         let ch = self.channels;
-        for frame in samples.chunks_exact(ch) {
-            let mut mono = 0f32;
-            for &x in frame {
-                mono += x;
+        macro_rules! frame_sample {
+            ($mono:expr) => {{
+                let mono: f32 = $mono;
+                self.acc += mono * mono;
+                self.lp_low += (mono - self.lp_low) * self.alpha_low;
+                self.lp_mid += (mono - self.lp_mid) * self.alpha_mid;
+                let low = self.lp_low;
+                self.low_acc += low * low;
+                self.count += 1;
+                self.frames += 1;
+                if self.count >= self.bucket_frames {
+                    let inv = 1.0 / self.count as f32;
+                    self.env.push((self.acc * inv).sqrt());
+                    self.low_env.push((self.low_acc * inv).sqrt());
+                    self.acc = 0.0;
+                    self.low_acc = 0.0;
+                    self.count = 0;
+                }
+            }};
+        }
+        if ch == 1 {
+            for &x in samples {
+                frame_sample!(x);
             }
-            mono /= ch as f32;
-            self.acc += mono * mono;
-            self.lp_low += (mono - self.lp_low) * self.alpha_low;
-            self.lp_mid += (mono - self.lp_mid) * self.alpha_mid;
-            let low = self.lp_low;
-            self.low_acc += low * low;
-            self.count += 1;
-            self.frames += 1;
-            if self.count >= self.bucket_frames {
-                let inv = 1.0 / self.count as f32;
-                self.env.push((self.acc * inv).sqrt());
-                self.low_env.push((self.low_acc * inv).sqrt());
-                self.acc = 0.0;
-                self.low_acc = 0.0;
-                self.count = 0;
+        } else if ch == 2 {
+            for frame in samples.chunks_exact(2) {
+                frame_sample!((frame[0] + frame[1]) * 0.5);
+            }
+        } else {
+            for frame in samples.chunks_exact(ch) {
+                let mut mono = 0f32;
+                for &x in frame {
+                    mono += x;
+                }
+                frame_sample!(mono / ch as f32);
             }
         }
     }
@@ -297,8 +312,13 @@ fn build_map(env: &[f32], low_env: &[f32], frames: u64, sample_rate: u32, bucket
     }
     let onset_mean = onset.iter().sum::<f32>() / n as f32;
     let mut onset_zero = vec![0f32; n];
+    let mut active_zero: Vec<usize> = Vec::with_capacity(n);
     for i in 0..n {
-        onset_zero[i] = onset[i] - onset_mean;
+        let v = onset[i] - onset_mean;
+        onset_zero[i] = v;
+        if v > 0.0 {
+            active_zero.push(i);
+        }
     }
 
     // Autocorrelation over the whole track, then a fractional refinement.
@@ -306,34 +326,32 @@ fn build_map(env: &[f32], low_env: &[f32], frames: u64, sample_rate: u32, bucket
     let mut best_bpm = 0usize;
     let mut scores = vec![0f32; 601];
     let max_bpm = MAX_BPM as usize;
+    let mut prior_cache = [0f32; 601];
     for bpm in MIN_BPM as usize..=max_bpm {
         let lag = 60_000.0 / (bpm as f32 * bucket_ms);
         let start = lag.ceil() as usize;
         if start + 8 >= n {
             continue;
         }
-        let mut max_score = 0f32;
-        let mut count = 0usize;
-        for i in start..n {
-            let at = i as f32 - lag;
-            let j = at.floor() as usize;
-            let frac = at - j as f32;
-            let here = onset_zero[i];
-            if here > 0.0 {
-                let prev = onset_zero[j];
-                let next = onset_zero.get(j + 1).copied().unwrap_or(prev);
-                if prev > 0.0 || next > 0.0 {
-                    max_score += here * prev.max(next);
-                }
-                let _ = frac;
-                count += 1;
-            }
-        }
+        let first = active_zero.partition_point(|&i| i < start);
+        let count = active_zero.len() - first;
         if count == 0 {
             continue;
         }
+        let mut max_score = 0f32;
+        for &i in &active_zero[first..] {
+            let at = i as f32 - lag;
+            let j = at.floor() as usize;
+            let here = onset_zero[i];
+            let prev = onset_zero[j];
+            let next = onset_zero.get(j + 1).copied().unwrap_or(prev);
+            if prev > 0.0 || next > 0.0 {
+                max_score += here * prev.max(next);
+            }
+        }
         let prior = (-0.5 * (bpm as f32 / 112.0).ln().powi(2) / 0.42f32.powi(2)).exp();
-        let score = max_score / count as f32 * (0.90 + 0.10 * prior);
+        prior_cache[bpm] = 0.90 + 0.10 * prior;
+        let score = max_score / count as f32 * prior_cache[bpm];
         scores[bpm] = score;
         if score > best_score {
             best_score = score;
@@ -358,27 +376,24 @@ fn build_map(env: &[f32], low_env: &[f32], frames: u64, sample_rate: u32, bucket
         if start + 8 >= n {
             return 0.0;
         }
+        let first = active_zero.partition_point(|&i| i < start);
+        let count = active_zero.len() - first;
+        if count == 0 {
+            return 0.0;
+        }
         let mut score = 0f32;
-        let mut count = 0usize;
-        for i in start..n {
+        for &i in &active_zero[first..] {
             let at = i as f32 - lag;
             let j = at.floor() as usize;
             let frac = at - j as f32;
             let here = onset_zero[i];
-            if here > 0.0 {
-                let prev = onset_zero[j];
-                let next = onset_zero.get(j + 1).copied().unwrap_or(prev);
-                if prev > 0.0 || next > 0.0 {
-                    score += here * (prev + (next - prev) * frac);
-                }
-                count += 1;
+            let prev = onset_zero[j];
+            let next = onset_zero.get(j + 1).copied().unwrap_or(prev);
+            if prev > 0.0 || next > 0.0 {
+                score += here * (prev + (next - prev) * frac);
             }
         }
-        if count == 0 {
-            0.0
-        } else {
-            score / count as f32
-        }
+        score / count as f32
     };
 
     // Fractional tempo around the integer pick. 0.05 BPM steps keep the grid
@@ -671,5 +686,22 @@ mod tests {
     fn silence_has_no_map() {
         let samples = vec![0f32; 8000 * 10];
         assert!(analyze(&samples, 8000, 1).is_none());
+    }
+
+    #[test]
+    fn stereo_scan_matches_mono_scan() {
+        let rate = 8000u32;
+        let mono = analyze(&clicks(180.0, 12.0, rate), rate, 1).expect("mono map");
+        let mono_samples = clicks(180.0, 12.0, rate);
+        let stereo: Vec<f32> = mono_samples.iter().flat_map(|&s| [s, s]).collect();
+        let mut scanner = TimingScanner::new(rate, 2);
+        scanner.push(&stereo);
+        let stereo = scanner.finish().expect("stereo map");
+        assert_eq!(stereo.bpm.to_bits(), mono.bpm.to_bits());
+        assert_eq!(stereo.phase_ms.to_bits(), mono.phase_ms.to_bits());
+        assert_eq!(stereo.energy, mono.energy);
+        assert_eq!(stereo.quiet, mono.quiet);
+        assert_eq!(stereo.drops, mono.drops);
+        assert_eq!(stereo.kicks, mono.kicks);
     }
 }

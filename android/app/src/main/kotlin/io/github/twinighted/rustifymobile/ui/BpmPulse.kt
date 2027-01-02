@@ -42,6 +42,12 @@ object BpmPulse {
 
     private var active = false
     private var anchorBpm = 0f
+    /** Cached beat length and its reciprocal for the current anchor tempo. */
+    private var anchorBeatMs = 0.0
+    private var anchorInvBeatMs = 0.0
+    /** Cached wave exponent for the last tempo passed to shaped(). */
+    private var shapeBpm = Float.NaN
+    private var shapeExponent = 1f
     private var accurateNow = true
     private var anchorPosMs = 0.0
     private var locked = false
@@ -188,7 +194,8 @@ object BpmPulse {
         if (!raw.isFinite() || raw < 0f) return
         if (raw == lastRawPhase) return
         lastRawPhase = raw
-        val beatMs = 60_000.0 / anchorBpm.toDouble()
+        val beatMs = anchorBeatMs
+        if (beatMs <= 0.0) return
         val target = ((raw.toDouble() % beatMs) + beatMs) % beatMs
         val current = ((anchorPosMs % beatMs) + beatMs) % beatMs
         var diff = target - current
@@ -215,7 +222,7 @@ object BpmPulse {
     private fun fireBeatIfNeeded(positionMs: Long) {
         if (!active || !AppState.settings.pulseHaptic) return
         if (!BeatHaptic.available() || !BeatHaptic.screenOn()) return
-        val beatMs = 60_000.0 / anchorBpm.toDouble()
+        val beatMs = anchorBeatMs
         if (!beatMs.isFinite() || beatMs <= 0.0) return
         // Haptic motors start a few milliseconds after the call; ask slightly before the beat.
         val ahead = positionMs + HAPTIC_LEAD_MS
@@ -239,7 +246,7 @@ object BpmPulse {
     private fun fireFillerHapticsIfNeeded(positionMs: Long) {
         if (!active || !AppState.settings.pulseHaptic || !AppState.settings.beatFiller) return
         if (!BeatHaptic.available() || !BeatHaptic.screenOn()) return
-        val beatMs = 60_000.0 / anchorBpm.toDouble()
+        val beatMs = anchorBeatMs
         if (!beatMs.isFinite() || beatMs <= 0.0) return
         val ahead = positionMs + HAPTIC_LEAD_MS
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
@@ -352,12 +359,12 @@ object BpmPulse {
         if (active && prevAccurate && !accurate) {
             map = null
             if (validBpm) {
-                anchorBpm = bpmNow
+                setAnchor(bpmNow)
                 anchorPosMs = phaseOrigin(livePhase(beatPhaseMs), bpmNow, pos)
                 resetBeatTracking()
                 value = 0f
             } else {
-                anchorBpm = 0f
+                setAnchor(0f)
                 value = 0f
             }
             return
@@ -378,7 +385,7 @@ object BpmPulse {
             currentTrack = trackKey
             map = if (useTiming) timing else null
             if (validBpm) {
-                anchorBpm = readyBpm
+                setAnchor(readyBpm)
                 anchorPosMs = if (useTiming) {
                     normalizePhase(timing.phaseMs, readyBpm)
                 } else {
@@ -386,7 +393,7 @@ object BpmPulse {
                 }
                 value = 0f
             } else {
-                anchorBpm = 0f
+                setAnchor(0f)
                 value = 0f
             }
             if (!posted) {
@@ -401,7 +408,7 @@ object BpmPulse {
             val nextMap = if (useTiming) timing else null
             map = nextMap
             if (validBpm) {
-                anchorBpm = readyBpm
+                setAnchor(readyBpm)
                 anchorPosMs = if (nextMap != null) {
                     normalizePhase(nextMap.phaseMs, readyBpm)
                 } else {
@@ -410,7 +417,7 @@ object BpmPulse {
                 resetBeatTracking()
                 value = 0f
             } else {
-                anchorBpm = 0f
+                setAnchor(0f)
                 value = 0f
             }
             return
@@ -420,7 +427,7 @@ object BpmPulse {
         if (nextMap !== map) {
             map = nextMap
             if (nextMap != null && validBpm) {
-                anchorBpm = nextMap.bpm
+                setAnchor(nextMap.bpm)
                 anchorPosMs = normalizePhase(nextMap.phaseMs, nextMap.bpm)
                 resetBeatTracking()
                 value = 0f
@@ -431,7 +438,7 @@ object BpmPulse {
             // Tempo became unknown (for example after a seek): drop the old beat grid
             // but keep running for levels. The next lock re-anchors from live phase.
             if (anchorBpm != 0f) {
-                anchorBpm = 0f
+                setAnchor(0f)
                 anchorPosMs = 0.0
                 resetBeatTracking()
                 value = 0f
@@ -439,16 +446,16 @@ object BpmPulse {
             return
         }
         if (anchorBpm < MIN_BPM) {
-            anchorBpm = readyBpm
+            setAnchor(readyBpm)
             anchorPosMs = if (useTiming) normalizePhase(timing.phaseMs, readyBpm) else phaseOrigin(livePhase(beatPhaseMs), readyBpm, pos)
             resetBeatTracking()
             value = 0f
         } else if (!useTiming && abs(readyBpm - anchorBpm) > 0.05f) {
             if (accurate || !locked) {
                 val newBeat = 60_000.0 / readyBpm.toDouble()
-                val oldBeat = 60_000.0 / anchorBpm.toDouble()
+                val oldBeat = anchorBeatMs
                 val phase = (((pos - anchorPosMs) / oldBeat) % 1.0 + 1.0) % 1.0
-                anchorBpm = readyBpm
+                setAnchor(readyBpm)
                 val live = livePhase(beatPhaseMs)
                 anchorPosMs = if (accurate && live.isFinite() && live >= 0f) {
                     ((live.toDouble() % newBeat) + newBeat) % newBeat
@@ -460,6 +467,18 @@ object BpmPulse {
             }
         } else {
             if (!accurate) locked = true
+        }
+    }
+
+    /** Sets the anchor tempo and refreshes the cached beat length in one place. */
+    private fun setAnchor(bpm: Float) {
+        anchorBpm = bpm
+        if (bpm.isFinite() && bpm > 0f) {
+            anchorBeatMs = 60_000.0 / bpm.toDouble()
+            anchorInvBeatMs = 1.0 / anchorBeatMs
+        } else {
+            anchorBeatMs = 0.0
+            anchorInvBeatMs = 0.0
         }
     }
 
@@ -504,7 +523,7 @@ object BpmPulse {
         trebleProvider = null
         phaseProvider = null
         map = null
-        anchorBpm = 0f
+        setAnchor(0f)
         lastPosition = Long.MIN_VALUE
         lastRawPhase = Float.NaN
         locked = false
@@ -569,18 +588,19 @@ object BpmPulse {
     /** Shapes the wave: slow songs get calm wide pulses, fast songs tight ones. */
     private fun shaped(phase: Double, bpm: Float): Float {
         val base = wave(phase)
-        val exponent = when {
-            bpm <= 90f -> 0.78f
-            bpm >= 170f -> 1.55f
-            else -> {
-                val t = ((bpm - 90f) / 80f).coerceIn(0f, 1f)
-                0.78f + t * (1.55f - 0.78f)
+        if (bpm != shapeBpm) {
+            shapeBpm = bpm
+            shapeExponent = when {
+                bpm <= 90f -> 0.78f
+                bpm >= 170f -> 1.55f
+                else -> {
+                    val t = ((bpm - 90f) / 80f).coerceIn(0f, 1f)
+                    0.78f + t * (1.55f - 0.78f)
+                }
             }
         }
-        return if (base <= 0f) 0f else base.toDouble().pow(exponent.toDouble()).toFloat()
+        return if (base <= 0f) 0f else base.toDouble().pow(shapeExponent.toDouble()).toFloat()
     }
-
-    private fun beatMsFor(bpm: Float): Double = 60_000.0 / bpm.toDouble()
 
     // ---- Normal pulse (beat filler off) ----
 
@@ -592,7 +612,7 @@ object BpmPulse {
         // Real haptic ticks land every other beat: one wide raised-cosine swell per two beats.
         // Use the same normalised origin the haptic scheduler uses so peaks land on its ticks.
         val origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(m.phaseMs, m.bpm)
-        val cycles = (positionMs.toDouble() - origin) / (beatMs * 2.0)
+        val cycles = (positionMs.toDouble() - origin) * m.invBeatMs * 0.5
         val phase = cycles - floor(cycles)
         val w = shaped(phase, m.bpm)
         val pos = positionMs.toDouble()
@@ -614,9 +634,8 @@ object BpmPulse {
     /** Normal pulse fallback (Accurate pulses off): live tempo grid plus live equaliser levels. */
     private fun pulseNormalLive(positionMs: Long): Float {
         if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return 0f
-        val beatMs = beatMsFor(anchorBpm)
-        if (beatMs <= 0.0) return 0f
-        val cycles = (positionMs.toDouble() - anchorPosMs) / (beatMs * 2.0)
+        if (anchorBeatMs <= 0.0) return 0f
+        val cycles = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs * 0.5
         val phase = cycles - floor(cycles)
         val w = shaped(phase, anchorBpm)
         val live = maxOf(bass, mid * 0.75f, treble * 0.55f)
@@ -635,7 +654,7 @@ object BpmPulse {
         val pos = positionMs.toDouble()
         // Same normalised beat origin as the haptic scheduler for both engines.
         val origin = if (anchorBpm > 0f) anchorPosMs else normalizePhase(m.phaseMs, m.bpm)
-        val beats = (pos - origin) / beatMs
+        val beats = (pos - origin) * m.invBeatMs
         val index = floor(beats).toLong()
         val phase = beats - floor(beats)
         val w = shaped(phase, m.bpm)
@@ -661,9 +680,8 @@ object BpmPulse {
     /** Filler pulse fallback (Accurate pulses off): every beat, softer off-beats, live EQ motion. */
     private fun pulseFillerLive(positionMs: Long): Float {
         if (anchorBpm < MIN_BPM || anchorBpm > MAX_BPM) return 0f
-        val beatMs = beatMsFor(anchorBpm)
-        if (beatMs <= 0.0) return 0f
-        val beats = (positionMs.toDouble() - anchorPosMs) / beatMs
+        if (anchorBeatMs <= 0.0) return 0f
+        val beats = (positionMs.toDouble() - anchorPosMs) * anchorInvBeatMs
         val index = floor(beats).toLong()
         val phase = beats - floor(beats)
         val w = shaped(phase, anchorBpm)
@@ -676,7 +694,4 @@ object BpmPulse {
         val crest = (w * amp * beatGain + bed).coerceIn(0f, 1f)
         return (FILL_FLOOR + (1f - FILL_FLOOR) * crest).coerceIn(0f, 1f)
     }
-
-    /** Tempo of the running beat clock, or 0 while idle. */
-    fun currentBpm(): Float = if (active) anchorBpm else 0f
 }

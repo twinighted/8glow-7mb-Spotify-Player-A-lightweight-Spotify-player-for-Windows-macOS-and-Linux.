@@ -15,7 +15,12 @@ pub(crate) fn query_param(query: &str, key: &str) -> Option<String> {
             Some((k, v)) => (k, v),
             None => (part, ""),
         };
-        if pct_decode(k) == key {
+        let key_match = if k.as_bytes().iter().any(|b| *b == b'%' || *b == b'+') {
+            pct_decode(k) == key
+        } else {
+            k == key
+        };
+        if key_match {
             return Some(pct_decode(v));
         }
     }
@@ -24,6 +29,9 @@ pub(crate) fn query_param(query: &str, key: &str) -> Option<String> {
 
 pub(crate) fn pct_decode(input: &str) -> String {
     let bytes = input.as_bytes();
+    if !bytes.iter().any(|b| *b == b'%' || *b == b'+') {
+        return input.to_string();
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -83,8 +91,17 @@ pub(crate) fn id_from_uri(uri: &str, prefix: &str) -> String {
 
 /// `#rrggbb` for a catalog color, or an empty string when Spotify gave none.
 pub(crate) fn color_hex(color: Option<u32>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     match color {
-        Some(c) => format!("#{:06x}", c & 0x00ff_ffff),
+        Some(c) => {
+            let c = c & 0x00ff_ffff;
+            let mut out = [0u8; 7];
+            out[0] = b'#';
+            for i in 0..6 {
+                out[1 + i] = HEX[((c >> (20 - i * 4)) & 0x0f) as usize];
+            }
+            String::from_utf8(out.to_vec()).unwrap_or_default()
+        }
         None => String::new(),
     }
 }

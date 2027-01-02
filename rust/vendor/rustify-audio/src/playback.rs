@@ -343,6 +343,8 @@ struct Song {
     /// Whole-track timing map, loaded from disk on later plays or filled by
     /// the first-play background scan.
     timing: Arc<Mutex<Option<TimingMap>>>,
+    /// Fast copy of whether a timing map is present, read on the decoder thread.
+    timing_ready: AtomicBool,
 }
 impl Song {
     fn of(reader: &StreamDecoder, rate: u32, channels: usize, duration_ms: u64) -> Self {
@@ -383,6 +385,7 @@ impl Song {
             treble: Arc::new(AtomicU32::new(0)),
             beat_phase: Arc::new(AtomicU32::new(0)),
             timing: Arc::new(Mutex::new(None)),
+            timing_ready: AtomicBool::new(false),
         }
     }
     fn bpm(&self) -> f32 {
@@ -397,8 +400,10 @@ impl Song {
         self.timing.lock().ok()?.as_ref().map(|m| m.encode())
     }
     fn set_timing(&self, map: Option<TimingMap>) {
+        let ready = map.is_some();
         if let Ok(mut slot) = self.timing.lock() {
             *slot = map;
+            self.timing_ready.store(ready, Ordering::Release);
         }
     }
     fn timing_handle(&self) -> Arc<Mutex<Option<TimingMap>>> {
@@ -824,7 +829,7 @@ fn run_stream_producer(
             let from = rebuild.map_or(tempo.position(sent) as u64, |(leave, _)| leave);
             if !beat.is_done() {
                 beat.reset_at(from as f32 * 1000. / src_rate.max(1) as f32);
-                if song.timing.lock().ok().is_none_or(|m| m.is_none()) {
+                if !song.timing_ready.load(Ordering::Acquire) {
                     bpm_shared.store(0, Ordering::Relaxed);
                     phase_shared.store(0, Ordering::Relaxed);
                 }
@@ -849,7 +854,7 @@ fn run_stream_producer(
                 treble_shared.store(hi.to_bits(), Ordering::Relaxed);
                 // Publish the phase before the tempo, so a reader that sees a new
                 // BPM never pairs it with the previous (or zero) phase.
-                let has_timing = song.timing.lock().ok().is_some_and(|m| m.is_some());
+                let has_timing = song.timing_ready.load(Ordering::Acquire);
                 if !has_timing {
                     phase_shared.store(beat.beat_phase_ms().to_bits(), Ordering::Relaxed);
                     let b = beat.bpm();
@@ -857,6 +862,9 @@ fn run_stream_producer(
                         bpm_shared.store(b.to_bits(), Ordering::Relaxed);
                     }
                 }
+                // A saved map supplies tempo, phase and timing; only the live
+                // bass/mid/treble levels are still needed from the estimator.
+                beat.set_estimate_enabled(!has_timing);
             }
             buf.extend_from_slice(decoded);
             start.packet = reader.advance();
@@ -865,7 +873,13 @@ fn run_stream_producer(
         chunk.clear();
         let frames = buf.len() / src_ch;
         // Only the bend is made here. The pitch and what is for speech take care of the pace.
+        let plain = start.pitch.is_none()
+            && stretch.is_none()
+            && !tempo.speech
+            && tempo.is_plain()
+            && tempo.is_steady();
         let long = if stretch.is_some() { 1. } else { 1. / tempo.pace(made as u64) };
+        let plain_step = src_rate << 16;
         while hungry && chunk.len() < space {
             let i = (phase / one) as usize;
             if i >= frames || (ready && i + 1 == frames) {
@@ -878,7 +892,11 @@ fn run_stream_producer(
                 let b = buf[(i + 1).min(frames - 1) * src_ch + sc];
                 chunk.push(a + (b - a) * frac);
             }
-            phase += ((src_rate << 16) as f64 * tempo.bend(made as u64)) as u64;
+            if plain {
+                phase += plain_step;
+            } else {
+                phase += ((src_rate << 16) as f64 * tempo.bend(made as u64)) as u64;
+            }
             if start.lead > 0 {
                 start.lead -= 1
             } else {

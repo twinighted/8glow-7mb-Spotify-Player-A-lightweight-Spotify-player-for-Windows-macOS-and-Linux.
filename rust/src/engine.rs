@@ -8,6 +8,7 @@
 use crate::Settings;
 use jni::objects::{JClass, JValue};
 use jni::sys::jclass;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -48,6 +49,12 @@ struct Inner {
     /// True while the player was spawned without a Spotify session for local files only.
     player_local_only: bool,
     originals: HashMap<String, Value>,
+    /// Cached JSON for the current track and queue, keyed by playback generation,
+    /// track fingerprint and upcoming content hash, so frequent state polls do not rebuild them.
+    track_key: Option<(u64, usize, Option<(u32, u64)>)>,
+    track_value: Option<Value>,
+    upcoming_key: Option<(u64, u64, usize)>,
+    upcoming_value: Value,
     foreground: bool,
 }
 
@@ -125,6 +132,10 @@ pub fn init(files_dir: &std::path::Path, settings: &Settings) -> Result<(), Stri
             player: None,
             player_local_only: false,
             originals: HashMap::new(),
+            track_key: None,
+            track_value: None,
+            upcoming_key: None,
+            upcoming_value: Value::Array(Vec::new()),
             foreground: true,
         }),
         cache,
@@ -896,13 +907,6 @@ pub fn set_repeat(mode: &str) -> String {
     })
 }
 
-pub fn set_auto_advance(on: bool) -> String {
-    with_player(|p| {
-        p.set_auto_advance(on);
-        Ok(())
-    })
-}
-
 /// Turns Spotify track loudness matching on or off for the running player.
 pub fn set_normalize(on: bool) -> String {
     with_player(|p| {
@@ -950,81 +954,182 @@ pub fn timing_map() -> String {
     }
 }
 
+#[derive(Serialize)]
+struct StateReply<'a> {
+    ok: bool,
+    active: bool,
+    playing: bool,
+    paused: bool,
+    #[serde(rename = "isPlaying")]
+    is_playing: bool,
+    #[serde(rename = "audioLoading")]
+    audio_loading: bool,
+    #[serde(rename = "positionMs")]
+    position_ms: u64,
+    #[serde(rename = "durationMs")]
+    duration_ms: u64,
+    volume: f32,
+    shuffle: bool,
+    repeat: &'static str,
+    #[serde(rename = "contextUri")]
+    context_uri: &'a str,
+    #[serde(rename = "contextLabel")]
+    context_label: &'a str,
+    error: Option<&'a str>,
+    #[serde(rename = "retryAfterSecs")]
+    retry_after_secs: Option<u64>,
+    #[serde(rename = "errorSerial")]
+    error_serial: u64,
+    #[serde(rename = "finishedSerial")]
+    finished_serial: u64,
+    #[serde(rename = "queueEndSerial")]
+    queue_end_serial: u64,
+    #[serde(rename = "emptyNextSerial")]
+    empty_next_serial: u64,
+    #[serde(rename = "autoAdvance")]
+    auto_advance: bool,
+    #[serde(rename = "audioBackend")]
+    audio_backend: &'a str,
+    #[serde(rename = "formatLabel")]
+    format_label: &'a str,
+    bpm: f32,
+    bass: f32,
+    mid: f32,
+    treble: f32,
+    #[serde(rename = "beatPhaseMs")]
+    beat_phase_ms: f32,
+    #[serde(rename = "playbackGeneration")]
+    playback_generation: u64,
+    track: Option<&'a Value>,
+    upcoming: &'a Value,
+}
+
+/// Content hash of the visible upcoming rows, so queue moves and undo always
+/// invalidate the cached JSON even when the Arc address is reused.
+fn upcoming_signature(items: &[rustify_player::UpcomingItem]) -> u64 {
+    let mut hash: u64 = 1469598103934665603;
+    for item in items.iter().take(MAX_UPCOMING) {
+        for b in item.track.uri.bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        for v in [
+            item.track.duration_ms,
+            match &item.source {
+                UpcomingSource::UserQueue(_) => 1,
+                UpcomingSource::Context(_) => 2,
+                UpcomingSource::Autoplay(_) => 3,
+            },
+            item.move_locked as u64,
+        ] {
+            hash ^= v;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+    }
+    hash ^= items.len() as u64;
+    hash.wrapping_mul(1099511628211)
+}
+
 /// Snapshot of the native player for the Kotlin UI. Cheap and lock-bounded:
 /// the engine never holds its lock during network or audio work.
 pub fn state() -> String {
     let Some(engine) = ENGINE.get() else {
         return json!({ "ok": true, "active": false }).to_string();
     };
-    let inner = lock_inner(engine);
-    let Some(player) = inner.player.as_ref() else {
-        return json!({ "ok": true, "active": false }).to_string();
-    };
+    let mut inner = lock_inner(engine);
     // Acknowledge before reading the newest snapshot so changes racing with
     // this read wake the listener again.
-    player.acknowledge_playback_change();
-    let snap = player.snapshot();
+    let snap = {
+        let Some(player) = inner.player.as_ref() else {
+            return json!({ "ok": true, "active": false }).to_string();
+        };
+        player.acknowledge_playback_change();
+        player.snapshot()
+    };
     let duration_ms = if snap.duration_ms > 0 {
         snap.duration_ms
     } else {
         snap.now_playing.as_ref().map(|t| t.duration_ms).unwrap_or(0)
     };
-    let track = snap.now_playing.as_ref().map(|t| track_json(t, &inner.originals));
-    let upcoming: Vec<Value> = snap
-        .upcoming
-        .iter()
-        .take(MAX_UPCOMING)
-        .map(|item| {
-            let mut v = track_json(&item.track, &inner.originals);
-            if let Some(obj) = v.as_object_mut() {
-                // Queue rows can move only inside one source (user queue, context or autoplay).
-                let group = match &item.source {
-                    UpcomingSource::UserQueue(_) => "user",
-                    UpcomingSource::Context(_) => "context",
-                    UpcomingSource::Autoplay(_) => "autoplay",
-                };
-                obj.insert("queueGroup".into(), Value::String(group.into()));
-                // Locked rows (repeat-context current song, wrapped repeat rows) never move.
-                obj.insert("queueFixed".into(), Value::Bool(item.move_locked));
-            }
-            v
-        })
-        .collect();
+    let originals_len = inner.originals.len();
+    let track_sig = snap.now_playing.as_ref().map(|t| {
+        let mut hash: u32 = 2166136261;
+        for b in t.uri.bytes() {
+            hash ^= b as u32;
+            hash = hash.wrapping_mul(16777619);
+        }
+        (hash, t.duration_ms)
+    });
+    let track_key = (snap.playback_generation, originals_len, track_sig);
+    if inner.track_key != Some(track_key) {
+        let value = snap.now_playing.as_ref().map(|t| track_json(t, &inner.originals));
+        inner.track_key = Some(track_key);
+        inner.track_value = value;
+    }
+    let upcoming_key = (
+        snap.playback_generation,
+        upcoming_signature(&snap.upcoming),
+        originals_len,
+    );
+    if inner.upcoming_key != Some(upcoming_key) {
+        let upcoming: Vec<Value> = snap
+            .upcoming
+            .iter()
+            .take(MAX_UPCOMING)
+            .map(|item| {
+                let mut v = track_json(&item.track, &inner.originals);
+                if let Some(obj) = v.as_object_mut() {
+                    // Queue rows can move only inside one source (user queue, context or autoplay).
+                    let group = match &item.source {
+                        UpcomingSource::UserQueue(_) => "user",
+                        UpcomingSource::Context(_) => "context",
+                        UpcomingSource::Autoplay(_) => "autoplay",
+                    };
+                    obj.insert("queueGroup".into(), Value::String(group.into()));
+                    // Locked rows (repeat-context current song, wrapped repeat rows) never move.
+                    obj.insert("queueFixed".into(), Value::Bool(item.move_locked));
+                }
+                v
+            })
+            .collect();
+        inner.upcoming_key = Some(upcoming_key);
+        inner.upcoming_value = Value::Array(upcoming);
+    }
     let error = snap.error.as_deref().map(crate::playback_error_info);
     let retry_after = snap.error.as_deref().and_then(crate::playback_retry_secs);
-    json!({
-        "ok": true,
-        "active": true,
-        "playing": snap.playing,
-        "paused": snap.paused,
-        "isPlaying": snap.is_on(),
-        "audioLoading": snap.audio_loading,
-        "positionMs": snap.position_ms,
-        "durationMs": duration_ms,
-        "volume": snap.volume,
-        "shuffle": snap.shuffle,
-        "repeat": repeat_name(snap.repeat),
-        "contextUri": snap.context_uri,
-        "contextLabel": snap.context_label,
-        "error": error,
-        "retryAfterSecs": retry_after,
-        "errorSerial": snap.error_serial,
-        "finishedSerial": snap.finished_serial,
-        "queueEndSerial": snap.queue_end_serial,
-        "emptyNextSerial": snap.empty_next_serial,
-        "autoAdvance": snap.auto_advance,
-        "audioBackend": snap.audio_backend,
-        "formatLabel": snap.format_label,
-        "bpm": snap.bpm,
-        "bass": snap.bass,
-        "mid": snap.mid,
-        "treble": snap.treble,
-        "beatPhaseMs": snap.beat_phase_ms,
-        "playbackGeneration": snap.playback_generation,
-        "track": track.unwrap_or(Value::Null),
-        "upcoming": upcoming,
-    })
-    .to_string()
+    let reply = StateReply {
+        ok: true,
+        active: true,
+        playing: snap.playing,
+        paused: snap.paused,
+        is_playing: snap.is_on(),
+        audio_loading: snap.audio_loading,
+        position_ms: snap.position_ms,
+        duration_ms,
+        volume: snap.volume,
+        shuffle: snap.shuffle,
+        repeat: repeat_name(snap.repeat),
+        context_uri: &snap.context_uri,
+        context_label: &snap.context_label,
+        error: error.as_deref(),
+        retry_after_secs: retry_after,
+        error_serial: snap.error_serial,
+        finished_serial: snap.finished_serial,
+        queue_end_serial: snap.queue_end_serial,
+        empty_next_serial: snap.empty_next_serial,
+        auto_advance: snap.auto_advance,
+        audio_backend: snap.audio_backend,
+        format_label: &snap.format_label,
+        bpm: snap.bpm,
+        bass: snap.bass,
+        mid: snap.mid,
+        treble: snap.treble,
+        beat_phase_ms: snap.beat_phase_ms,
+        playback_generation: snap.playback_generation,
+        track: inner.track_value.as_ref(),
+        upcoming: &inner.upcoming_value,
+    };
+    serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into())
 }
 
 fn valid_uri_arg(uri: &str) -> Result<&str, String> {

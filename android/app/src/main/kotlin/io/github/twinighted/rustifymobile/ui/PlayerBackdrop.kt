@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -29,7 +30,6 @@ class PlayerBackdropView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dimPaint = Paint()
-    private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val driftPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     /** When true this view draws only the soft blurred band behind the bottom controls. */
@@ -83,17 +83,35 @@ class PlayerBackdropView(context: Context) : View(context) {
             canvas.drawBitmap(bmp, null, dst, driftPaint)
         }
         driftPaint.alpha = 255
-        // A moving song-colour light sweeps across the blended thumbnails.
+        // A moving song-colour light sweeps across the blended thumbnails. The gradient
+        // shape stays cached and only its matrix moves, so no shader is allocated per frame.
         val sweepX = (t * 1.3f - 0.15f) * w
-        driftPaint.shader = RadialGradient(
-            sweepX, h * (0.35f + 0.20f * (1f - t)), w * 0.72f,
-            intArrayOf(Ui.withAlpha(wash.dom, 0.20f), Ui.withAlpha(wash.sec, 0.08f), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
-        )
+        val sweepY = h * (0.35f + 0.20f * (1f - t))
+        if (sweepShader == null || sweepW != w || sweepH != h || sweepDom != wash.dom || sweepSec != wash.sec) {
+            sweepW = w; sweepH = h; sweepDom = wash.dom; sweepSec = wash.sec
+            sweepShader = RadialGradient(
+                0f, 0f, w * 0.72f,
+                intArrayOf(Ui.withAlpha(wash.dom, 0.20f), Ui.withAlpha(wash.sec, 0.08f), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        sweepMatrix.setTranslate(sweepX, sweepY)
+        sweepShader?.setLocalMatrix(sweepMatrix)
+        driftPaint.shader = sweepShader
         canvas.drawRect(0f, 0f, w, h, driftPaint)
         driftPaint.shader = null
     }
     private val dst = RectF()
+    private val sweepMatrix = Matrix()
+    private var sweepShader: RadialGradient? = null
+    private var sweepW = 0f
+    private var sweepH = 0f
+    private var sweepDom = 0
+    private var sweepSec = 0
+    private var bandShader: LinearGradient? = null
+    private var bandTop = -1f
+    private var bandH = 0
+    private val hsv = FloatArray(3)
     private var url: String? = null
     private var bitmap: Bitmap? = null
     private var requestedPx = 0
@@ -168,6 +186,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         glowTop = null
         glowBottom = null
         fadeShader = null
+        sweepShader = null
+        bandShader = null
         invalidate()
     }
 
@@ -218,6 +238,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         glowTop = null
         glowBottom = null
         fadeShader = null
+        sweepShader = null
+        bandShader = null
     }
 
     private fun loadArt(nextUrl: String) {
@@ -240,6 +262,8 @@ class PlayerBackdropView(context: Context) : View(context) {
         glowTop = null
         glowBottom = null
         fadeShader = null
+        sweepShader = null
+        bandShader = null
         val u = url
         if (!u.isNullOrEmpty() && bitmap == null && requestedPx == 0) loadArt(u)
     }
@@ -352,11 +376,15 @@ class PlayerBackdropView(context: Context) : View(context) {
                     canvas.drawBitmap(bmp, null, dst, bitmapPaint)
                     bitmapPaint.alpha = 255
                 }
-                paint.shader = LinearGradient(
-                    0f, top, 0f, h.toFloat(),
-                    intArrayOf(Color.TRANSPARENT, 0xB0000000.toInt(), 0xEA000000.toInt()),
-                    floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
-                )
+                if (bandShader == null || bandTop != top || bandH != h) {
+                    bandTop = top; bandH = h
+                    bandShader = LinearGradient(
+                        0f, top, 0f, h.toFloat(),
+                        intArrayOf(Color.TRANSPARENT, 0xB0000000.toInt(), 0xEA000000.toInt()),
+                        floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+                    )
+                }
+                paint.shader = bandShader
                 canvas.drawRect(0f, top, w.toFloat(), h.toFloat(), paint)
                 paint.shader = null
                 canvas.restoreToCount(save)
@@ -420,7 +448,6 @@ class PlayerBackdropView(context: Context) : View(context) {
     }
 
     private fun saturated(color: Int, factor: Float): Int {
-        val hsv = FloatArray(3)
         Color.colorToHSV(color, hsv)
         hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
         hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)

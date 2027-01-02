@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.9.3";
+const VERSION: &str = "0.2.9.5";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -700,11 +700,16 @@ fn timestamp_utc() -> String {
 }
 
 fn url_encode(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len() * 2);
-    for b in s.as_bytes() {
+    for &b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
-            _ => out.push_str(&format!("%{:02X}", b)),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
         }
     }
     out
@@ -1178,8 +1183,32 @@ fn lrclib_record(v: &Value) -> Option<(String, String, bool)> {
 /// Turns plain lyrics text from a second source into clean lines: drops
 /// bracketed credit tags and empty lines, and trims extra spaces.
 fn clean_plain_lyrics(raw: &str) -> String {
+    // Normalise CRLF and lone CR to LF without touching the input when it is already clean.
+    let normalized: std::borrow::Cow<'_, str> = if raw.as_bytes().contains(&b'\r') {
+        let bytes = raw.as_bytes();
+        let mut text = String::with_capacity(raw.len());
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' {
+                text.push_str(&raw[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 1;
+                }
+                text.push('\n');
+                i += 1;
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        text.push_str(&raw[start..]);
+        std::borrow::Cow::Owned(text)
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
     let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").replace('\r', "\n").lines() {
+    for line in normalized.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             if !out.is_empty() && out.last().is_some_and(|l| !l.is_empty()) {
@@ -1191,7 +1220,15 @@ fn clean_plain_lyrics(raw: &str) -> String {
         if tag {
             continue;
         }
-        let cleaned: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut cleaned = String::with_capacity(trimmed.len());
+        let mut first = true;
+        for word in trimmed.split_whitespace() {
+            if !first {
+                cleaned.push(' ');
+            }
+            cleaned.push_str(word);
+            first = false;
+        }
         if cleaned == "..." || cleaned.eq_ignore_ascii_case("paroles de la chanson") {
             continue;
         }
@@ -1519,7 +1556,8 @@ fn settings_set(patch_json: &str) -> String {
         if let Err(e) = write_atomic(&c.files_dir.join("settings.json"), &serde_json::to_string_pretty(&c.settings).unwrap_or_default()) {
             return json!({ "ok": false, "error": e, "settings": c.settings }).to_string();
         }
-        json!({ "ok": true, "settings": c.settings }).to_string()
+        let body = serde_json::to_string(&c.settings).unwrap_or_else(|_| "{}".into());
+        format!("{{\"ok\":true,\"settings\":{body}}}")
     })
 }
 
@@ -2014,24 +2052,6 @@ pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativ
             }
         })
     })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_io_github_twinighted_rustifymobile_core_Native_nativePlayerSetAutoAdvance<'l>(
-    mut env: JNIEnv<'l>,
-    _class: JClass<'l>,
-    on: jboolean,
-) -> jstring {
-    ffi(&mut env, |_| engine_json(|| {
-        #[cfg(feature = "engine")]
-        {
-            engine::set_auto_advance(on != 0)
-        }
-        #[cfg(not(feature = "engine"))]
-        {
-            err("Playback engine is not built in this build")
-        }
-    }))
 }
 
 #[no_mangle]

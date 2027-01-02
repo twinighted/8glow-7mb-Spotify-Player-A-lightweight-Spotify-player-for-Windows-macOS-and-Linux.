@@ -660,18 +660,17 @@ fn color_json(color: Option<u32>) -> Value {
 
 fn track_json(track: &Track) -> Value {
     let id = id_from_uri(&track.uri, "spotify:track:");
-    let artists: Vec<Value> = track
+    let mut artists: Vec<Value> = track
         .artists
         .iter()
         .map(|a| {
             json!({
                 "id": id_from_uri(&a.uri, "spotify:artist:"),
-                "uri": a.uri,
-                "name": a.name,
+                "uri": a.uri.as_str(),
+                "name": a.name.as_str(),
             })
         })
         .collect();
-    let mut artists = artists;
     if artists.is_empty() {
         let name = if track.artist_names.trim().is_empty() {
             "Unknown artist"
@@ -680,14 +679,8 @@ fn track_json(track: &Track) -> Value {
         };
         artists.push(json!({ "id": "", "uri": "", "name": name }));
     }
-    let (album_id, album_uri, album_name) = match track.album.as_ref() {
-        Some(a) => (
-            id_from_uri(&a.uri, "spotify:album:"),
-            a.uri.clone(),
-            a.name.clone(),
-        ),
-        None => (String::new(), String::new(), String::new()),
-    };
+    let album = track.album.as_ref();
+    let album_id = album.map(|a| id_from_uri(&a.uri, "spotify:album:")).unwrap_or_default();
     let mut o = json!({
         "type": "track",
         "id": id,
@@ -696,8 +689,8 @@ fn track_json(track: &Track) -> Value {
         "artists": artists,
         "album": {
             "id": album_id,
-            "uri": album_uri,
-            "name": album_name,
+            "uri": album.map(|a| a.uri.as_str()).unwrap_or(""),
+            "name": album.map(|a| a.name.as_str()).unwrap_or(""),
             "images": images_json(&track.art),
         },
         "duration_ms": track.duration_ms,
@@ -816,23 +809,19 @@ fn artist_page_json(page: &ArtistPage) -> Value {
 }
 
 fn artist_albums_json(page: &ArtistPage) -> Vec<Value> {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
     // Kotlin asks for album and single groups only (include_groups=album,single).
     for card in page.albums.iter().chain(page.singles.iter()) {
-        if !card.uri.starts_with("spotify:album:") || !seen.insert(card.uri.clone()) {
+        if !card.uri.starts_with("spotify:album:") || !seen.insert(card.uri.as_str()) {
             continue;
         }
         let facts = page.releases.get(&card.uri);
-        let release = facts
-            .map(|f| {
-                if !f.date.is_empty() {
-                    f.date.clone()
-                } else {
-                    f.year.map(|y| y.to_string()).unwrap_or_default()
-                }
-            })
-            .unwrap_or_default();
+        let release: std::borrow::Cow<'_, str> = match facts {
+            Some(f) if !f.date.is_empty() => std::borrow::Cow::Borrowed(f.date.as_str()),
+            Some(f) => std::borrow::Cow::Owned(f.year.map(|y| y.to_string()).unwrap_or_default()),
+            None => std::borrow::Cow::Borrowed(""),
+        };
         out.push(json!({
             "type": "album",
             "id": id_from_uri(&card.uri, "spotify:album:"),

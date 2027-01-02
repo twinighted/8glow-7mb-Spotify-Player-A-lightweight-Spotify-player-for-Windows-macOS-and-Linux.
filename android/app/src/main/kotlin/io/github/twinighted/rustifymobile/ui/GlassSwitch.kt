@@ -58,20 +58,22 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val pulse = if (playing && settings.animations && settings.bpmPulse) BpmPulse.value else 0f
         val pulseCol = BpmPulse.pulseColor(accent)
         val strong = settings.strongerOutlines
-        val outline = settings.outlineOpacity
-        val base = if (strong) 1f else (0.68f + 0.32f * outline).coerceIn(0f, 1f)
+        val outline = Ui.outlineStrength(settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(settings.outlineOpacity)
+        val base = Ui.outlineRimAlpha(settings.outlineOpacity, strong, soft = true)
         // Settings row outlines stay solid clear white and never fade or pulse while
         // nothing plays. Only an audible song adds the gentle song-colour breath.
-        rim.strokeWidth = (if (strong) 1.2f else 0.95f) * dm + (if (playing) 0.16f * pulse * dm else 0f)
+        rim.strokeWidth = (if (strong) 1.2f else 0.95f) * dm * outlineWidth + (if (playing) 0.16f * pulse * dm else 0f)
         rim.color = if (playing && pulse > 0.001f) Ui.mix(
             Ui.withAlpha(Color.WHITE, base),
             Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.72f)),
             0.55f
         ) else Ui.withAlpha(Color.WHITE, base)
         canvas.drawRoundRect(rect, r, r, rim)
-        if (strong) {
-            rim.strokeWidth = 0.7f * dm
-            rim.color = if (playing) Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.24f) else Ui.withAlpha(Color.WHITE, 0.24f)
+        if (strong || outlineExtra > 0.01f) {
+            rim.strokeWidth = (0.7f + 0.2f * outlineExtra) * dm
+            rim.color = if (playing) Ui.withAlpha(Ui.lighten(accent, 0.4f), (0.24f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.45f)) else Ui.withAlpha(Color.WHITE, (0.24f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.45f))
             rect.set(left + 1.2f * dm, top + 1.2f * dm, left + trackW - 1.2f * dm, top + trackH - 1.2f * dm)
             canvas.drawRoundRect(rect, r - 1.2f * dm, r - 1.2f * dm, rim)
             rect.set(left, top, left + trackW, top + trackH)

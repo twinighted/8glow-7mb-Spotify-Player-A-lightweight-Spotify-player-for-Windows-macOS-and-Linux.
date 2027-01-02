@@ -33,6 +33,7 @@ class SongBackgroundView(context: Context) : View(context) {
     private var cachedBase = 0
     private var cachedGlass = -1f
     private var cachedMode = ""
+    private val hsv = FloatArray(3)
 
     // Shared animated palette wash state.
     private val wash = PaletteWash()
@@ -196,7 +197,6 @@ class SongBackgroundView(context: Context) : View(context) {
     }
 
     private fun saturated(color: Int, factor: Float): Int {
-        val hsv = FloatArray(3)
         Color.colorToHSV(color, hsv)
         hsv[1] = (hsv[1] * factor).coerceIn(0f, 1f)
         hsv[2] = (hsv[2] * (1f + (factor - 1f) * 0.35f)).coerceIn(0f, 1f)

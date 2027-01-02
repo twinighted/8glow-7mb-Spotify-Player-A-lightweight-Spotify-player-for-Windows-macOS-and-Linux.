@@ -857,6 +857,23 @@ mod tests {
     }
 
     #[test]
+    fn plain_steady_tempo_uses_constant_resample_step() {
+        let tempo = Tempo::steady(0, 1.0);
+        assert!(tempo.is_plain() && tempo.is_steady());
+        for rate in [8000u64, 44_100, 48_000] {
+            let mut slow_phase = 0u64;
+            let mut fast_phase = 0u64;
+            for made in 0..100_000u64 {
+                slow_phase += ((rate << 16) as f64 * tempo.bend(made)) as u64;
+                fast_phase += rate << 16;
+                if made % 997 == 0 { assert_eq!(slow_phase, fast_phase, "rate={rate} made={made}"); }
+            }
+            assert_eq!(slow_phase, fast_phase);
+        }
+        assert!(!Tempo::steady(0, 1.05).is_plain());
+    }
+
+    #[test]
     fn the_position_is_the_sum_of_the_speeds() {
         let tempo = Tempo::matched(1000, 1.05, [1.; 2], 3000, 100);
         let mut position = 1000.;

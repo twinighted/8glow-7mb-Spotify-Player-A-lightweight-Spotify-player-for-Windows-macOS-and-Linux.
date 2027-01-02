@@ -330,7 +330,6 @@ class PlayerController(private val app: RustifyApp) {
         val prevTrackId = prevTrack?.id
         val prevPlaying = state.isPlaying
         val prevBpm = state.bpm
-        val prevPosition = state.progressMs
         val queueChanged = queue != snap.queue
         val next = snap.state
         state = next

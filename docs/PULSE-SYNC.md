@@ -1,4 +1,4 @@
-# Pulse sync method (0.2.9.3)
+# Pulse sync method (0.2.9.5)
 
 ## Goal
 
@@ -32,7 +32,7 @@ the whole decoded waveform once:
   first beat after a lock, keep a 90 ms minimum gap and stop when the screen is
   off. The strength slider and all timing stay exactly as in 0.2.9.2.
 
-## Pulse clock (rewritten in 0.2.9.3)
+## Pulse clock (rewritten in 0.2.9.3, tuned in 0.2.9.5)
 
 - `BpmPulse` reads the audio playback position every display frame and uses the
   same beat grid as the haptic engine. The old live EQ pulse, old map pulse and

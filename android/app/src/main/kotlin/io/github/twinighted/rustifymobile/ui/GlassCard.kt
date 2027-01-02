@@ -37,6 +37,8 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
     private var bodyShader: LinearGradient? = null
     private var highlightShader: LinearGradient? = null
     private var rimShader: LinearGradient? = null
+    private var sheetHighlightShader: LinearGradient? = null
+    private var cachedSheetH = 0
 
     init {
         setWillNotDraw(false)
@@ -60,12 +62,15 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
                 fill.color = Color.argb((sheetDim * 255f).toInt().coerceIn(0, 255), 5, 6, 9)
                 canvas.drawRoundRect(rect, r, r, fill)
                 // Faint top sheen keeps the panel from looking flat.
-                highlightShader = LinearGradient(
-                    0f, 0f, 0f, height * 0.40f,
-                    intArrayOf(Ui.withAlpha(Color.WHITE, 0.07f), Color.TRANSPARENT),
-                    null, Shader.TileMode.CLAMP
-                )
-                fill.shader = highlightShader
+                if (sheetHighlightShader == null || cachedSheetH != height) {
+                    cachedSheetH = height
+                    sheetHighlightShader = LinearGradient(
+                        0f, 0f, 0f, height * 0.40f,
+                        intArrayOf(Ui.withAlpha(Color.WHITE, 0.07f), Color.TRANSPARENT),
+                        null, Shader.TileMode.CLAMP
+                    )
+                }
+                fill.shader = sheetHighlightShader
                 canvas.drawRoundRect(rect, r, r, fill)
                 fill.shader = null
             }
@@ -74,9 +79,11 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         val r = cornerDp * dm
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         val glass = AppState.settings.glassOpacity
-        val outline = AppState.settings.outlineOpacity
+        val outline = Ui.outlineStrength(AppState.settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(AppState.settings.outlineOpacity)
         val strong = AppState.settings.strongerOutlines
-        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
+        val rimAlpha = Ui.outlineRimAlpha(AppState.settings.outlineOpacity, strong)
         val clear = AppState.settings.transparentGlass
         if (bodyShader == null || cachedW != width || cachedH != height || cachedAccent != accent || cachedGlass != glass || cachedOutline != outline || cachedClear != clear || cachedStrong != strong) {
             cachedW = width; cachedH = height; cachedAccent = accent; cachedGlass = glass; cachedOutline = outline; cachedClear = clear; cachedStrong = strong
@@ -140,14 +147,14 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         canvas.drawRoundRect(rect, r, r, fill)
         fill.shader = null
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        rim.strokeWidth = (if (strong) 1.35f else 1.0f) * dm
+        rim.strokeWidth = (if (strong) 1.35f else 1.0f) * dm * outlineWidth
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
-        if (strong) {
+        if (strong || outlineExtra > 0.01f) {
             // A fine inner light line gives the stronger-outline setting a clean glow.
-            rim.strokeWidth = 0.8f * dm
-            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.45f), 0.26f)
+            rim.strokeWidth = (0.8f + 0.25f * outlineExtra) * dm
+            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.45f), (0.26f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.5f))
             rect.set(1.4f * dm, 1.4f * dm, width - 1.4f * dm, height - 1.4f * dm)
             canvas.drawRoundRect(rect, (r - 1.4f * dm).coerceAtLeast(0f), (r - 1.4f * dm).coerceAtLeast(0f), rim)
             rect.set(0f, 0f, width.toFloat(), height.toFloat())

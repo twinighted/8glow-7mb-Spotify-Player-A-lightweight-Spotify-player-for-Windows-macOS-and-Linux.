@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.3 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.5 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -47,6 +47,19 @@ object PatchNotesScreen {
 
     private val releases: List<Release> = listOf(
         Release(
+            version = "0.2.9.5",
+            summary = "Engine and UI optimisation pass with no visible change, checked dead code cleanup, and outlines that now map to twice the old strength on the same 0 to 100 slider. Clean edition only.",
+            metrics = listOf(
+                m("ui", 97, "All screens look the same. The outlines slider keeps the same labels and default, but 50 now matches the old 100 and 100 reaches the old 200, with thicker rims and clamped glow. Saved values keep the slider number the user picked."),
+                m("stability", 97, "Haptics and pulse feel stay as in 0.2.9.3. Beat estimation and timing map scans are faster, equaliser bypass is lighter, and pulse timing lookups use precomputed beat maths."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback or the settings layout. The app version is 0.2.9.5 with versionCode 20905."),
+                m("performance", 92, "Beat estimator and timing scanner are about 3x and 2.4x faster in host tests, and no tempo estimate runs once a song timing map is ready. The UI builds fewer gradients, shaders and paths per frame and skips palette extraction for thumbnails and avatars.")
+            ),
+            knownIssues = listOf(
+                "Phone frame-cost and battery readings for 0.2.9.5 are not measured; host tests and app build checks only. Outlines and pulse feel still need a phone check on a 120 Hz screen."
+            )
+        ),
+        Release(
             version = "0.2.9.3",
             summary = "New pulse systems written from scratch, a Beat filler switch off by default, a soft song-palette glow around the thumbnail, steady dock and buttons, and fixes for the lyrics sheet opening and BitChord album art.",
             metrics = listOf(
@@ -74,10 +87,10 @@ object PatchNotesScreen {
             )
         ),
         Release(
-            version = "0.2.9.1 Spyware",
+            version = "0.2.9.1 test edition",
             summary = "Separate logging-only test edition of 0.2.9 for one tester. All 0.2.9 features stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
             metrics = listOf(
-                m("ui", 90, "Adds a Spyware logs card in Settings with Export and Share. No other screen changes."),
+                m("ui", 90, "Adds a logs card in Settings with Export and Share. No other screen changes."),
                 m("stability", 91, "Keeps the 0.2.9 playback and pulse behaviour and adds event, slowdown, error and crash logging."),
                 m("interconnectivity", 84, "Keeps the same Discord card and Spotify connection as 0.2.9."),
                 m("performance", 78, "Samples phone readings every 0.1 seconds while the app runs, so battery use is higher than the normal build.")

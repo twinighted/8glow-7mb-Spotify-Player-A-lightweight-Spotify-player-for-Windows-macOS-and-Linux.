@@ -650,6 +650,53 @@ impl EqRuntime {
     /// Zero-latency, channel-linked sample peak limiter after volume and fade.
     #[inline]
     pub(crate) fn frame(&mut self, frame: &mut [f32], volume: f32) {
+        // Fast bypass: no active bands, preamp is 1, no effect, no limiter and
+        // no capture. Normal audio is finite and small, so the per-sample filter
+        // path would only copy the same value. Anything unusual falls back to it.
+        let bypass = !self.capture
+            && !self.enabled
+            && self.count == 0
+            && self.preamp == 1.
+            && self.effect_mix <= 0.001
+            && self.active_effect == EqEffect::None
+            && self.wanted_effect == EqEffect::None
+            && self.limit >= 1.;
+        if bypass {
+            let mut normal = true;
+            let mut in_peak = 0f32;
+            for &x in frame.iter() {
+                if !x.is_finite() || x.abs() > 16. {
+                    normal = false;
+                    break;
+                }
+                in_peak = in_peak.max(x.abs());
+            }
+            if normal {
+                if volume == 1. {
+                    if in_peak <= 1. {
+                        return;
+                    }
+                    self.limit = 1. / in_peak;
+                    for s in frame.iter_mut() {
+                        *s = (*s * self.limit).clamp(-1., 1.);
+                    }
+                    return;
+                }
+                let mut peak = 0f32;
+                for x in frame.iter_mut() {
+                    *x *= volume;
+                    peak = peak.max(x.abs());
+                }
+                if peak <= 1. {
+                    return;
+                }
+                self.limit = 1. / peak;
+                for s in frame.iter_mut() {
+                    *s = (*s * self.limit).clamp(-1., 1.);
+                }
+                return;
+            }
+        }
         let mut peak = 0f32;
         for (c, x) in frame.iter_mut().enumerate() {
             *x = self.process(c, *x);
@@ -924,6 +971,24 @@ mod tests {
                 assert!(diff > 0.5, "{effect:?} diff={diff}");
             }
         }
+    }
+
+    #[test]
+    fn bypass_frame_matches_plain_volume_scaling() {
+        let eq = Arc::new(EqShared::new());
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        rt.begin_buffer();
+        for n in 0..2000 {
+            let x = (n as f32 * 0.013).sin() * 0.4;
+            let mut frame = [x, -x * 0.5];
+            let expect = [x * 0.7, -x * 0.5 * 0.7];
+            rt.frame(&mut frame, 0.7);
+            assert_eq!(frame[0].to_bits(), expect[0].to_bits());
+            assert_eq!(frame[1].to_bits(), expect[1].to_bits());
+        }
+        let mut loud = [2.0f32, -2.0];
+        rt.frame(&mut loud, 1.0);
+        assert_eq!(loud, [1.0, -1.0]);
     }
 
     #[test]

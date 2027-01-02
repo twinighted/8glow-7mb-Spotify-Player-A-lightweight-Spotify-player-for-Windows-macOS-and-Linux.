@@ -10,14 +10,18 @@ import kotlin.math.floor
 class PulseMap(
     val bpm: Float,
     val phaseMs: Float,
-    val slotMs: Float,
     val durationMs: Long,
-    private val energy: IntArray,
+    energy: IntArray,
     private val quiet: BooleanArray,
     drops: List<Pair<Long, Float>>,
     kicks: List<Pair<Long, Float>>
 ) {
-    val beatMs: Double get() = 60_000.0 / bpm.coerceAtLeast(1f).toDouble()
+    /** Beat length in ms, computed once per map instead of on every frame. */
+    val beatMs: Double = 60_000.0 / bpm.coerceAtLeast(1f).toDouble()
+    /** Reciprocal beat length for allocation-free, division-free per-frame lookups. */
+    val invBeatMs: Double = 1.0 / beatMs
+    /** Per-beat energy already scaled to 0..1, so lookups do no division. */
+    private val energyLevels = FloatArray(energy.size) { energy[it] / 9f }
     private val dropTimes = LongArray(drops.size) { drops[it].first }
     private val dropLevels = FloatArray(drops.size) { drops[it].second }
     private val kickTimes = LongArray(kicks.size) { kicks[it].first }
@@ -35,10 +39,8 @@ class PulseMap(
 
     /** Smoothly interpolated energy (0..1) of the beat around this position. */
     fun energyAt(positionMs: Double): Float {
-        if (energy.isEmpty()) return 0.5f
-        val beat = beatMs
-        if (beat <= 0.0) return 0.5f
-        val f = (positionMs - phaseMs) / beat
+        if (energyLevels.isEmpty()) return 0.5f
+        val f = (positionMs - phaseMs) * invBeatMs
         val k = floor(f).toInt()
         val frac = (f - k).toFloat()
         val a = slotEnergy(k)
@@ -50,9 +52,7 @@ class PulseMap(
     /** Smooth quiet mask: 1 in quiet sections, 0 in normal parts. */
     fun quietAt(positionMs: Double): Float {
         if (quiet.isEmpty()) return 0f
-        val beat = beatMs
-        if (beat <= 0.0) return 0f
-        val f = (positionMs - phaseMs) / beat
+        val f = (positionMs - phaseMs) * invBeatMs
         val k = floor(f).toInt()
         val frac = (f - k).toFloat()
         val a = if (slotQuiet(k)) 1f else 0f
@@ -62,9 +62,9 @@ class PulseMap(
     }
 
     private fun slotEnergy(index: Int): Float {
-        if (index < 0) return energy.first() / 9f
-        if (index >= energy.size) return energy.last() / 9f
-        return energy[index] / 9f
+        if (index < 0) return energyLevels[0]
+        if (index >= energyLevels.size) return energyLevels[energyLevels.size - 1]
+        return energyLevels[index]
     }
 
     private fun slotQuiet(index: Int): Boolean {
@@ -154,7 +154,7 @@ class PulseMap(
             if (energy.isEmpty() || energy.length != quiet.length) return null
             val energyArray = IntArray(energy.length) { i -> (energy[i] - '0').coerceIn(0, 9) }
             val quietArray = BooleanArray(quiet.length) { i -> quiet[i] == '1' }
-            return PulseMap(bpm, phase, slot, duration, energyArray, quietArray, drops, kicks)
+            return PulseMap(bpm, phase, duration, energyArray, quietArray, drops, kicks)
         }
 
         private fun parseEvents(text: String, out: MutableList<Pair<Long, Float>>) {

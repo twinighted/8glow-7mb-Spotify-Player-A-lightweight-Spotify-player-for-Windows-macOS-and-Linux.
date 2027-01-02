@@ -108,9 +108,11 @@ class ArtView(context: Context) : View(context) {
         if (rect.width() <= 0) return
         val r = cornerDp * dm
         val settings = AppState.settings
-        val outline = settings.outlineOpacity
+        val outline = Ui.outlineStrength(settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(settings.outlineOpacity)
         val strong = settings.strongerOutlines
-        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
+        val rimAlpha = Ui.outlineRimAlpha(settings.outlineOpacity, strong)
         val playing = BpmPulse.isRunning
         val beat = if (playing && settings.animations && settings.bpmPulse && settings.pulseThumbnail) BpmPulse.value else 0f
         // Bass-driven thumbnail pulse is its own switch: the thin rim glow breathes with
@@ -132,12 +134,12 @@ class ArtView(context: Context) : View(context) {
         // so the halo never switches on or off.
         glow.style = Paint.Style.STROKE
         glow.alpha = 255
-        val halo = (baseGlow + 0.28f * energy) * (if (strong) 1.22f else 1f)
+        val halo = (baseGlow + 0.28f * energy) * (if (strong) 1.22f else 1f) * (1f + 0.45f * outlineExtra)
         if (halo > 0.001f) {
             for (i in 0..3) {
-                val grow = (0.6f + i * 1.1f + 0.8f * energy) * dm
-                glow.strokeWidth = ((1.8f + i * 0.6f) * dm)
-                glow.color = Ui.withAlpha(pulseCol, (halo * (0.62f - i * 0.13f)).coerceIn(0f, 0.46f))
+                val grow = (0.6f + i * 1.1f + 0.8f * energy) * dm * outlineWidth
+                glow.strokeWidth = ((1.8f + i * 0.6f) * dm * outlineWidth).coerceAtMost(4.2f * dm)
+                glow.color = Ui.withAlpha(pulseCol, (halo * (0.62f - i * 0.13f)).coerceIn(0f, 0.62f))
                 canvas.drawRoundRect(rect.left - grow, rect.top - grow, rect.right + grow, rect.bottom + grow, r + grow, r + grow, glow)
             }
         }
@@ -170,15 +172,15 @@ class ArtView(context: Context) : View(context) {
         // One thin sharp rim. The white glass gradient is always drawn first, then
         // a vibrant song-colour glow is layered on top with alpha tied to the beat
         // and bass. No threshold switch, so the art edge never flickers.
-        rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm + 0.06f * beat * dm
+        rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm * outlineWidth + 0.06f * beat * dm
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
         if (energy > 0.001f) {
-            rim.strokeWidth = (if (strong) 1.6f else 1.15f) * dm
-            rim.color = Ui.withAlpha(pulseCol, (0.58f * energy).coerceIn(0f, 0.72f))
+            rim.strokeWidth = (if (strong) 1.6f else 1.15f) * dm * outlineWidth
+            rim.color = Ui.withAlpha(pulseCol, ((0.58f + 0.14f * outlineExtra) * energy).coerceIn(0f, 0.86f))
             canvas.drawRoundRect(rect, r, r, rim)
-            rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm
+            rim.strokeWidth = (if (strong) 1.25f else 0.9f) * dm * outlineWidth
         }
         rim.color = Color.WHITE
     }

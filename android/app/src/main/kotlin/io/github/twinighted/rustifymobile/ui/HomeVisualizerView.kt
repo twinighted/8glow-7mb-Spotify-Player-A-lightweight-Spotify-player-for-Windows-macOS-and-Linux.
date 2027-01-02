@@ -22,6 +22,8 @@ internal class HomeVisualizerView(context: Context, accentColor: Int) : View(con
     private val levels = FloatArray(BARS) { 0.22f }
     private val targets = FloatArray(BARS)
     private val idleShape = floatArrayOf(0.26f, 0.48f, 0.34f, 0.62f, 0.40f, 0.24f)
+    private var cachedColorHex = ""
+    private var cachedCustomColor = 0
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -43,7 +45,12 @@ internal class HomeVisualizerView(context: Context, accentColor: Int) : View(con
     private fun activeColor(): Int {
         val s = AppState.settings
         if (s.homeVisualizerMode == "custom") {
-            runCatching { Color.parseColor(s.homeVisualizerColor) }.getOrNull()?.let { return it }
+            val hex = s.homeVisualizerColor
+            if (hex != cachedColorHex) {
+                cachedColorHex = hex
+                cachedCustomColor = runCatching { Color.parseColor(hex) }.getOrNull() ?: 0
+            }
+            if (cachedCustomColor != 0) return cachedCustomColor
         }
         return accent
     }

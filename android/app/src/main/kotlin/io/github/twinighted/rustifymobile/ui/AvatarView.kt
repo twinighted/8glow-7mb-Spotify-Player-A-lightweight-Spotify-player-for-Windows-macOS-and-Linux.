@@ -30,6 +30,7 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect = RectF()
+    private val circle = RectF()
     private val circlePath = Path()
     private val shaderMatrix = Matrix()
     private var bitmapShader: BitmapShader? = null
@@ -98,9 +99,11 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         if (r <= 0f) return
         val cxB = cx
         val cyB = cy
-        val circle = RectF(cxB - r, cyB - r, cxB + r, cyB + r)
+        circle.set(cxB - r, cyB - r, cxB + r, cyB + r)
         val settings = AppState.settings
-        val outline = settings.outlineOpacity
+        val outline = Ui.outlineStrength(settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(settings.outlineOpacity)
         val glass = settings.glassOpacity
         val clear = settings.transparentGlass
         val pulse = if (settings.bpmPulse) BpmPulse.value else 0f
@@ -118,9 +121,9 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
                 intArrayOf(Ui.withAlpha(base, a), Ui.withAlpha(bottom, a * 0.86f)), null, Shader.TileMode.CLAMP)
             rimShader = LinearGradient(circle.left, circle.top, circle.right, circle.bottom,
                 intArrayOf(
-                    Ui.withAlpha(Color.WHITE, (0.9f * outline).coerceIn(0f, 0.9f)),
+                    Ui.withAlpha(Color.WHITE, (0.9f * outline).coerceIn(0f, 1f)),
                     Ui.withAlpha(Color.WHITE, (0.22f * outline).coerceIn(0f, 0.5f)),
-                    Ui.withAlpha(Ui.lighten(accent, 0.5f), (0.78f * outline).coerceIn(0f, 0.85f))
+                    Ui.withAlpha(Ui.lighten(accent, 0.5f), (0.78f * outline).coerceIn(0f, 0.95f))
                 ),
                 floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         }
@@ -156,14 +159,14 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         // One clean rim; the glass gradient stays underneath and the beat adds a
         // smooth song-colour glow on top. No shader switch at a threshold.
         rim.shader = rimShader
-        rim.strokeWidth = 1.5f * dm
+        rim.strokeWidth = 1.5f * dm * outlineWidth
         canvas.drawCircle(cxB, cyB, r, rim)
         rim.shader = null
         if (pulse > 0.001f) {
-            rim.strokeWidth = (1.6f + 0.5f * pulse) * dm
-            rim.color = Ui.withAlpha(pulseCol, (0.55f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.75f))
+            rim.strokeWidth = ((1.6f + 0.5f * pulse) * dm * outlineWidth).coerceAtMost(3.0f * dm)
+            rim.color = Ui.withAlpha(pulseCol, (0.55f * pulse * (0.35f + 0.65f * outline)).coerceIn(0f, 0.88f))
             canvas.drawCircle(cxB, cyB, r, rim)
-            rim.strokeWidth = 1.5f * dm
+            rim.strokeWidth = 1.5f * dm * outlineWidth
         }
         rim.color = Color.WHITE
     }

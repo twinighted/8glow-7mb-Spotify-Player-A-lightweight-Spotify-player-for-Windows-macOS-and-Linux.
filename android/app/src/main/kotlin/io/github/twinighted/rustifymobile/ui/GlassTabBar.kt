@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
@@ -74,6 +75,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
     private val barRect = RectF()
     private val bubbleRect = RectF()
+    private val blurRect = RectF()
 
     private var bubbleCenterX = Float.NaN
     private var bubbleTargetX = Float.NaN
@@ -103,6 +105,11 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var rimShader: LinearGradient? = null
     private var bubblePaintShader: LinearGradient? = null
     private var bubbleRimShader: LinearGradient? = null
+    private var bubbleSheenShader: LinearGradient? = null
+    private val bubbleSheenMatrix = Matrix()
+    private var cachedSheenW = 0
+    private var cachedSheenBubbleW = 0f
+    private var cachedSheenAlpha = -1f
     private var cachedBubbleLeft = Float.NaN
     private var cachedBubbleRight = Float.NaN
     private var cachedBubbleAccent = 0
@@ -214,7 +221,6 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     }
 
     /** Kept for existing callers: index is the screen index. */
-    fun setSelected(index: Int, animate: Boolean) = setSelectedScreen(index, animate)
 
     private val nodeProvider = object : android.view.accessibility.AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualViewId: Int): android.view.accessibility.AccessibilityNodeInfo {
@@ -381,9 +387,11 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         ensureBubble()
         updateBarRect()
         val r = barRect.height() / 2f
-        val outline = AppState.settings.outlineOpacity
+        val outline = Ui.outlineStrength(AppState.settings.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(AppState.settings.outlineOpacity)
         val strong = AppState.settings.strongerOutlines
-        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
+        val rimAlpha = Ui.outlineRimAlpha(AppState.settings.outlineOpacity, strong)
         val glass = AppState.settings.glassOpacity
         val clear = AppState.settings.transparentGlass
         val seeThrough = AppState.settings.tabBubbleTransparent
@@ -465,7 +473,8 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 val saveBlur = canvas.save()
                 canvas.clipPath(clipPath)
                 blurPaint.alpha = 255
-                canvas.drawBitmap(snap, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), blurPaint)
+                blurRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                canvas.drawBitmap(snap, null, blurRect, blurPaint)
                 canvas.restoreToCount(saveBlur)
             }
         }
@@ -481,12 +490,12 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         // One thin clean bar rim. The white glass gradient always stays underneath;
         // the beat adds a smooth song-colour glow and tint on top. No shader switch
         // at a threshold, so the dock bar never blinks between frames.
-        val barStroke = (if (strong) 1.3f else 0.95f) * dm
+        val barStroke = (if (strong) 1.3f else 0.95f) * dm * outlineWidth
         if (pulse > 0.001f) {
             rim.shader = null
-            rim.strokeWidth = barStroke + 1.0f * dm
-            val aura = 0.55f * dm
-            rim.color = Ui.withAlpha(pulseCol, (0.32f * pulse).coerceIn(0f, 0.42f))
+            rim.strokeWidth = (barStroke + 1.0f * dm * outlineWidth).coerceAtMost(3.2f * dm)
+            val aura = 0.55f * dm * outlineWidth
+            rim.color = Ui.withAlpha(pulseCol, ((0.32f + 0.12f * outlineExtra) * pulse).coerceIn(0f, 0.56f))
             canvas.drawRoundRect(barRect.left - aura, barRect.top - aura, barRect.right + aura, barRect.bottom + aura, r + aura, r + aura, rim)
         }
         rim.strokeWidth = barStroke + 0.05f * pulse * dm
@@ -560,23 +569,28 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         bubblePaint.shader = null
         // Idle slow sheen inside the active bubble: a soft moving gradient drawn
         // directly in the rounded bubble rect (no clip path, no rotation).
-        if (!seeThrough && idleOn && GlassMotion.ripple()) {
+        if (!seeThrough && idleOn && GlassMotion.ripple() && bubbleRect.width() > 0f) {
             val period = 5.2f
             val phase = ((idleT % period) / period).coerceIn(0.02f, 0.98f)
             val sheenAlpha = (0.14f + glass * 0.16f).coerceIn(0f, 0.28f)
-            val a = (phase - 0.16f).coerceIn(0f, 0.90f)
-            val c = (phase + 0.16f).coerceIn(a + 0.04f, 1f)
-            glowPaint.shader = LinearGradient(
-                bubbleRect.left, bubbleRect.top, bubbleRect.right, bubbleRect.top,
-                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, sheenAlpha), Color.TRANSPARENT),
-                floatArrayOf(a, (a + c) / 2f, c), Shader.TileMode.CLAMP
-            )
+            val bwFull = bubbleRect.width()
+            if (bubbleSheenShader == null || cachedSheenW != width || cachedSheenBubbleW != bwFull || cachedSheenAlpha != sheenAlpha) {
+                cachedSheenW = width; cachedSheenBubbleW = bwFull; cachedSheenAlpha = sheenAlpha
+                bubbleSheenShader = LinearGradient(
+                    0f, 0f, bwFull, 0f,
+                    intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, sheenAlpha), Color.TRANSPARENT),
+                    floatArrayOf(0.34f, 0.5f, 0.66f), Shader.TileMode.CLAMP
+                )
+            }
+            bubbleSheenMatrix.setTranslate(bubbleRect.left + (phase - 0.5f) * bwFull, 0f)
+            bubbleSheenShader?.setLocalMatrix(bubbleSheenMatrix)
+            glowPaint.shader = bubbleSheenShader
             canvas.drawRoundRect(bubbleRect, br, br, glowPaint)
             glowPaint.shader = null
         }
         // One thin bubble rim (no second ring or inner shimmer circle). Same stable
         // layering as the bar rim: gradient first, song-colour breath on top.
-        val bubbleStroke = (if (strong) 1.15f else 0.9f) * dm
+        val bubbleStroke = (if (strong) 1.15f else 0.9f) * dm * outlineWidth
         bubbleRim.strokeWidth = bubbleStroke + 0.05f * pulse * dm
         bubbleRim.shader = bubbleRimShader
         canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)

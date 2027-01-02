@@ -91,11 +91,29 @@ class MiniPlayerBar(context: Context) : View(context) {
     private val drawPill = RectF()
     private val thumb = RectF()
     private val progressRail = RectF()
+    private val progressFill = RectF()
     private val playZone = RectF()
     private val nextZone = RectF()
     private val clip = Path()
     private val matrix = Matrix()
     private val loc = IntArray(2)
+    private var fillPillShader: LinearGradient? = null
+    private var sheenPillShader: LinearGradient? = null
+    private var thumbShader: LinearGradient? = null
+    private var cachedFillL = Float.NaN
+    private var cachedFillT = Float.NaN
+    private var cachedFillR = Float.NaN
+    private var cachedFillB = Float.NaN
+    private var cachedFillGlass = -1f
+    private var cachedFillClear = false
+    private var cachedSheenL = Float.NaN
+    private var cachedSheenT = Float.NaN
+    private var cachedSheenB = Float.NaN
+    private var cachedThumbL = Float.NaN
+    private var cachedThumbT = Float.NaN
+    private var cachedThumbR = Float.NaN
+    private var cachedThumbB = Float.NaN
+    private var cachedThumbAccent = 0
 
     private var title: String = ""
     private var artist: String = ""
@@ -211,7 +229,9 @@ class MiniPlayerBar(context: Context) : View(context) {
         if (width <= 0 || height <= 0) return
         computeRects()
         val s = AppState.settings
-        val outline = s.outlineOpacity
+        val outline = Ui.outlineStrength(s.outlineOpacity)
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = Ui.outlineWidth(s.outlineOpacity)
         val glass = s.glassOpacity
         val p = if (thumbHidden) morphProgress else 1f
         // Keep the cover and play/next controls drawn at all times. During the
@@ -222,9 +242,7 @@ class MiniPlayerBar(context: Context) : View(context) {
         val pillBeat = if (s.animations && s.bpmPulse) BpmPulse.value else 0f
         val pulseCol = BpmPulse.pulseColor(accent)
         val strong = s.strongerOutlines
-        val rimAlpha = if (strong) 1f else (0.72f + 0.28f * outline).coerceIn(0f, 1f)
-        val pillScale = 1f
-        val pillSave = 0
+        val rimAlpha = Ui.outlineRimAlpha(s.outlineOpacity, strong)
 
         // Pill forms around the thumb when p < 1: starts as a small rounded square
         // at the thumb and grows into the full pill rect (left/right/bottom edges
@@ -279,23 +297,34 @@ class MiniPlayerBar(context: Context) : View(context) {
         // 3) Neutral frosted glass fill (never green; song colour only as the glow/thumb/progress).
         val topAlpha = if (s.transparentGlass) (0.10f + glass * 0.34f).coerceIn(0.08f, 0.42f)
         else (0.30f + glass * 0.55f).coerceIn(0.22f, 0.66f)
-        fill.shader = LinearGradient(
-            drawPill.left, drawPill.top, drawPill.right, drawPill.bottom,
-            intArrayOf(
-                Ui.withAlpha(Color.WHITE, topAlpha),
-                Ui.withAlpha(Color.BLACK, (0.26f + glass * 0.22f).coerceIn(0.20f, 0.46f))
-            ),
-            null, Shader.TileMode.CLAMP
-        )
+        if (fillPillShader == null || cachedFillL != drawPill.left || cachedFillT != drawPill.top ||
+            cachedFillR != drawPill.right || cachedFillB != drawPill.bottom ||
+            cachedFillGlass != glass || cachedFillClear != s.transparentGlass) {
+            cachedFillL = drawPill.left; cachedFillT = drawPill.top; cachedFillR = drawPill.right; cachedFillB = drawPill.bottom
+            cachedFillGlass = glass; cachedFillClear = s.transparentGlass
+            fillPillShader = LinearGradient(
+                drawPill.left, drawPill.top, drawPill.right, drawPill.bottom,
+                intArrayOf(
+                    Ui.withAlpha(Color.WHITE, topAlpha),
+                    Ui.withAlpha(Color.BLACK, (0.26f + glass * 0.22f).coerceIn(0.20f, 0.46f))
+                ),
+                null, Shader.TileMode.CLAMP
+            )
+        }
+        if (sheenPillShader == null || cachedSheenL != drawPill.left || cachedSheenT != drawPill.top || cachedSheenB != drawPill.bottom) {
+            cachedSheenL = drawPill.left; cachedSheenT = drawPill.top; cachedSheenB = drawPill.bottom
+            sheenPillShader = LinearGradient(
+                drawPill.left, drawPill.top, drawPill.left, drawPill.top + drawPill.height() * 0.5f,
+                intArrayOf(Ui.withAlpha(Color.WHITE, 0.18f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
+                null, Shader.TileMode.CLAMP
+            )
+        }
+        fill.shader = fillPillShader
         fill.alpha = 255
         canvas.drawRoundRect(drawPill, r, r, fill)
         fill.shader = null
         fill.alpha = 255
-        sheen.shader = LinearGradient(
-            drawPill.left, drawPill.top, drawPill.left, drawPill.top + drawPill.height() * 0.5f,
-            intArrayOf(Ui.withAlpha(Color.WHITE, 0.18f.coerceIn(0f, 0.2f)), Color.TRANSPARENT),
-            null, Shader.TileMode.CLAMP
-        )
+        sheen.shader = sheenPillShader
         canvas.drawRoundRect(drawPill, r, r, sheen)
         sheen.shader = null
         canvas.restoreToCount(save)
@@ -318,7 +347,12 @@ class MiniPlayerBar(context: Context) : View(context) {
                 canvas.drawRect(thumb, art)
                 art.shader = null
             } else {
-                fill.shader = LinearGradient(thumb.left, thumb.top, thumb.right, thumb.bottom, intArrayOf(Ui.lighten(accent, 0.3f), Ui.darken(accent, 0.4f)), null, Shader.TileMode.CLAMP)
+                if (thumbShader == null || cachedThumbL != thumb.left || cachedThumbT != thumb.top ||
+                    cachedThumbR != thumb.right || cachedThumbB != thumb.bottom || cachedThumbAccent != accent) {
+                    cachedThumbL = thumb.left; cachedThumbT = thumb.top; cachedThumbR = thumb.right; cachedThumbB = thumb.bottom; cachedThumbAccent = accent
+                    thumbShader = LinearGradient(thumb.left, thumb.top, thumb.right, thumb.bottom, intArrayOf(Ui.lighten(accent, 0.3f), Ui.darken(accent, 0.4f)), null, Shader.TileMode.CLAMP)
+                }
+                fill.shader = thumbShader
                 canvas.drawRect(thumb, fill)
                 fill.shader = null
                 iconPaint.color = Ui.withAlpha(Color.WHITE, 0.65f)
@@ -332,19 +366,20 @@ class MiniPlayerBar(context: Context) : View(context) {
             if (energy > 0.001f || strong || BpmPulse.glowColor != 0) {
                 glow.style = android.graphics.Paint.Style.STROKE
                 // Two soft layers: a wider faint halo and a tighter inner glow.
-                val baseGlow = (0.14f + 0.24f * energy + if (strong) 0.07f else 0f).coerceIn(0f, 0.40f)
-                glow.strokeWidth = ((2.6f + 0.8f * energy) * dm).coerceAtMost(3.6f * dm)
+                val glowBoost = 1f + 0.35f * outlineExtra
+                val baseGlow = ((0.14f + 0.24f * energy + if (strong) 0.07f else 0f + 0.06f * outlineExtra) * glowBoost).coerceIn(0f, 0.52f)
+                glow.strokeWidth = ((2.6f + 0.8f * energy) * dm * outlineWidth).coerceAtMost(4.8f * dm)
                 glow.color = Ui.withAlpha(pulseCol, baseGlow * 0.45f)
-                val wide = (1.4f + 0.6f * energy) * dm
+                val wide = (1.4f + 0.6f * energy) * dm * outlineWidth
                 canvas.drawRoundRect(thumb.left - wide, thumb.top - wide, thumb.right + wide, thumb.bottom + wide, 12f * dm + wide, 12f * dm + wide, glow)
-                glow.strokeWidth = ((1.4f + 0.6f * energy) * dm).coerceAtMost(2.4f * dm)
+                glow.strokeWidth = ((1.4f + 0.6f * energy) * dm * outlineWidth).coerceAtMost(3.4f * dm)
                 glow.color = Ui.withAlpha(pulseCol, baseGlow)
-                val g = (0.8f + 0.4f * energy) * dm
+                val g = (0.8f + 0.4f * energy) * dm * outlineWidth
                 canvas.drawRoundRect(thumb.left - g, thumb.top - g, thumb.right + g, thumb.bottom + g, 12f * dm + g, 12f * dm + g, glow)
                 glow.style = android.graphics.Paint.Style.FILL
             }
-            rim.strokeWidth = ((if (strong) 1.2f else 0.88f) + 0.08f * beat + 0.10f * bass) * dm
-            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, 0.52f * energy), 0.55f)
+            rim.strokeWidth = (((if (strong) 1.2f else 0.88f) * outlineWidth) + 0.08f * beat + 0.10f * bass) * dm
+            rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, (0.52f + 0.14f * outlineExtra) * energy), 0.55f)
             canvas.drawRoundRect(thumb, 12f * dm, 12f * dm, rim)
         }
 
@@ -378,20 +413,20 @@ class MiniPlayerBar(context: Context) : View(context) {
             val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             if (frac > 0.002f) {
                 rail.color = Ui.mix(accent, Color.WHITE, 0.18f)
-                val rr = RectF(progressRail.left, progressRail.top, progressRail.left + (progressRail.width() * frac).coerceAtLeast(4f * dm), progressRail.bottom)
-                canvas.drawRoundRect(rr, barR, barR, rail)
+                progressFill.set(progressRail.left, progressRail.top, progressRail.left + (progressRail.width() * frac).coerceAtLeast(4f * dm), progressRail.bottom)
+                canvas.drawRoundRect(progressFill, barR, barR, rail)
             }
             canvas.restoreToCount(saveContent)
         }
 
         // 6) One thin glass rim. Solid white when idle; the beat adds a smooth
         // song-colour glow on the same stroke.
-        rim.strokeWidth = ((if (strong) 1.25f else 0.95f) + 0.06f * pillBeat) * dm
-        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, 0.56f * pillBeat), 0.55f)
+        rim.strokeWidth = (((if (strong) 1.25f else 0.95f) * outlineWidth) + 0.06f * pillBeat) * dm
+        rim.color = Ui.mix(Ui.withAlpha(Color.WHITE, rimAlpha), Ui.withAlpha(pulseCol, (0.56f + 0.14f * outlineExtra) * pillBeat), 0.55f)
         canvas.drawRoundRect(drawPill, r, r, rim)
-        if (strong) {
-            rim.strokeWidth = 0.7f * dm
-            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.4f), 0.24f)
+        if (strong || outlineExtra > 0.01f) {
+            rim.strokeWidth = (0.7f + 0.2f * outlineExtra) * dm
+            rim.color = Ui.withAlpha(Ui.lighten(accent, 0.4f), (0.24f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.45f))
             canvas.drawRoundRect(drawPill.left + 1.4f * dm, drawPill.top + 1.4f * dm, drawPill.right - 1.4f * dm, drawPill.bottom - 1.4f * dm, (r - 1.4f * dm).coerceAtLeast(0f), (r - 1.4f * dm).coerceAtLeast(0f), rim)
         }
 
@@ -399,7 +434,6 @@ class MiniPlayerBar(context: Context) : View(context) {
             fill.color = Ui.withAlpha(Color.WHITE, 0.08f)
             canvas.drawRoundRect(drawPill, r, r, fill)
         }
-        if (pillSave != 0) canvas.restoreToCount(pillSave)
     }
 
     private fun shaderFill(bmp: Bitmap, m: Matrix) {

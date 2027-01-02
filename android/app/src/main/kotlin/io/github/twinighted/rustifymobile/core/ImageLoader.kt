@@ -33,7 +33,9 @@ object ImageLoader {
     private var prefs: SharedPreferences? = null
     private var cacheDir: File? = null
     private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+    private val inFlightPalette = HashSet<String>()
     private val lock = Any()
+    private val hashCache = ConcurrentHashMap<String, String>()
 
     fun init(context: Context, dir: File) {
         cacheDir = File(dir, "art").apply { mkdirs() }
@@ -87,18 +89,26 @@ object ImageLoader {
         return freed
     }
 
-    fun get(url: String, targetPx: Int, cb: (Bitmap?) -> Unit) {
+    fun get(url: String, targetPx: Int, cb: (Bitmap?) -> Unit) = getInternal(url, targetPx, false, cb)
+
+    /**
+     * Shared bitmap loader. [wantPalette] is true only for the playing song: extracting
+     * a 40x40 colour palette for every list thumbnail and avatar wasted CPU on each image.
+     */
+    private fun getInternal(url: String, targetPx: Int, wantPalette: Boolean, cb: (Bitmap?) -> Unit) {
         if (url.isEmpty()) {
             cb(null)
             return
         }
         val key = "$url|$targetPx"
-        memory.get(key)?.let {
-            cb(it)
+        val cachedBmp = memory.get(key)
+        if (cachedBmp != null && (!wantPalette || palettes[url] != null)) {
+            cb(cachedBmp)
             return
         }
         val ready: Boolean
         synchronized(lock) {
+            if (wantPalette) inFlightPalette.add(key)
             val pending = inFlight[key]
             if (pending != null) {
                 pending.add(cb)
@@ -110,16 +120,19 @@ object ImageLoader {
         }
         if (!ready) return
         executor.execute {
-            val bmp = runCatching { load(key, url, targetPx) }.getOrNull()
-            if (bmp != null) {
-                memory.put(key, bmp)
-                // Extract each song palette once per artwork URL, whatever size was requested.
+            val bmp = memory.get(key) ?: runCatching { load(key, url, targetPx) }.getOrNull()
+            if (bmp != null) memory.put(key, bmp)
+            val callbacks: List<(Bitmap?) -> Unit>
+            val paletteNeeded: Boolean
+            synchronized(lock) {
+                callbacks = inFlight.remove(key) ?: emptyList()
+                paletteNeeded = bmp != null && inFlightPalette.remove(key)
+            }
+            if (paletteNeeded) {
                 synchronized(paletteLock) {
-                    if (palettes[url] == null) runCatching { extractPalette(url, bmp) }
+                    if (palettes[url] == null) runCatching { extractPalette(url, bmp!!) }
                 }
             }
-            val callbacks: List<(Bitmap?) -> Unit>
-            synchronized(lock) { callbacks = inFlight.remove(key) ?: emptyList() }
             main.post { for (c in callbacks) c(bmp) }
         }
     }
@@ -131,11 +144,15 @@ object ImageLoader {
         palettes[url]?.let { return it }
         val p = prefs ?: return null
         val raw = p.getString(hashKey(url), null) ?: return null
-        val parts = raw.split(',')
-        if (parts.size != 3) return null
-        val vals = parts.map { it.toLongOrNull() ?: return null }
-        if (vals.any { it !in 0..0xFFFFFFFFL }) return null
-        val pal = SongPalette(vals[0].toInt(), vals[1].toInt(), vals[2].toInt())
+        val a = raw.indexOf(',')
+        if (a <= 0) return null
+        val b = raw.indexOf(',', a + 1)
+        if (b <= a + 1 || raw.indexOf(',', b + 1) >= 0) return null
+        val v0 = raw.substring(0, a).toLongOrNull() ?: return null
+        val v1 = raw.substring(a + 1, b).toLongOrNull() ?: return null
+        val v2 = raw.substring(b + 1).toLongOrNull() ?: return null
+        if (v0 !in 0..0xFFFFFFFFL || v1 !in 0..0xFFFFFFFFL || v2 !in 0..0xFFFFFFFFL) return null
+        val pal = SongPalette(v0.toInt(), v1.toInt(), v2.toInt())
         palettes[url] = pal
         return pal
     }
@@ -148,8 +165,8 @@ object ImageLoader {
             cb(SongPalette.NEUTRAL)
             return
         }
-        // get() extracts and stores the palette from the decoded bitmap; no second analysis here.
-        get(url, 128) { _ -> cb(paletteFor(track)) }
+        // Decode at a small size and extract the palette once on the worker thread.
+        getInternal(url, 128, true) { _ -> cb(paletteFor(track)) }
     }
 
     /** Main accent for the playing song. Never invents green for an artwork. */
@@ -192,8 +209,21 @@ object ImageLoader {
         )
     }
 
-    private fun hashKey(url: String): String =
-        MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+    private fun hashKey(url: String): String {
+        hashCache[url]?.let { return it }
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val hex = "0123456789abcdef"
+        val out = CharArray(32)
+        for (i in 0 until 16) {
+            val v = digest[i].toInt() and 0xFF
+            out[i * 2] = hex[v ushr 4]
+            out[i * 2 + 1] = hex[v and 0x0F]
+        }
+        val key = String(out)
+        if (hashCache.size > 4096) hashCache.clear()
+        hashCache[url] = key
+        return key
+    }
 
     private fun savePalette(url: String, pal: SongPalette) {
         palettes[url] = pal
@@ -252,25 +282,36 @@ object ImageLoader {
         val avgVal = valSum / count
         val darkArt = avgLum < 0.15 || avgVal < 0.24f
 
-        // Rank hue bins by weight.
-        val order = (0 until bins).sortedByDescending { hueW[it] }
-        val best = order.firstOrNull { hueW[it] > 0.0 }
+        // Rank hue bins by weight without sorting a list each time.
+        var best = -1
+        var bestW = 0.0
+        for (b in 0 until bins) {
+            if (hueW[b] > bestW) {
+                bestW = hueW[b]
+                best = b
+            }
+        }
 
         val dominant: Int
         var accent: Int
-        if (best != null && colorfulPixels >= (pixels.size * 0.06).toInt() && hueW[best] > 0.4) {
+        if (best >= 0 && colorfulPixels >= (pixels.size * 0.06).toInt() && hueW[best] > 0.4) {
             dominant = binColor(hueR[best] / hueW[best], hueG[best] / hueW[best], hueB[best] / hueW[best], darkArt)
-            // Second accent: another hue far enough from the first.
-            var second: Int? = null
-            for (b in order) {
-                if (b == best || hueW[b] <= 0.0) continue
+            // Second accent: the strongest other hue far enough from the first.
+            var secondBin = -1
+            var secondW = 0.0
+            for (b in 0 until bins) {
+                if (b == best || hueW[b] <= 0.0 || hueCount[b] < 3) continue
                 val dist = Math.abs(b - best)
                 val hueDist = Math.min(dist, bins - dist) * 20
-                if (hueDist >= 30 && hueCount[b] >= 3) {
-                    second = binColor(hueR[b] / hueW[b], hueG[b] / hueW[b], hueB[b] / hueW[b], false)
-                    break
+                if (hueDist >= 30 && hueW[b] > secondW) {
+                    secondW = hueW[b]
+                    secondBin = b
                 }
             }
+            val second = if (secondBin >= 0) {
+                val b = secondBin
+                binColor(hueR[b] / hueW[b], hueG[b] / hueW[b], hueB[b] / hueW[b], false)
+            } else null
             accent = second ?: vary(dominant, 28f, if (darkArt) 1.55f else 1.18f, 1.15f)
         } else {
             // Monochrome / dark artwork: keep its own feel instead of forcing a colour.
@@ -407,11 +448,14 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.3")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.5")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null
-                val out = java.io.ByteArrayOutputStream()
+                val declared = conn.contentLengthLong
+                val out = java.io.ByteArrayOutputStream(
+                    if (declared in 1..MAX_IMAGE_BYTES) declared.toInt() else 16 * 1024
+                )
                 conn.inputStream.use { input ->
                     val buf = ByteArray(16 * 1024)
                     var total = 0

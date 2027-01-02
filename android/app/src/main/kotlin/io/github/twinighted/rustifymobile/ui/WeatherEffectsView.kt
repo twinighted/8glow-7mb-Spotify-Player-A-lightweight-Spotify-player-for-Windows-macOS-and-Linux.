@@ -220,6 +220,10 @@ class WeatherEffectsView(context: Context) : View(context) {
     private var sunShader: RadialGradient? = null
     private var sunShaderR = 0f
     private var fogH = 0
+    private var skyShader: LinearGradient? = null
+    private var skyW = 0
+    private var skyH = 0
+    private var skyOpacityBits = 0
 
     private class Particle {
         var x = 0f
@@ -234,7 +238,6 @@ class WeatherEffectsView(context: Context) : View(context) {
         var alpha = 1f
         var state = 0 // 0 falling, 1 resting, 2 sliding/fading
         var stateTime = 0f
-        var restTime = 0f
         var landSurface: View? = null
         var landOffX = 0f
         var landStack = 0f
@@ -282,6 +285,7 @@ class WeatherEffectsView(context: Context) : View(context) {
         fogShader = null
         wetShader = null
         sunShader = null
+        skyShader = null
         resetField()
     }
 
@@ -799,15 +803,17 @@ class WeatherEffectsView(context: Context) : View(context) {
         )
     }
 
-    private fun surfaceColor(base: Int): Int {
-        val c = accent()
-        return if (isPlaying() && config.songPetals) mix(base, c, 0.52f) else base
+    /** Current local hour without allocating a Calendar on every frame. */
+    private fun isDayNow(): Boolean {
+        val now = System.currentTimeMillis()
+        val tz = java.util.TimeZone.getDefault()
+        val hour = (((now + tz.getOffset(now)) / 3_600_000L) % 24L).toInt()
+        return hour in 6..18
     }
 
     private fun drawSunMoon(canvas: Canvas, w: Float, h: Float, opacity: Float) {
         if (!config.sunMoon || vfxOff()) return
-        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        val day = hour in 6..18
+        val day = isDayNow()
         // Sun and moon each have their own switch.
         if (day && !config.fxSun) return
         if (!day && !config.fxMoon) return
@@ -1224,9 +1230,13 @@ class WeatherEffectsView(context: Context) : View(context) {
 
     private fun drawStars(canvas: Canvas, w: Float, h: Float, opacity: Float) {
         drawSunMoon(canvas, w, h, opacity * 0.90f)
-        // Soft dark blue vignette at the top and warm horizon glow.
-        val sky = LinearGradient(0f, 0f, 0f, h, intArrayOf(al(0xFF0B1226.toInt(), 0.22f * opacity), al(0xFF16223B.toInt(), 0.07f * opacity), al(0xFFFFD7A8.toInt(), 0.03f * opacity)), floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP)
-        haze.shader = sky
+        // Soft dark blue vignette at the top and warm horizon glow (cached shader).
+        val bits = opacity.toRawBits()
+        if (skyShader == null || skyW != width || skyH != height || skyOpacityBits != bits) {
+            skyW = width; skyH = height; skyOpacityBits = bits
+            skyShader = LinearGradient(0f, 0f, 0f, h, intArrayOf(al(0xFF0B1226.toInt(), 0.22f * opacity), al(0xFF16223B.toInt(), 0.07f * opacity), al(0xFFFFD7A8.toInt(), 0.03f * opacity)), floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP)
+        }
+        haze.shader = skyShader
         canvas.drawRect(0f, 0f, w, h, haze)
         haze.shader = null
         for (i in 0 until activeCount) {

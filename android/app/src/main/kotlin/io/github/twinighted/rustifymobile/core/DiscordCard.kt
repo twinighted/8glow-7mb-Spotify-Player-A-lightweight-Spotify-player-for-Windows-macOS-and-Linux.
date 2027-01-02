@@ -78,25 +78,6 @@ object DiscordCard {
         return padded.take(128)
     }
 
-    private fun artistLine(o: Options, song: String, artist: String): String {
-        val join = o.joinWords.trim()
-        val a = if (artist.isBlank()) "" else artist
-        return when {
-            o.order == "artist_first" -> when {
-                a.isEmpty() -> song
-                song.isEmpty() -> a
-                join.isEmpty() -> "$a $song"
-                else -> "$a $join $song"
-            }
-            else -> when {
-                song.isEmpty() -> a
-                a.isEmpty() -> song
-                join.isEmpty() -> "$song $a"
-                else -> "$song $join $a"
-            }
-        }
-    }
-
     /**
      * Builds a payload for the real playing track. Returns null when paused,
      * stopped or no track is loaded, so the card is cleared fully.

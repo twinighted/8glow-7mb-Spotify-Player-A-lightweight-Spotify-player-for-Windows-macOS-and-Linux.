@@ -48,6 +48,28 @@ object Ui {
     fun sp(context: Context, value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, context.resources.displayMetrics)
 
+    /**
+     * Outline strength used by every glass rim. The stored slider value stays 0..1
+     * (0..100 on screen), but each step now means twice the old strength: 50 gives
+     * the old 100, and 100 reaches 2x the old maximum. Clamped so nothing overflows.
+     */
+    const val OUTLINE_MAX = 2f
+
+    fun outlineStrength(stored: Float): Float {
+        val v = if (stored.isFinite()) stored else 0f
+        return (v * 2f).coerceIn(0f, OUTLINE_MAX)
+    }
+
+    /** Extra strength above the old 100 maximum, 0..1, for width and glow growth. */
+    fun outlineExtra(stored: Float): Float = (outlineStrength(stored) - 1f).coerceIn(0f, 1f)
+
+    /** Stroke width multiplier: 1x up to new 50 (old 100), up to 1.55x at new 100 (old 200). */
+    fun outlineWidth(stored: Float): Float = 1f + 0.55f * outlineExtra(stored)
+
+    /** Rim alpha from stored outline strength and stronger-outline; 0.72/0.28 or 0.68/0.32 soft scale. */
+    fun outlineRimAlpha(stored: Float, strong: Boolean, soft: Boolean = false): Float =
+        if (strong) 1f else ((if (soft) 0.68f else 0.72f) + (if (soft) 0.32f else 0.28f) * outlineStrength(stored)).coerceIn(0f, 1f)
+
     fun withAlpha(color: Int, alpha: Float): Int {
         val a = (alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
         return (color and 0x00FFFFFF) or (a shl 24)
@@ -130,12 +152,13 @@ object Ui {
             val clear = s.transparentGlass
             val glass = s.glassOpacity
             val fillAlpha = if (clear) (0.03f + glass * 0.16f).coerceIn(0.02f, 0.20f) else (0.06f + glass * 0.36f).coerceIn(0.05f, 0.34f)
-            val rimAlpha = (0.24f + s.outlineOpacity * 0.42f).coerceIn(0.20f, 0.70f)
+            val rimAlpha = (0.24f + outlineStrength(s.outlineOpacity) * 0.42f).coerceIn(0.20f, 1f)
+            val outlineWidth = outlineWidth(s.outlineOpacity)
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = dp(context, 22f)
                 setColor(withAlpha(mix(Color.WHITE, Color.BLACK, 0.2f), fillAlpha))
-                setStroke(dp(context, 1.3f).toInt(), withAlpha(WHITE, rimAlpha))
+                setStroke(dp(context, (1.3f * outlineWidth).coerceAtMost(2.4f)).toInt(), withAlpha(WHITE, rimAlpha))
             }
             val px = dp(context, 18f).toInt()
             val py = dp(context, 12f).toInt()
@@ -247,6 +270,7 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
+    private val clipPath = android.graphics.Path()
     private var shader: LinearGradient? = null
     private var cachedW = 0
     private var cachedH = 0
@@ -268,7 +292,7 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
         val s = AppState.settings
         val r = h / 2f
         val glass = s.glassOpacity
-        val outline = s.outlineOpacity
+        val outline = Ui.outlineStrength(s.outlineOpacity)
         val clear = s.transparentGlass
         val time = GlassMotion.timeSec
         val idleOn = GlassMotion.enabled()
@@ -295,9 +319,9 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
         // Slow sheen moving across the glass (clipped to the pill).
         if (idleOn && GlassMotion.ripple()) {
             val save = canvas.save()
-            val clip = android.graphics.Path()
-            clip.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
-            canvas.clipPath(clip)
+            clipPath.reset()
+            clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
+            canvas.clipPath(clipPath)
             val period = 6f
             val phase = (time % period) / period
             val x = -h + (w + 2f * h) * phase
@@ -312,20 +336,22 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
             canvas.restoreToCount(save)
         }
         // Rim with soft idle shimmer.
-        rim.strokeWidth = 1.2f * dm
+        val outlineExtra = (outline - 1f).coerceIn(0f, 1f)
+        val outlineWidth = 1f + 0.55f * outlineExtra
+        rim.strokeWidth = 1.2f * dm * outlineWidth
         rim.color = Ui.withAlpha(Color.WHITE, (outline * (0.72f + 0.16f * breath)).coerceIn(0f, 0.9f))
         canvas.drawRoundRect(rect, r, r, rim)
         if (idleOn && GlassMotion.ripple()) {
-            val shimmer = (0.20f + 0.18f * breath) * (0.45f + glass * 0.7f)
+            val shimmer = ((0.20f + 0.18f * breath) * (0.45f + glass * 0.7f)).coerceIn(0f, 0.42f)
             val start = (((time * 30f) % 360f) / 360f - 0.10f + 1f) % 1f
             val end = (start + 0.22f).coerceAtMost(1f)
             val sweep = android.graphics.SweepGradient(
                 w / 2f, h / 2f,
-                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer.coerceIn(0f, 0.42f)), Color.TRANSPARENT),
+                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer), Color.TRANSPARENT),
                 floatArrayOf(start.coerceIn(0f, 0.99f), ((start + end) / 2f).coerceIn(0.01f, 0.995f), end.coerceIn(0.02f, 1f))
             )
             rim.shader = sweep
-            rim.strokeWidth = 1.6f * dm
+            rim.strokeWidth = 1.6f * dm * outlineWidth
             canvas.drawRoundRect(rect, r, r, rim)
             rim.shader = null
         }

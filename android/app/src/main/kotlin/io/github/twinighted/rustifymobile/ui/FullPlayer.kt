@@ -174,6 +174,8 @@ class FullPlayer(
     private var activePanel = ""
     private var translationOn = AppState.settings.translateLyrics
     private var lastSettingTranslate = AppState.settings.translateLyrics
+    private var lastElapsedSec = -1L
+    private var lastRemainingSec = -1L
 
     // Double tap to seek on the cover (off by default in Settings > Playback).
     private var lastCoverTapMs = 0L
@@ -219,8 +221,7 @@ class FullPlayer(
             nextHoldTarget = (nextHoldTarget + 1500L).coerceAtMost(dur)
             seek.setProgress(nextHoldTarget, dur)
             val shown = seek.displayPosition()
-            elapsedView.text = Json.formatTime(shown)
-            remainingView.text = "-" + Json.formatTime((dur - shown).coerceAtLeast(0))
+            updateTimeText(shown, dur)
             controller.seekTo(nextHoldTarget)
             if (nextHoldTarget >= dur) {
                 endNextHold()
@@ -370,8 +371,7 @@ class FullPlayer(
         seek.onScrub = { preview ->
             val dur = controller.state.track?.durationMs ?: 0L
             if (preview != null) {
-                elapsedView.text = Json.formatTime(preview)
-                remainingView.text = if (dur > 0) "-" + Json.formatTime((dur - preview).coerceAtLeast(0)) else "--:--"
+                updateTimeText(preview, dur)
             } else {
                 onProgress()
             }
@@ -715,6 +715,8 @@ class FullPlayer(
             coverArt.setTrack(t, accent)
             bcBottomBlur.setTrack(t, accent)
         }
+        lastElapsedSec = -1L
+        lastRemainingSec = -1L
         titleView.text = t?.title ?: "Nothing playing"
         artistView.text = t?.artist ?: "Choose a song to begin."
         val note = t?.album?.trim().orEmpty().ifEmpty { t?.artist?.trim().orEmpty().ifEmpty { "Now playing" } }
@@ -1033,11 +1035,31 @@ class FullPlayer(
         if (Math.abs(volumeSlider.value - v) > 0.005f) volumeSlider.setValueSilently(v)
     }
 
+    /** Updates the two time labels only when their shown second changes. */
+    private fun updateTimeText(shownMs: Long, durMs: Long) {
+        val sec = (shownMs / 1000L).coerceAtLeast(0L)
+        if (sec != lastElapsedSec) {
+            lastElapsedSec = sec
+            elapsedView.text = Json.formatTime(shownMs)
+        }
+        val remSec = if (durMs > 0) ((durMs - shownMs).coerceAtLeast(0L)) / 1000L else -2L
+        if (remSec != lastRemainingSec) {
+            lastRemainingSec = remSec
+            remainingView.text = if (durMs > 0) "-" + Json.formatTime((durMs - shownMs).coerceAtLeast(0L)) else "--:--"
+        }
+    }
+
     fun onProgress() {
         val s = controller.state
         val t = s.track ?: run {
-            elapsedView.text = "0:00"
-            remainingView.text = "-0:00"
+            if (lastElapsedSec != 0L) {
+                lastElapsedSec = 0L
+                elapsedView.text = "0:00"
+            }
+            if (lastRemainingSec != 0L) {
+                lastRemainingSec = 0L
+                remainingView.text = "-0:00"
+            }
             seek.setProgress(0L, 0L)
             return
         }
@@ -1045,8 +1067,7 @@ class FullPlayer(
         val pos = controller.positionMs()
         seek.setProgress(pos, dur)
         val shown = seek.displayPosition()
-        elapsedView.text = Json.formatTime(shown)
-        remainingView.text = if (dur > 0) "-" + Json.formatTime((dur - shown).coerceAtLeast(0)) else "--:--"
+        updateTimeText(shown, dur)
         if (sheetOpen && activePanel == "lyrics") lyricsPanel.highlight(shown, true)
     }
 
