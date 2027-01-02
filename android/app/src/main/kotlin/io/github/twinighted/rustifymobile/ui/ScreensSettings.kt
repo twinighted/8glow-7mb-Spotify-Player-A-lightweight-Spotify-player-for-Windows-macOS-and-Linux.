@@ -554,11 +554,6 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             s.resumeLast
         ) { on -> AppState.update(JSONObject().put("resume_last", on)) })
         playback.addView(switchRow(
-            "Pause when headphones unplug",
-            "Stops the music when headphones or earbuds disconnect, and resumes when wired headphones plug back in. Bluetooth reconnection does not auto-resume because it would need Bluetooth permission. On by default.",
-            s.pauseOnUnplug
-        ) { on -> AppState.update(JSONObject().put("pause_on_unplug", on)) })
-        playback.addView(switchRow(
             "Double tap mini pill to skip",
             "Off by default so it never clashes with swipe gestures. When on, double tap the mini player pill to skip to the next song. A single tap still opens the full player and never restarts the song.",
             s.doubleTapMiniSkip

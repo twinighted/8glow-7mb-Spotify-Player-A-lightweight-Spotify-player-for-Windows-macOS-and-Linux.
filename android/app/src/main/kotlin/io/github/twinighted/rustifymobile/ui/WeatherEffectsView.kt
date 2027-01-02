@@ -346,7 +346,10 @@ class WeatherEffectsView(context: Context) : View(context) {
                 saveMode = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
             }
             val since = frameTimeNanos - lastFrameNs
-            if (saveMode && since > 0L && since < 26_000_000L) {
+            // Slow effects run at about 60 fps on 120 Hz screens: half the draw
+            // work with the same visible motion. Battery saver stays at 30 fps.
+            val minStep = if (saveMode) 26_000_000L else 15_000_000L
+            if (since > 0L && since < minStep) {
                 choreographer.postFrameCallback(this)
                 return
             }

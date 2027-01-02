@@ -43,13 +43,13 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p android-out
-          cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.10-arm64-v8a.apk
+          cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.11-arm64-v8a.apk
 
       - name: Verify APK (signature, identity, ABI, guard rails)
-        run: scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.10-arm64-v8a.apk
+        run: scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.11-arm64-v8a.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: rustify-mobile-0.2.9.10-arm64-v8a
-          path: android-out/rustify-mobile-0.2.9.10-arm64-v8a.apk
+          name: rustify-mobile-0.2.9.11-arm64-v8a
+          path: android-out/rustify-mobile-0.2.9.11-arm64-v8a.apk

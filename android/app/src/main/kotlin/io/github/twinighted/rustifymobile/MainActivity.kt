@@ -2,18 +2,13 @@ package io.github.twinighted.rustifymobile
 
 import android.Manifest
 import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
-import android.media.AudioDeviceCallback
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -98,90 +93,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     private var overlay: FrameLayout? = null
     private var snackbar: TextView? = null
     private var snackbarHide: Runnable? = null
-    private var autoPausedByUnplug = false
-    private var routePausedAtMs = 0L
-    private var routeResumePending: Runnable? = null
-    private fun scheduleRouteResume(delayMs: Long) {
-        routeResumePending?.let { main.removeCallbacks(it) }
-        val run = Runnable {
-            routeResumePending = null
-            if (routePausedAtMs <= 0L) return@Runnable
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now - routePausedAtMs > 5000L) {
-                routePausedAtMs = 0L
-                return@Runnable
-            }
-            routePausedAtMs = 0L
-            autoPausedByUnplug = false
-            if (!controller.state.isPlaying && controller.state.track != null) controller.onMediaPlay()
-        }
-        routeResumePending = run
-        // Short settle delay so Android finishes routing audio to the new output first.
-        main.postDelayed(run, delayMs)
-    }
-    private val routeCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            if (routePausedAtMs <= 0L) return
-            if (addedDevices.isNullOrEmpty()) return
-            scheduleRouteResume(300L)
-        }
-    }
-    private val headsetReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
-                    if (!controller.state.isPlaying) return@onReceive
-                    // Device queries can take hundreds of ms on some phones. Do them
-                    // on a worker thread, then touch playback state on the main thread.
-                    Repo.bg {
-                        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                        val hasPrivateOutput = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
-                            when (it.type) {
-                                AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                                AudioDeviceInfo.TYPE_USB_HEADSET,
-                                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                                AudioDeviceInfo.TYPE_BLE_HEADSET,
-                                AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
-                                else -> false
-                            }
-                        } ?: false
-                        main.post {
-                            if (!controller.state.isPlaying) return@post
-                            if (!hasPrivateOutput) {
-                                if (!AppState.settings.pauseOnUnplug) return@post
-                                routeResumePending?.let { main.removeCallbacks(it) }
-                                routeResumePending = null
-                                routePausedAtMs = 0L
-                                autoPausedByUnplug = true
-                                controller.onMediaPause()
-                            } else {
-                                routePausedAtMs = android.os.SystemClock.elapsedRealtime()
-                                controller.onMediaPause()
-                                scheduleRouteResume(650L)
-                            }
-                        }
-                    }
-                }
-                Intent.ACTION_HEADSET_PLUG -> {
-                    if (!AppState.settings.pauseOnUnplug) return@onReceive
-                    val plugged = intent.getIntExtra("state", 0) == 1
-                    if (!plugged) {
-                        // Wired unplug: cancel any pending route resume so audio never
-                        // jumps back through the speaker.
-                        routeResumePending?.let { main.removeCallbacks(it) }
-                        routeResumePending = null
-                        routePausedAtMs = 0L
-                    } else if (autoPausedByUnplug && !controller.state.isPlaying) {
-                        autoPausedByUnplug = false
-                        routePausedAtMs = 0L
-                        controller.onMediaPlay()
-                    }
-                }
-            }
-        }
-    }
     private var glassCap: Bitmap? = null
     private var glassCapW = 0
     private var glassCapH = 0
@@ -218,15 +129,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         // Registered before buildUi so applyLook runs first: Settings re-renders with the new accent.
         AppState.addListener(settingsListener)
         controller.undoToast = { message, undo -> showUndoSnack(message, undo) }
-        val headsetFilter = IntentFilter().apply {
-            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            addAction(Intent.ACTION_HEADSET_PLUG)
-        }
-        runCatching { registerReceiver(headsetReceiver, headsetFilter, Context.RECEIVER_NOT_EXPORTED) }
-        runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            am?.registerAudioDeviceCallback(routeCallback, Handler(Looper.getMainLooper()))
-        }
         buildUi()
         controller.addListener(this)
         app.onSessionExpired = { onExpiredSession() }
@@ -953,7 +855,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
             detail.refreshTextSize()
             if (::player.isInitialized && player.isOpen) player.applyTextScale()
         }
-        if (!s.pauseOnUnplug) autoPausedByUnplug = false
         applyLauncherIcon(s)
         // Turning the switch off clears immediately in Settings before it saves; this
         // path only refreshes the gateway card after card settings or playback change.
@@ -1530,14 +1431,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         controller.removeListener(this)
         controller.undoToast = null
         AppState.removeListener(settingsListener)
-        runCatching { unregisterReceiver(headsetReceiver) }
-        runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            am?.unregisterAudioDeviceCallback(routeCallback)
-        }
-        routeResumePending?.let { main.removeCallbacks(it) }
-        routeResumePending = null
-        routePausedAtMs = 0L
         app.onSessionExpired = null
         main.removeCallbacksAndMessages(null)
         // Keep Rich Presence alive when the Activity closes: detach only the Settings listeners.
@@ -1581,7 +1474,6 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onPlaybackChanged() {
-        if (controller.state.isPlaying) autoPausedByUnplug = false
         if (playerOpen()) player.updatePlayback()
         screenBg.setIdle(!controller.state.isPlaying && AppState.settings.amoledIdle, animate = true)
         updateMini()

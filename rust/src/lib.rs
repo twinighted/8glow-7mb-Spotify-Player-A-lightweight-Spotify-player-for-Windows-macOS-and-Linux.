@@ -333,7 +333,6 @@ pub struct Settings {
     /// Double tap the mini pill to skip to the next song (off by default).
     pub double_tap_mini_skip: bool,
     /// Pause when headphones unplug and resume when they plug back in.
-    pub pause_on_unplug: bool,
     /// Hide the words under the tab bar icons.
     pub hide_tab_labels: bool,
     /// Weather and falling effects master shader switch (off by default).
@@ -429,7 +428,6 @@ impl Default for Settings {
             discord_cover_art: true,
             discord_idle_text: "".into(),
             double_tap_mini_skip: false,
-            pause_on_unplug: true,
             pulse_lyrics: true,
             pulse_all_text: false,
             pulse_thumbnail: true,
@@ -2667,7 +2665,7 @@ mod tests {
     fn restored_and_new_settings_survive_a_round_trip() {
         init_test_core();
         let res: Value = serde_json::from_str(&settings_set(
-            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"fx_lightning":false,"fx_sun":false,"fx_moon":false,"fx_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true,"pause_on_unplug":false}"##,
+            r##"{"pulse_mode":"custom","custom_color":"#112233","outline_opacity":0.8,"pulse_haptic":true,"weather_shader":true,"weather_type":"rain","weather_direction":"side","weather_speed":9.0,"weather_opacity":0.8,"weather_intensity":0.4,"weather_pile":false,"fx_lightning":false,"fx_sun":false,"fx_moon":false,"fx_fog":false,"weather_song_petals":false,"volume_normalise":true,"offline_mode":true,"discord_app_id":"123456789012345678","tab_home":false,"tab_search":false,"tab_library":false,"backdrop_dim":0.8,"tab_bubble_transparent":true,"resume_last":true,"double_tap_seek":true,"double_tap_seek_seconds":30,"text_size":"large","discord_presence":true,"discord_line_template":"Now playing {song} on Spotify","discord_order":"artist_first","discord_join_words":"-","discord_show_album":true,"discord_show_progress":false,"discord_cover_art":false,"discord_idle_text":"Paused {artist}","double_tap_mini_skip":true}"##,
         ))
         .unwrap();
         assert_eq!(res["ok"], true);
@@ -2707,7 +2705,6 @@ mod tests {
         assert_eq!(s["discord_cover_art"], false);
         assert_eq!(s["discord_idle_text"], "Paused {artist}");
         assert_eq!(s["double_tap_mini_skip"], true);
-        assert_eq!(s["pause_on_unplug"], false);
         let defaults = Settings::default();
         assert_eq!(defaults.pulse_mode, "song");
         assert!(defaults.pulse_haptic);
@@ -2724,7 +2721,7 @@ mod tests {
         assert!(defaults.weather_pile);
         assert!(!defaults.volume_normalise);
         assert!(defaults.backdrop_dim == 0.5 && !defaults.tab_bubble_transparent && !defaults.resume_last && !defaults.double_tap_seek && defaults.double_tap_seek_seconds == 10 && defaults.text_size == "normal" && !defaults.discord_presence);
-        assert!(defaults.discord_line_template == "Listening to {song}" && defaults.discord_order == "song_first" && defaults.discord_join_words == "by" && !defaults.discord_show_album && defaults.discord_show_progress && defaults.discord_cover_art && defaults.discord_idle_text.is_empty() && !defaults.double_tap_mini_skip && defaults.pause_on_unplug);
+        assert!(defaults.discord_line_template == "Listening to {song}" && defaults.discord_order == "song_first" && defaults.discord_join_words == "by" && !defaults.discord_show_album && defaults.discord_show_progress && defaults.discord_cover_art && defaults.discord_idle_text.is_empty() && !defaults.double_tap_mini_skip);
         assert_eq!(defaults.discord_app_id, DISCORD_DEFAULT_APP_ID);
         // Malformed Discord app id falls back to the public default.
         let mut bad = Settings::default();

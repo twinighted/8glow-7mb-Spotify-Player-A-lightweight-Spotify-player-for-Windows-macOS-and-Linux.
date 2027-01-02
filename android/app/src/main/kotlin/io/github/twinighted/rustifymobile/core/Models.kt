@@ -152,9 +152,7 @@ data class Settings(
     /** Restore the last song, queue and position on app open. */
     val resumeLast: Boolean = false,
     /** Double tap the player cover's left or right side to seek. */
-    val doubleTapSeek: Boolean = false,
     /** Seconds jumped by a double tap: 5, 10, 15 or 30. */
-    val doubleTapSeekSeconds: Int = 10,
     /** Text size for Settings and list text: "small", "normal" or "large". */
     val textSize: String = "normal",
     /** Share the playing song through the Discord gateway (optional; needs Discord sign-in). */
@@ -172,7 +170,6 @@ data class Settings(
     /** Double tap the mini pill to skip to the next song (off by default). */
     val doubleTapMiniSkip: Boolean = false,
     /** Pause when headphones unplug and resume when they plug back in. */
-    val pauseOnUnplug: Boolean = true,
     val pulseLyrics: Boolean = true,
     val pulseAllText: Boolean = false,
     val pulseThumbnail: Boolean = true,

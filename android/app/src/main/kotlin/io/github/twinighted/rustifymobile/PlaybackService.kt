@@ -5,12 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -43,6 +47,8 @@ class PlaybackService : Service() {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "rustify-media").apply { isDaemon = true } }
     private var focusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
+    private var outputCallback: AudioDeviceCallback? = null
+    private var routeReceiver: BroadcastReceiver? = null
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             // Permanent focus loss: another music app or a call took over for good.
@@ -101,6 +107,7 @@ class PlaybackService : Service() {
         }
         session = s
         instance = this
+        registerOutputObservers()
         runCatching {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -127,6 +134,52 @@ class PlaybackService : Service() {
     }
 
     private fun controller() = (application as? RustifyApp)?.controller
+
+    /**
+     * Pauses on every audio output change for the whole service lifetime, so it
+     * also works when the Activity is gone: headset or Bluetooth plugged or
+     * unplugged, or a speaker switch. Only output (sink) device events count.
+     * The app never resumes on the new output by itself.
+     */
+    private fun registerOutputObservers() {
+        runCatching {
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    if (addedDevices?.any { it.isSink } == true) pauseForOutputChange()
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    if (removedDevices?.any { it.isSink } == true) pauseForOutputChange()
+                }
+            }
+            outputCallback = cb
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.registerAudioDeviceCallback(cb, main)
+        }
+        runCatching {
+            val rx = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    when (intent.action) {
+                        AudioManager.ACTION_AUDIO_BECOMING_NOISY,
+                        Intent.ACTION_HEADSET_PLUG -> pauseForOutputChange()
+                    }
+                }
+            }
+            routeReceiver = rx
+            val filter = IntentFilter().apply {
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                addAction(Intent.ACTION_HEADSET_PLUG)
+            }
+            registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+        }
+    }
+
+    private fun pauseForOutputChange() {
+        if (!active) return
+        main.post {
+            val c = controller() ?: return@post
+            if (c.state.isPlaying) c.onMediaPause()
+        }
+    }
 
     private fun createChannel() {
         runCatching {
@@ -351,6 +404,10 @@ class PlaybackService : Service() {
         }
         runCatching { worker.shutdownNow() }
         runCatching { syncAudioFocus(false) }
+        runCatching { outputCallback?.let { (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.unregisterAudioDeviceCallback(it) } }
+        outputCallback = null
+        runCatching { routeReceiver?.let { unregisterReceiver(it) } }
+        routeReceiver = null
         main.post { controller()?.onServiceStopped(false) }
         super.onDestroy()
     }

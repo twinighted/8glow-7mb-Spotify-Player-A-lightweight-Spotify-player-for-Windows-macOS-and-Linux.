@@ -118,12 +118,22 @@ object BpmPulse {
     /** One accessor for the pulse/glow colour: the soft palette colour, or the given accent fallback. */
     fun pulseColor(fallback: Int): Int = if (glowColor != 0) glowColor else fallback
 
+    private var lastFrameNs = 0L
+
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!active) {
                 posted = false
                 return
             }
+            // Pulse, glow and level redraws run at about 60 fps on 120 Hz screens.
+            // The beat value changes slowly, so the look stays the same with half
+            // the frame work.
+            if (lastFrameNs != 0L && frameTimeNanos - lastFrameNs < 15_000_000L) {
+                choreographer.postFrameCallback(this)
+                return
+            }
+            lastFrameNs = frameTimeNanos
             val position = provider?.invoke() ?: 0L
             val s = AppState.settings
             val visual = s.animations && s.bpmPulse

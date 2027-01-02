@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.10 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.11 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.11",
+            summary = "Output change pause and playing power fix: every audio output change now pauses the song, the app never resumes on the new output by itself, playing effects draw at about 60 fps on 120 Hz screens, and the host checks now include a 100 ms main-thread test and a playing CPU and memory harness. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The look stays the same. The Pause when headphones unplug switch is removed because every output change now pauses: headset or Bluetooth plugged or unplugged, or a speaker switch. The player shows paused at the real position, and the lock screen, island and notification show paused too. The app never starts music again on the new output by itself."),
+                m("stability", 98, "The silent-output watchdog from 0.2.9.10 stays: no audible sound for about one second opens the audio path again at the current position, and another second pauses at the real position and logs why. Output changes pause at once, so the app never shows playing with a silent output. Quick startup stays removed and old settings still load."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads or profiles. Output device changes are watched by the playback service, so they also pause music while the app screen is closed. The app version is 0.2.9.11 with versionCode 20911."),
+                m("performance", 97, "Weather effects and the beat pulse now update at about 60 fps on 120 Hz screens instead of every display frame. The slow motion looks the same and the frame work is halved. Idle glass motion stays at about 16 updates per second. A committed host harness measures playing CPU and memory at the old and new rates.")
+            ),
+            knownIssues = listOf(
+                "Frame rate, CPU, memory, output change pauses and the watchdog still need a check on a real phone. The host harness models the production frame schedule and work; it cannot run the Android UI or RenderThread."
+            )
+        ),
         Release(
             version = "0.2.9.10",
             summary = "Stability and battery fix round: paused screens no longer stall the main thread, effects stop drawing while paused, silent playback recovers or pauses, music keeps playing over TikTok, old settings load again, Quick startup is removed, and double tap on the cover likes or unlikes the song. Clean edition only.",
