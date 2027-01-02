@@ -17,7 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.12 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.13 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
@@ -56,6 +56,19 @@ object PatchNotesScreen {
     }
 
     private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.13",
+            summary = "Performance, clean glass and a rebuilt pulse engine: the heavy bending lens and the dock and mini captures are removed, idle glass redraws are cut, the pulse uses merged events with soft eased edges, the full-screen fog patch is removed, and the player-to-Home ghost mix is gone. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "The dock and mini player use simple clear glass with a thin white rim, a soft top highlight and the same pill layout. The bending lens, ghost streaks and repeated text are gone. The mini player keeps its cover, title, artist, progress, play and next controls. Fog draws only inside the dock pill, with no rectangular fog patch outside the bars. The dock glow rim, white outlines, rain and shaders stay on. No black band or hard box sits behind either bar, and the Home-to-player close shows only Home, the moving cover and the mini pill."),
+                m("stability", 98, "The pulse clock uses fixed beat-map hits from the song position. Hits closer than about 100 ms merge into one pulse with the stronger peak. Every pulse has a soft 40 ms attack, a slower 180 ms eased release and a continuous resting floor, then a critically damped follower smooths the 120 Hz samples. Soft linear pulses, lyric and outline pulses, all-text pulses and thumbnail pulses share the same easing, so fast songs up to 600 BPM do not flicker or snap to zero."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback, downloads, output handling, output-change pause, the silent watchdog or profiles. The app version is 0.2.9.13 with versionCode 20913."),
+                m("performance", 97, "The AGSL lens shader, the mini and dock backdrop captures and the dock strip blur capture are removed, which cuts CPU, memory and GPU frame cost. Slow idle glass sheen now redraws at 30 Hz and weather redraws at up to 60 Hz while pulses and the display stay at 120 Hz; avatars and switches skip idle frames, and glass pills reuse one cached sweep shader. The full-screen weather fog pass is removed; the dock strip blur toggle now adds a light frost tint instead of a captured blur. A host model reports the workload cut, but real CPU, frame times, GPU and memory need a phone check.")
+            ),
+            knownIssues = listOf(
+                "Frame times, GPU p99, CPU, memory and the look of the simplified glass need a check on a real phone. The host harness cannot run Android Views, RenderThread, SurfaceFlinger or the GPU."
+            )
+        ),
         Release(
             version = "0.2.9.12",
             summary = "Full-rate glass and heavy culling: effects, pulses, weather and glass motion run at the full display refresh rate while the app is on screen, every effect stops when the app is not on screen, the mini player and dock use true liquid glass that bends the content behind them, and playing CPU and memory work are cut. Clean edition only.",

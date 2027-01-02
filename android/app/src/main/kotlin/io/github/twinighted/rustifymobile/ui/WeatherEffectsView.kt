@@ -36,7 +36,6 @@ data class WeatherConfig(
     val pile: Boolean = true,
     val lightning: Boolean = true,
     val sunMoon: Boolean = true,
-    val fog: Boolean = true,
     val songPetals: Boolean = true,
     val rainStyle: String = "classic", // classic or sticky (drops ride glass buttons)
     val vfxMode: String = "normal",
@@ -47,7 +46,6 @@ data class WeatherConfig(
     val fxBubbles: Boolean = true,
     val fxSnow: Boolean = true,
     val fxLightning: Boolean = true,
-    val fxFog: Boolean = true,
     val fxWetGlass: Boolean = true
 )
 
@@ -66,7 +64,6 @@ fun weatherConfigFrom(s: Settings): WeatherConfig = WeatherConfig(
     pile = s.weatherPile,
     lightning = s.fxLightning,
     sunMoon = s.fxSun || s.fxMoon,
-    fog = s.fxFog,
     songPetals = s.weatherSongPetals,
     rainStyle = s.rainStyle,
     vfxMode = s.glassVfxMode,
@@ -76,7 +73,6 @@ fun weatherConfigFrom(s: Settings): WeatherConfig = WeatherConfig(
     fxBubbles = s.fxBubbles,
     fxSnow = s.fxSnow,
     fxLightning = s.fxLightning,
-    fxFog = s.fxFog,
     fxWetGlass = s.fxWetGlass
 )
 
@@ -176,7 +172,10 @@ class WeatherEffectsView(context: Context) : View(context) {
             if (field == value) return
             field = value
             if (value) stopFrames() else syncFrames()
-            if (value) lastFrameNs = 0L
+            if (value) {
+                lastFrameNs = 0L
+                lastDrawNs = 0L
+            }
             // Do not dirty the view while the app is going to the background.
             if (!value || RenderGate.foreground) invalidate()
         }
@@ -186,6 +185,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val loc = IntArray(2)
     private var posted = false
     private var lastFrameNs = 0L
+    private var lastDrawNs = 0L
     private var elapsed = 0f
     private var rnd = Random(7L)
     private var fieldType = ""
@@ -205,18 +205,14 @@ class WeatherEffectsView(context: Context) : View(context) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haze = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val fogPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val petalPath = Path()
     private val rectTmp = RectF()
-    private var fogShader: LinearGradient? = null
-    private var fogOpacityBits = 0
     private var wetShader: LinearGradient? = null
     private var wetW = 0
     private var wetH = 0
     private var sunShader: RadialGradient? = null
     private var sunShaderR = 0f
-    private var fogH = 0
     private var skyShader: LinearGradient? = null
     private var skyW = 0
     private var skyH = 0
@@ -284,7 +280,6 @@ class WeatherEffectsView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        fogShader = null
         wetShader = null
         sunShader = null
         skyShader = null
@@ -300,9 +295,9 @@ class WeatherEffectsView(context: Context) : View(context) {
         else -> true
     }
 
-    /** Sun/moon and fog are shared layers; they stay alive even if the main effect is off. */
+    /** Sun/moon, lightning and wet glass are shared layers; they stay alive even if the main effect is off. */
     private fun sharedEnabled(): Boolean =
-        (config.sunMoon && (config.fxSun || config.fxMoon)) || (config.fog && config.fxFog) ||
+        (config.sunMoon && (config.fxSun || config.fxMoon)) ||
             (config.lightning && config.fxLightning) || (config.wetGlass && config.fxWetGlass)
 
     private fun isActiveNow(): Boolean =
@@ -329,6 +324,7 @@ class WeatherEffectsView(context: Context) : View(context) {
             choreographer.removeFrameCallback(frame)
         }
         lastFrameNs = 0L
+        lastDrawNs = 0L
     }
 
     private val frame = object : Choreographer.FrameCallback {
@@ -337,18 +333,21 @@ class WeatherEffectsView(context: Context) : View(context) {
                 posted = false
                 return
             }
-            if (lastFrameNs == 0L) {
+            if (lastFrameNs == 0L) lastFrameNs = frameTimeNanos
+            if (lastDrawNs == 0L) lastDrawNs = frameTimeNanos
+            // The clock is watched every display frame, but weather redraws at up to
+            // 60 Hz. Pulses and the display itself stay at 120 Hz on a 120 Hz screen.
+            if (frameTimeNanos - lastDrawNs >= WEATHER_DRAW_NS) {
+                val since = frameTimeNanos - lastFrameNs
+                val dt = (since / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
                 lastFrameNs = frameTimeNanos
+                lastDrawNs = frameTimeNanos
+                if (dt > 0f) {
+                    elapsed += dt
+                    updateWeather(dt)
+                }
+                invalidate()
             }
-            // Full display refresh rate (120 Hz on a 120 Hz screen).
-            val since = frameTimeNanos - lastFrameNs
-            val dt = (since / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
-            lastFrameNs = frameTimeNanos
-            if (dt > 0f) {
-                elapsed += dt
-                updateWeather(dt)
-            }
-            invalidate()
             if (isActiveNow()) {
                 choreographer.postFrameCallback(this)
             } else {
@@ -766,9 +765,8 @@ class WeatherEffectsView(context: Context) : View(context) {
                 "bubbles" -> drawBubbles(canvas, w, h, opacity)
             }
         } else {
-            // The chosen main effect is switched off, but shared Sun/Moon/Fog still draw.
+            // The chosen main effect is switched off, but shared Sun/Moon still draw.
             drawSunMoon(canvas, w, h, opacity * 0.55f)
-            drawFog(canvas, w, h, opacity, 0.22f)
         }
         drawWetGlass(canvas, w, h, opacity)
     }
@@ -850,37 +848,6 @@ class WeatherEffectsView(context: Context) : View(context) {
         }
     }
 
-    private fun drawFog(canvas: Canvas, w: Float, h: Float, opacity: Float, strength: Float = 0.24f) {
-        if (!config.fog || !config.fxFog || vfxOff()) return
-        val fogH = (h * 0.22f).toInt().coerceAtLeast(40)
-        val opacityBits = opacity.toRawBits()
-        if (fogShader == null || fogH != this.fogH || opacityBits != fogOpacityBits) {
-            this.fogH = fogH
-            fogOpacityBits = opacityBits
-            fogShader = LinearGradient(
-                0f, (h - fogH).coerceAtLeast(0f), 0f, h,
-                intArrayOf(al(0xFFDDE8F2.toInt(), 0f), al(0xFFDDE8F2.toInt(), 0.16f * strength / 0.24f), al(0xFFEAF3FA.toInt(), 0.22f * strength / 0.24f)),
-                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
-            )
-        }
-        fogPaint.shader = fogShader
-        fogPaint.alpha = (opacity * 255f).toInt().coerceIn(0, 255)
-        val top = (h - fogH).coerceAtLeast(0f)
-        canvas.drawRect(0f, top, w, h, fogPaint)
-        fogPaint.shader = null
-        fogPaint.alpha = 255
-        // Slow drifting wisps drawn as very soft translucent ovals.
-        for (i in 0 until 4) {
-            val phase = elapsed * (0.045f + i * 0.012f) + i * 1.7f
-            val cx = ((phase % 1f + 1f) % 1f) * (w + 260f * dm) - 130f * dm
-            val cy = h - (16f + i * 11f) * dm
-            val rx = (130f + i * 38f) * dm
-            val ry = (18f + i * 5f) * dm
-            haze.color = al(0xFFEAF4FF.toInt(), 0.055f * opacity * (0.5f + 0.5f * sin(phase * 5f)))
-            canvas.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, haze)
-        }
-    }
-
     /** Rare soft lightning: one short, low-alpha wash, never a harsh strobe. */
     private fun drawLightning(canvas: Canvas, w: Float, h: Float, opacity: Float) {
         if (!config.lightning || !config.fxLightning || lightningT < 0f || vfxOff()) return
@@ -902,7 +869,7 @@ class WeatherEffectsView(context: Context) : View(context) {
     }
 
     private fun drawRain(canvas: Canvas, w: Float, h: Float, opacity: Float) {
-        // Rain streaks. Shared lightning/wet glass/fog are drawn around this by onDraw.
+        // Rain streaks. Shared lightning and wet glass are drawn around this by onDraw.
         drawSunMoon(canvas, w, h, opacity * 0.55f)
         val side = sideFlow()
         for (i in 0 until activeCount) {
@@ -947,12 +914,11 @@ class WeatherEffectsView(context: Context) : View(context) {
                 canvas.drawLine(p.x + 4f * dm, p.y + 5f * dm, p.x + 7f * dm, p.y + 1f * dm, stroke)
             }
         }
-        drawFog(canvas, w, h, opacity, 0.22f)
     }
 
     private fun drawWetGlass(canvas: Canvas, w: Float, h: Float, opacity: Float) {
         if (!config.wetGlass || !config.fxWetGlass) return
-        // Soft wet-glass reflection across the lower screen and fog only.
+        // Soft wet-glass reflection across the lower screen only; fog lives in the dock pill.
         // No per-button overlays: the dock, chips and switches stay one clean shape.
         val bandTop = h * 0.80f
         if (wetShader == null || wetW != width || wetH != height) {
@@ -967,7 +933,6 @@ class WeatherEffectsView(context: Context) : View(context) {
         haze.shader = wetShader
         canvas.drawRect(0f, bandTop, w, h, haze)
         haze.shader = null
-        drawFog(canvas, w, h, opacity, 0.30f)
     }
 
     private fun drawBubbles(canvas: Canvas, w: Float, h: Float, opacity: Float) {
@@ -999,7 +964,6 @@ class WeatherEffectsView(context: Context) : View(context) {
                 canvas.drawCircle(p.x, p.y, r * 1.9f, glow)
             }
         }
-        drawFog(canvas, w, h, opacity, 0.18f)
     }
 
     private fun drawSnow(canvas: Canvas, w: Float, h: Float, opacity: Float) {
@@ -1016,7 +980,6 @@ class WeatherEffectsView(context: Context) : View(context) {
                 drawSnowflake(canvas, p.x, p.y, p.size, p.rot, p.alpha * opacity, p.depth)
             }
         }
-        drawFog(canvas, w, h, opacity, 0.25f)
     }
 
     private fun drawSnowflake(canvas: Canvas, x: Float, y: Float, size: Float, rot: Float, alpha: Float, depth: Float) {
@@ -1076,7 +1039,6 @@ class WeatherEffectsView(context: Context) : View(context) {
             val squash = if (p.state == 1) 0.55f else (0.48f + 0.52f * abs(cos(p.phase + p.rot * 0.01f)))
             drawPetal(canvas, p.x, p.y, size, p.rot, squash, petalColor, light, deep, a)
         }
-        drawFog(canvas, w, h, opacity, 0.16f)
     }
 
     private fun drawPetal(canvas: Canvas, x: Float, y: Float, size: Float, rot: Float, squash: Float, color: Int, light: Int, deep: Int, alpha: Float) {
@@ -1220,7 +1182,6 @@ class WeatherEffectsView(context: Context) : View(context) {
                 canvas.drawCircle(p.x, p.y, p.size * 0.42f, fill)
             }
         }
-        drawFog(canvas, w, h, opacity, 0.22f)
     }
 
     private fun drawStars(canvas: Canvas, w: Float, h: Float, opacity: Float) {
@@ -1268,7 +1229,6 @@ class WeatherEffectsView(context: Context) : View(context) {
             fill.color = al(0xFFFFFFFF.toInt(), alpha)
             canvas.drawCircle(hx, hy, 1.7f * dm, fill)
         }
-        drawFog(canvas, w, h, opacity, 0.18f)
     }
 
     private fun drawFireflies(canvas: Canvas, w: Float, h: Float, opacity: Float) {
@@ -1299,10 +1259,11 @@ class WeatherEffectsView(context: Context) : View(context) {
             canvas.drawLine(p.x - r * 1.7f, p.y, p.x + r * 1.7f, p.y, stroke)
             canvas.drawLine(p.x, p.y - r * 1.7f, p.x, p.y + r * 1.7f, stroke)
         }
-        drawFog(canvas, w, h, opacity, 0.20f)
     }
 
     companion object {
         private const val MAX_PARTICLES = 140
+        /** Weather redraws up to 60 times a second; the display and pulses stay at full rate. */
+        private const val WEATHER_DRAW_NS = 16_000_000L
     }
 }

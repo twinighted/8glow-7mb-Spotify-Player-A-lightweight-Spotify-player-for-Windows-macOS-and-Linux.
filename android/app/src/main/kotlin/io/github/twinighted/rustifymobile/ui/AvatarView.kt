@@ -177,6 +177,9 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
         if (RenderGate.foreground) invalidate()
     }
 
+    /** Only the beat pulse changes this avatar; it does not need idle glass frames. */
+    override fun needsIdleFrame(): Boolean = false
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         BpmPulse.register(this)

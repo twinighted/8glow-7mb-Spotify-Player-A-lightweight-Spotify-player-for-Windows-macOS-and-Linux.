@@ -19,17 +19,15 @@ import kotlin.math.pow
  * that position into a continuous beat phase for the current tempo, so the pulse
  * stays locked after seeks, pauses, tempo changes and long sessions.
  *
- * Pulse systems (written from scratch in 0.2.9.3):
- * - Normal pulse: beat filler off. Soft linear mode (default) pulses once per
- *   beat with a straight-line rise and fall. The old style peaks on the same
- *   real beats the haptic engine ticks on (every other beat) with a curved wide
- *   swell. Both follow the saved timing map when Accurate pulses is on, or a
- *   simple live tempo and equaliser path when Accurate pulses is off.
- * - Filler pulse: beat filler on. The normal haptic engine stays the same and
- *   adds lighter ticks on the beats between the real ticks. The filler visual
- *   pulse peaks on every beat, softer on the filled beats, and lifts on real
- *   kicks and drops from the map. It keeps moving between real beats instead of
- *   going dark.
+ * Pulse systems:
+ * - Beat hits from the saved timing map or live tempo become fixed events at
+ *   the audio position. Soft linear mode pulses once per beat; the old style
+ *   pulses on the real haptic beats every other beat. Filler mode pulses every
+ *   beat, softer on filled beats, and lifts on real kicks and drops.
+ * - Hits closer than about 100 ms merge into one event with the stronger peak.
+ *   Every event uses the same eased envelope from PulseMath: a 40 ms soft
+ *   attack that peaks on the beat, a 180 ms eased release, a continuous resting
+ *   floor and a critically damped follower. No pulse snaps to zero.
  *
  * Tempos from 40 to 600 BPM are supported. Everything stops when playback stops,
  * the screen is off or the app is hidden, and the value is exactly zero while idle.
@@ -88,6 +86,9 @@ object BpmPulse {
     private var currentTrack = ""
     /** Last pulse value sent to redraw targets; small changes are skipped. */
     private var lastNotifiedValue = Float.NaN
+    private val pulseEnvelope = PulseMath.Envelope()
+    private var lastCycleIndex = Long.MIN_VALUE
+    private var lastPulsePosition = Long.MIN_VALUE
 
     /** Optional one-shot beat callback (the normal haptic tick). Main thread. */
     var onBeat: (() -> Unit)? = null
@@ -168,22 +169,17 @@ object BpmPulse {
                 lastPosition = position
             }
             val visualChanged = if (visual) {
-                val next = when {
-                    filler && accurateNow && map != null -> pulseFillerMap(position)
-                    filler -> pulseFillerLive(position)
-                    accurateNow && map != null -> pulseNormalMap(position)
-                    else -> pulseNormalLive(position)
-                }
-                // A light frame filter keeps the smooth rise and fall clean on 120 Hz.
-                val smoothed = value + (next - value) * SMOOTH
-                val changed = abs(smoothed - value) > 0.0004f
-                value = smoothed.coerceIn(0f, 1f)
-                changed
-            } else if (value != 0f) {
-                value = 0f
-                true
+                updatePulseEnvelope(position, filler)
             } else {
-                false
+                pulseEnvelope.reset()
+                lastCycleIndex = Long.MIN_VALUE
+                lastPulsePosition = Long.MIN_VALUE
+                if (value != 0f) {
+                    value = 0f
+                    true
+                } else {
+                    false
+                }
             }
             // Beat/outline targets redraw only when the visible value really moves;
             // level-driven views redraw on real bass/mid/treble changes even when the
@@ -198,6 +194,68 @@ object BpmPulse {
             if (filler) fireFillerHapticsIfNeeded(position)
             choreographer.postFrameCallback(this)
         }
+    }
+
+    /**
+     * Event pulse clock. The saved beat map and audio position define fixed hit
+     * times. Hits closer than about 100 ms merge, each hit has a soft attack and
+     * slower eased release, and a critically damped follower smooths the 120 Hz
+     * samples. Both the old style and Soft linear style use this same envelope.
+     */
+    private fun updatePulseEnvelope(position: Long, filler: Boolean): Boolean {
+        val cycleMs = pulseCycleMs(filler)
+        if (cycleMs <= 0.0) {
+            value = 0f
+            return false
+        }
+        if (lastPulsePosition != Long.MIN_VALUE && abs(position - lastPulsePosition) > 450L) {
+            // Seek or long audio jump: start a fresh pulse clock at the new position.
+            pulseEnvelope.reset()
+            lastCycleIndex = Long.MIN_VALUE
+        }
+        lastPulsePosition = position
+        val origin = pulseOriginMs()
+        val index = PulseMath.hitIndex(position.toDouble(), origin, cycleMs, PulseMath.ATTACK_MS)
+        if (lastCycleIndex == Long.MIN_VALUE) {
+            // Start on the next beat, so every pulse gets its soft attack lead.
+            lastCycleIndex = index
+        } else if (index < lastCycleIndex || index - lastCycleIndex > 16L) {
+            lastCycleIndex = index - 1L
+        }
+        if (index > lastCycleIndex) {
+            val first = maxOf(lastCycleIndex + 1L, index - 8L)
+            for (k in first..index) {
+                val eventTime = PulseMath.hitTime(origin, cycleMs, k)
+                val peak = pulsePeakAt(eventTime.toLong(), filler).coerceIn(0f, 1f)
+                pulseEnvelope.addEvent(eventTime, peak)
+            }
+            lastCycleIndex = index
+        }
+        val floor = if (filler) FILL_FLOOR else NORMAL_FLOOR
+        val next = pulseEnvelope.advance(position.toDouble(), floor)
+        val changed = abs(next - value) > 0.0004f
+        value = next
+        return changed
+    }
+
+    /** Beat cycle length for the visual pulse: every beat in filler/linear, two beats in old style. */
+    private fun pulseCycleMs(filler: Boolean): Double {
+        val beatMs = map?.beatMs?.takeIf { it > 0.0 } ?: anchorBeatMs
+        if (beatMs <= 0.0) return 0.0
+        if (filler) return beatMs
+        return if (AppState.settings.pulseLinear) beatMs else beatMs * 2.0
+    }
+
+    private fun pulseOriginMs(): Double {
+        val m = map
+        return if (anchorBpm > 0f) anchorPosMs else m?.let { normalizePhase(it.phaseMs, it.bpm) } ?: anchorPosMs
+    }
+
+    private fun pulsePeakAt(positionMs: Long, filler: Boolean): Float = when {
+        filler && accurateNow && map != null -> pulseFillerMap(positionMs)
+        filler -> pulseFillerLive(positionMs)
+        accurateNow && map != null -> pulseNormalMap(positionMs)
+        else -> pulseNormalLive(positionMs)
     }
 
     private fun updateLevels(bp: (() -> Float)?, mp: (() -> Float)?, tp: (() -> Float)?): Boolean {
@@ -534,6 +592,9 @@ object BpmPulse {
         lastKickAt = 0f
         lastKickTickAtMs = 0L
         lastRawPhase = Float.NaN
+        pulseEnvelope.reset()
+        lastCycleIndex = Long.MIN_VALUE
+        lastPulsePosition = Long.MIN_VALUE
     }
 
     private fun normalizePhase(phaseMs: Float, bpm: Float): Double {
@@ -581,6 +642,9 @@ object BpmPulse {
         lastFillerOn = false
         currentTrack = ""
         lastNotifiedValue = Float.NaN
+        pulseEnvelope.reset()
+        lastCycleIndex = Long.MIN_VALUE
+        lastPulsePosition = Long.MIN_VALUE
         if (posted) {
             posted = false
             choreographer.removeFrameCallback(frame)
@@ -635,7 +699,6 @@ object BpmPulse {
     private const val HAPTIC_LEAD_MS = 18L
     private const val MIN_BPM = 40f
     private const val MAX_BPM = 600f
-    private const val SMOOTH = 0.70f
     /** Minimum pulse change sent to redraw targets; keeps idle near-flat frames quiet. */
     private const val TARGET_STEP = 0.012f
     /** Minimum bass/mid/treble change sent to visualizer targets. */

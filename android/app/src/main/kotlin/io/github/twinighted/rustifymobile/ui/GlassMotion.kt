@@ -27,6 +27,9 @@ object GlassMotion {
     private var playing = false
     private var posted = false
     private var lastFrameNs = 0L
+    private var lastDrawNs = 0L
+    /** Idle slow sheen/breath updates at 30 Hz; pulses and weather stay at full rate. */
+    private const val IDLE_DRAW_NS = 33_000_000L
 
     /** Seconds on the shared animation clock, scaled by the speed setting. */
     @Volatile
@@ -53,9 +56,13 @@ object GlassMotion {
                 if (dt > 0f && dt < 0.25f) timeSec += dt * speed()
             }
             lastFrameNs = frameTimeNanos
-            // Full display refresh rate (120 Hz on a 120 Hz screen). Idle targets
-            // that are off screen are skipped inside invalidateTargets().
-            invalidateTargets()
+            // Slow idle glass motion only needs a 30 Hz redraw. Pulses, weather and
+            // the display rate stay untouched; this only stops dozens of glass views
+            // from redrawing every 120 Hz frame.
+            if (lastDrawNs == 0L || frameTimeNanos - lastDrawNs >= IDLE_DRAW_NS) {
+                lastDrawNs = frameTimeNanos
+                invalidateTargets()
+            }
             choreographer.postFrameCallback(this)
         }
     }
@@ -102,6 +109,7 @@ object GlassMotion {
             if (!posted) {
                 posted = true
                 lastFrameNs = 0L
+                lastDrawNs = 0L
                 choreographer.postFrameCallback(frame)
             }
         } else if (posted) {

@@ -1663,33 +1663,13 @@ class FullPlayer(
             return
         }
         if (!canMorph) {
-            // No mini target ready: fade the backdrop and every control except the cover
-            // art, and shrink the art slightly. The cover stays fully opaque.
-            val dur = morphDuration()
-            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = dur
-                interpolator = DecelerateInterpolator()
-                addUpdateListener { va ->
-                    val q = (va.animatedValue as Float).coerceIn(0f, 1f)
-                    coverArt.scaleX = 1f - 0.12f * q
-                    coverArt.scaleY = coverArt.scaleX
-                    coverArt.alpha = 1f
-                    coverArt.translationX = 0f
-                    coverArt.translationY = 0f
-                    backdrop.alpha = 1f - q
-                    setControlsState(1f - q, 14f * dm * q)
-                }
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (morphAnimator === animation) morphAnimator = null
-                        if (!isOpen) finishMinimize()
-                    }
-                })
-                start()
-            }
-            morphAnimator = anim
+            // No mini target ready: close at once so the player and Home never mix.
+            finishMinimize()
             return
         }
+        // Hide the whole player view at once. Only the shared cover/title overlay
+        // and the mini pill stay on top of Home, so two screens never show together.
+        alpha = 0f
         // Continue from wherever the finger drag left the art (no jump on release).
         val startScale = coverArt.scaleX.coerceAtLeast(0.08f)
         val startTx = coverArt.translationX
@@ -1841,6 +1821,9 @@ class FullPlayer(
             host?.onArtMorphStart(0f)
             host?.onPlayerDragStart()
         }
+        // Reveal Home alone while dragging: the shared overlay and mini pill carry
+        // the cover and title, so the full player and Home never mix.
+        alpha = 0f
     }
 
     private fun beginHorizontalDrag() {
@@ -1974,6 +1957,7 @@ class FullPlayer(
                             coverArt.cornerDp = 26f
                             setControlsState(1f, 0f)
                             backdrop.alpha = 1f
+                            alpha = 1f
                             // Finger moved back above the start point: hide the pill and
                             // page again so the next downward move starts cleanly.
                             host?.onPlayerDragCancel()
@@ -2021,6 +2005,7 @@ class FullPlayer(
     private fun settleBackVertical() {
         val on = GlassMotion.transitions()
         cancelAllMotion()
+        alpha = 1f
         val fromY = translationY
         val fromScale = coverArt.scaleX
         val fromTx = coverArt.translationX

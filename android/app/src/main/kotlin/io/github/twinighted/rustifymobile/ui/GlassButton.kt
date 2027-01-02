@@ -688,6 +688,9 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         if (RenderGate.foreground) invalidate()
     }
 
+    /** Idle sheen and breathing only draw when those effects are enabled. */
+    override fun needsIdleFrame(): Boolean = GlassMotion.press() || GlassMotion.ripple()
+
     private fun cancelAnimators() {
         removeCallbacks(longPressRunnable)
         longPressFired = false

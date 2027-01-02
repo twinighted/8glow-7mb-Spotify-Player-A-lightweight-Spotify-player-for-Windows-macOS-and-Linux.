@@ -28,15 +28,14 @@ import io.github.twinighted.rustifymobile.core.ImageLoader
  *
  * Left: rounded cover thumb. Middle: bold title and artist. Right: play/pause and
  * next. A thin progress line runs along the bottom edge. The pill is tinted with
- * the song colour only as a soft glow from the artwork and blurs the content
- * behind it (captured half-size through [snapshotProvider]).
+ * the song colour only as a soft glow from the artwork. It is simple clear glass
+ * with a thin white rim, a soft top highlight and no captured backdrop or lens.
  *
  * During the full-player close/open motion the thumb is drawn by the player's
  * cover art overlay. MainActivity sets [thumbHidden] and [morphProgress] so the
  * glass pill forms around the arriving art instead of popping in.
  */
 class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
-    private val lens = LiquidGlassLens()
     var onOpen: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
@@ -59,9 +58,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private var lastBodyTapMs = 0L
     private var lastBodyTapX = 0f
     private var lastBodyTapY = 0f
-
-    /** Shared capture of the page behind the pill: (w, h, left, top) in window pixels. */
-    var snapshotProvider: ((Int, Int, Int, Int) -> Bitmap?)? = null
 
     var accent: Int = Color.WHITE
         private set
@@ -131,8 +127,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
     private var bitmapShader: BitmapShader? = null
     private var loadedUrl: String = ""
     private var requestedUrl: String = ""
-    private var snapshot: Bitmap? = null
-    private var snapshotTried: Boolean = false
     private var pressed: Boolean = false
     private var downZone: Int = 0
 
@@ -154,7 +148,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             bitmapShader = null
             loadedUrl = ""
             requestedUrl = ""
-            invalidateSnapshot()
         }
         accent = newAccent
         playing = isPlaying
@@ -186,14 +179,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
         if (state.title.isEmpty()) state.title = title.ifEmpty { "Nothing playing" }
         if (state.artist.isEmpty()) state.artist = artist
         state.hasMini = true
-    }
-
-    /** Drops the cached blurred backdrop when the page behind changes. */
-    fun invalidateSnapshot() {
-        // The provider owns the reused capture bitmap, so only drop our reference.
-        snapshot = null
-        snapshotTried = false
-        if (RenderGate.foreground) invalidate()
     }
 
     /** Thumb rectangle in window coordinates; used as the full-player cover morph target. */
@@ -245,7 +230,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        invalidateSnapshot()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -291,31 +275,12 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
             canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
         }
 
-        // 2) True liquid glass: the cached backdrop behind the pill is bent and
-        // magnified through a rounded lens. No dark slab fill, no RenderEffect.
-        val save = canvas.save()
-        clip.reset()
-        clip.addRoundRect(drawPill, r, r, Path.Direction.CW)
-        canvas.clipPath(clip)
-        if (fxAllowed && !snapshotTried) {
-            snapshotTried = true
-            getLocationInWindow(loc)
-            val pw = drawPill.width().toInt().coerceAtLeast(1)
-            val ph = drawPill.height().toInt().coerceAtLeast(1)
-            snapshot = runCatching {
-                snapshotProvider?.invoke(pw, ph, loc[0] + drawPill.left.toInt(), loc[1] + drawPill.top.toInt())
-            }.getOrNull()
-        }
-        val bmp = snapshot
-        if (fxAllowed && bmp != null && !bmp.isRecycled) {
-            lens.draw(canvas, drawPill, r, bmp, 14f * dm, 16f * dm)
-        } else {
-            // Fallback with no capture: a thin clear white glass tint, never a dark slab.
-            fill.shader = null
-            fill.color = Color.argb(18, 255, 255, 255)
-            canvas.drawRoundRect(drawPill, r, r, fill)
-        }
-        // Thin soft highlight along the top of the lens.
+        // 2) Simple clear glass: a light white tint and top sheen, no lens, no
+        // captured backdrop and no offscreen layer. Rows behind stay readable.
+        fill.shader = null
+        fill.color = Color.argb((18f + 46f * glass).toInt().coerceIn(14, 80), 255, 255, 255)
+        canvas.drawRoundRect(drawPill, r, r, fill)
+        // Thin soft highlight along the top of the glass.
         if (sheenPillShader == null || cachedSheenL != drawPill.left || cachedSheenT != drawPill.top || cachedSheenB != drawPill.bottom) {
             cachedSheenL = drawPill.left; cachedSheenT = drawPill.top; cachedSheenB = drawPill.bottom
             sheenPillShader = LinearGradient(
@@ -327,7 +292,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
         sheen.shader = sheenPillShader
         canvas.drawRoundRect(drawPill, r, r, sheen)
         sheen.shader = null
-        canvas.restoreToCount(save)
 
         // 4) Art thumb. Hidden while the shared morph cover is on screen.
         if (!thumbHidden) run {
@@ -596,7 +560,6 @@ class MiniPlayerBar(context: Context) : View(context), PulseDirtyTarget {
         BpmPulse.unregister(this)
         BpmPulse.unregisterGlow(this)
         EffectSurfaces.unregister(this)
-        snapshot = null
         super.onDetachedFromWindow()
     }
 }

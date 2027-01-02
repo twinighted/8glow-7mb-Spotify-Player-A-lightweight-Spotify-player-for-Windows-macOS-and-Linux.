@@ -264,7 +264,7 @@ object Ui {
 }
 
 /** Glass pill background with slow idle sheen; text is drawn by TextView on top. */
-private class PillTextView(context: Context, var accent: Int) : TextView(context) {
+private class PillTextView(context: Context, var accent: Int) : TextView(context), GlassMotion.MotionAware {
     private val dm = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -277,6 +277,12 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
     private var cachedAccent = 0
     private var cachedGlass = -1f
     private var cachedClear = false
+    private var sweepShader: android.graphics.SweepGradient? = null
+    private val sweepMatrix = android.graphics.Matrix()
+    private var sweepAccent = 0
+    private var sweepAlpha = -1f
+    private var sweepW = 0
+    private var sweepH = 0
 
     init {
         setWillNotDraw(false)
@@ -343,14 +349,18 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
         canvas.drawRoundRect(rect, r, r, rim)
         if (idleOn && GlassMotion.ripple()) {
             val shimmer = ((0.20f + 0.18f * breath) * (0.45f + glass * 0.7f)).coerceIn(0f, 0.42f)
-            val start = (((time * 30f) % 360f) / 360f - 0.10f + 1f) % 1f
-            val end = (start + 0.22f).coerceAtMost(1f)
-            val sweep = android.graphics.SweepGradient(
-                w / 2f, h / 2f,
-                intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer), Color.TRANSPARENT),
-                floatArrayOf(start.coerceIn(0f, 0.99f), ((start + end) / 2f).coerceIn(0.01f, 0.995f), end.coerceIn(0.02f, 1f))
-            )
-            rim.shader = sweep
+            if (sweepShader == null || sweepW != w || sweepH != h || sweepAccent != accent || sweepAlpha != shimmer) {
+                sweepW = w; sweepH = h; sweepAccent = accent; sweepAlpha = shimmer
+                // One cached sweep; rotation is a local matrix, so no gradient per frame.
+                sweepShader = android.graphics.SweepGradient(
+                    w / 2f, h / 2f,
+                    intArrayOf(Color.TRANSPARENT, Ui.withAlpha(Color.WHITE, shimmer), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.5f, 1f)
+                )
+            }
+            sweepMatrix.setRotate(time * 30f, w / 2f, h / 2f)
+            sweepShader?.setLocalMatrix(sweepMatrix)
+            rim.shader = sweepShader
             rim.strokeWidth = 1.6f * dm * outlineWidth
             canvas.drawRoundRect(rect, r, r, rim)
             rim.shader = null
@@ -372,4 +382,8 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
         BpmPulse.unregisterPulseText(this)
         super.onDetachedFromWindow()
     }
+
+    override fun needsIdleFrame(): Boolean = GlassMotion.press() || GlassMotion.ripple()
+
+    override fun onMotionStopped() {}
 }

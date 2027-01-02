@@ -480,7 +480,7 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.12")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.13")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null

@@ -10,10 +10,12 @@ import java.io.FileReader;
  * Modes:
  *   old        0.2.9.10 style: 120 Hz weather/pulse with 7 layers, glass 30 Hz
  *   capped     0.2.9.11 style: weather/pulse at 60 fps, glass about 17 Hz
- *   foreground 0.2.9.12: 120 Hz, only the active weather layer (one), partial
- *              pulse rim work and cached glass surfaces
- *   background 0.2.9.12: app paused, no frames posted, no effect timers
- *   minimized  0.2.9.12: app hidden or another app on top, zero frames
+ *   foreground 0.2.9.12: 120 Hz, active weather (one), partial pulse rim,
+ *              cached glass surfaces, two bending lens passes and captures
+ *   release    0.2.9.13: 120 Hz pulse, weather at 60 Hz, simple glass with
+ *              30 Hz idle sheen and no lens or captures
+ *   background 0.2.9.13: app paused, no frames posted, no effect timers
+ *   minimized  0.2.9.13: app hidden or another app on top, zero frames
  */
 public class PlayingHostBench {
     static long frames, bpm, glass;
@@ -44,6 +46,22 @@ public class PlayingHostBench {
 
     static void glassTick(int targets) {
         for (int i = 0; i < targets; i++) acc += (i * 0.01 + glass) * 0.0001;
+    }
+
+    /** Model of the removed 0.2.9.12 bending lens work (two AGSL lens draws per frame). */
+    static void lensFrame() {
+        for (int i = 0; i < 72; i++) {
+            double p = (i + frames) * 0.017;
+            acc += Math.sqrt(Math.abs(Math.sin(p)) + 0.001) * 0.12 + Math.cos(p * 1.7) * 0.04;
+        }
+    }
+
+    /** Model of the removed mini/dock capture draws. */
+    static void captureFrame() {
+        for (int i = 0; i < 420; i++) {
+            double p = (i + frames) * 0.013;
+            acc += Math.sin(p) * 0.08 + Math.cos(p * 0.7) * 0.05;
+        }
     }
 
     static long cpuMs() {
@@ -81,9 +99,9 @@ public class PlayingHostBench {
             performedFrames = 0;
         } else {
             long totalFrames = 120L * seconds;
-            long weatherDiv = mode.equals("capped") ? 2 : 1;
+            long weatherDiv = (mode.equals("capped") || mode.equals("release")) ? 2 : 1;
             long pulseDiv = mode.equals("capped") ? 2 : 1;
-            long glassStep = mode.equals("old") ? 4 : mode.equals("capped") ? 7 : 1;
+            long glassStep = mode.equals("old") ? 4 : mode.equals("capped") ? 7 : mode.equals("release") ? 4 : 1;
             // Same active workload for every mode: one selected weather layer and
             // the same visible glass targets. Only schedule, redraw area and blur
             // path differ, matching production defaults.
@@ -96,10 +114,14 @@ public class PlayingHostBench {
                     for (int layer = 0; layer < weatherLayers; layer++) weatherFrame(layer);
                 }
                 if (f % pulseDiv == 0) {
-                    if (mode.equals("foreground")) pulseRimFrame(); else pulseFrame();
+                    if (mode.equals("foreground") || mode.equals("release")) pulseRimFrame(); else pulseFrame();
                 }
                 if (f >= 0 && (f % glassStep == 0)) {
                     glassTick(glassTargets);
+                }
+                if (mode.equals("foreground")) {
+                    lensFrame();
+                    if (f % 90 == 0) captureFrame();
                 }
             }
         }

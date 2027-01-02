@@ -120,7 +120,7 @@ abstract class Screen(context: Context, protected val activity: MainActivity) : 
     protected open fun applyInsets() {
         // Only the top status-bar area is clipped. The bottom is a real padding
         // inside the scrolling content, so rows scroll right up to and under the
-        // liquid glass mini player and dock with no hidden band or hard edge.
+        // clear glass mini player and dock with no hidden band or hard edge.
         scroll.clipToPadding = true
         scroll.setPadding(0, topInset, 0, 0)
         content.setPadding((20f * dm).toInt(), (14f * dm).toInt(), (20f * dm).toInt(), bottomInset + (16f * dm).toInt())

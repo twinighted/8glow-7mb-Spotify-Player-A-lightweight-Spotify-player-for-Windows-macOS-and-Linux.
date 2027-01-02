@@ -172,4 +172,7 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         animator = null
         super.onDetachedFromWindow()
     }
+
+    /** Switch changes only on touch or beat pulse; skip idle glass redraws. */
+    override fun needsIdleFrame(): Boolean = false
 }
