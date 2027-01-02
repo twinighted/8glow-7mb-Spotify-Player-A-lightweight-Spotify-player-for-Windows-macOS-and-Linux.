@@ -364,7 +364,7 @@ class GlassButton(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val burstGlow = if (burstT > 0.001f && burstT < 0.999f) burstPeak * overlayScale else 0f
         val breathGlow = breath * (if (filled || active) 0.24f else 0.12f) * overlayScale
         val glowBoost = (if (strong) 1.25f else 1f) * (1f + 0.30f * outlineExtra)
-        val glowActive = vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.001f || burstGlow > 0.005f || breathGlow > 0.005f || strong)
+        val glowActive = RenderGate.effectsAllowed(this) && vfxBoost > 0f && (filled || active || pressT > 0.01f || pulse > 0.001f || burstGlow > 0.005f || breathGlow > 0.005f || strong)
         if (glowActive) {
             val strength = ((if (filled) 0.45f else 0.18f) + pressT * 0.40f + (if (active) 0.20f else 0f) +
                 pulse * 0.34f + burstGlow + breathGlow * 0.7f) * vfxBoost * glowBoost

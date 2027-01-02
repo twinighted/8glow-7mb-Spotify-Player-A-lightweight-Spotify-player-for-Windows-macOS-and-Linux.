@@ -68,6 +68,8 @@ object BpmPulse {
     private var lastPosition = Long.MIN_VALUE
     private var lastRawPhase = Float.NaN
     private var currentTrack = ""
+    /** Last pulse value sent to redraw targets; small changes are skipped. */
+    private var lastNotifiedValue = Float.NaN
 
     /** Optional one-shot beat callback (the normal haptic tick). Main thread. */
     var onBeat: (() -> Unit)? = null
@@ -156,9 +158,13 @@ object BpmPulse {
             } else {
                 false
             }
-            // Beat/outline targets redraw on pulse changes; level-driven views redraw
-            // on bass/mid/treble changes even when the BPM pulse switch is off.
-            if (visualChanged) invalidateTargets()
+            // Beat/outline targets redraw only when the visible value really moves;
+            // level-driven views redraw on real bass/mid/treble changes even when the
+            // BPM pulse switch is off. Haptic timing above is untouched.
+            if (visualChanged && (lastNotifiedValue.isNaN() || abs(value - lastNotifiedValue) > TARGET_STEP || (value == 0f && lastNotifiedValue != 0f))) {
+                lastNotifiedValue = value
+                invalidateTargets()
+            }
             if (levelsChanged) invalidateLevelTargets()
             fireBeatIfNeeded(position)
             if (filler) fireFillerHapticsIfNeeded(position)
@@ -180,7 +186,7 @@ object BpmPulse {
         if (abs(bass) < 0.002f) bass = 0f
         if (abs(mid) < 0.002f) mid = 0f
         if (abs(treble) < 0.002f) treble = 0f
-        return abs(bass - oldB) > 0.001f || abs(mid - oldM) > 0.001f || abs(treble - oldT) > 0.001f
+        return abs(bass - oldB) > LEVEL_STEP || abs(mid - oldM) > LEVEL_STEP || abs(treble - oldT) > LEVEL_STEP
     }
 
     /**
@@ -534,6 +540,7 @@ object BpmPulse {
         lastKickTickAtMs = 0L
         lastFillerOn = false
         currentTrack = ""
+        lastNotifiedValue = Float.NaN
         if (posted) {
             posted = false
             choreographer.removeFrameCallback(frame)
@@ -546,7 +553,8 @@ object BpmPulse {
         synchronized(levelTargets) {
             for ((v, gate) in levelTargets) {
                 if (!gate()) continue
-                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                if (!RenderGate.canAnimate(v)) continue
+                if (v.isAttachedToWindow && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
             }
         }
     }
@@ -555,12 +563,14 @@ object BpmPulse {
         synchronized(targets) {
             for ((v, gate) in targets) {
                 if (!forceAll && !gate()) continue
+                if (!forceAll && !RenderGate.canAnimate(v)) continue
                 if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
             }
         }
         if (AppState.settings.animations && AppState.settings.pulseAllText) {
             synchronized(textTargets) {
                 for (v in textTargets.keys) {
+                    if (!forceAll && !RenderGate.canAnimate(v)) continue
                     if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
                 }
             }
@@ -571,6 +581,10 @@ object BpmPulse {
     private const val MIN_BPM = 40f
     private const val MAX_BPM = 600f
     private const val SMOOTH = 0.70f
+    /** Minimum pulse change sent to redraw targets; keeps idle near-flat frames quiet. */
+    private const val TARGET_STEP = 0.012f
+    /** Minimum bass/mid/treble change sent to visualizer targets. */
+    private const val LEVEL_STEP = 0.012f
     /** Small resting level for the normal pulse so the outline never hard-blinks. */
     private const val NORMAL_FLOOR = 0.06f
     /** Gentle resting level for the filler pulse so empty beats never go dark. */

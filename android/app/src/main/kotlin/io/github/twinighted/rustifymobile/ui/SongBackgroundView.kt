@@ -159,16 +159,19 @@ class SongBackgroundView(context: Context) : View(context) {
         }
         canvas.drawColor(Color.BLACK)
         val vis = 1f - idleT
+        val fxAllowed = RenderGate.effectsAllowed(this)
         if (vis > 0.005f) {
             val s = canvas.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), (vis * 255f).toInt())
             paint.shader = base
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-            paint.shader = glowTop
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-            paint.shader = glowBottom
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-            paint.shader = glowMid
-            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            if (fxAllowed) {
+                paint.shader = glowTop
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+                paint.shader = glowBottom
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+                paint.shader = glowMid
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            }
             paint.shader = null
             // Backdrop dim: 50% is the original look; higher adds a dark veil, lower a soft colour lift.
             val dim = AppState.settings.backdropDim.coerceIn(0f, 1f)

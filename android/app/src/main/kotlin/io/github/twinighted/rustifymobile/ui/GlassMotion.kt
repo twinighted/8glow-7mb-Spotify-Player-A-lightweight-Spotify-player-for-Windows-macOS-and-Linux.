@@ -17,6 +17,8 @@ object GlassMotion {
     /** Implemented by views with one-shot animators so a pause or the master switch can stop them. */
     interface MotionAware {
         fun onMotionStopped()
+        /** Views whose idle frame never changes can skip the 30 Hz redraw. */
+        fun needsIdleFrame(): Boolean = true
     }
 
     private val targets = WeakHashMap<View, Boolean>()
@@ -57,13 +59,19 @@ object GlassMotion {
         }
     }
 
-    private fun active(): Boolean = foreground && AppState.settings.animations
+    private fun active(): Boolean = foreground && RenderGate.screenOn && AppState.settings.animations
 
     /** Main thread: called from onResume/onPause/onStop and settings changes. */
     fun setForeground(on: Boolean) {
         foreground = on
         sync()
         if (!on) notifyStopped()
+    }
+
+    /** Called when the screen turns off or on so idle frames stop even before onPause. */
+    fun onScreenStateChanged() {
+        sync()
+        if (!active()) notifyStopped()
     }
 
     fun onSettingsChanged() {
@@ -104,7 +112,9 @@ object GlassMotion {
     private fun invalidateTargets() {
         synchronized(targets) {
             for (v in targets.keys) {
-                if (v.isAttachedToWindow && v.isShown && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
+                if (v is MotionAware && !v.needsIdleFrame()) continue
+                if (!RenderGate.canAnimate(v)) continue
+                if (v.isAttachedToWindow && v.getGlobalVisibleRect(visibleRects)) v.invalidate()
             }
         }
     }

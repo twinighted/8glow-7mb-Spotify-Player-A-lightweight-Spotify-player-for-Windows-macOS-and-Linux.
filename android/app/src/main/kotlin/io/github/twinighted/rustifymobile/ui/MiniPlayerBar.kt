@@ -260,17 +260,20 @@ class MiniPlayerBar(context: Context) : View(context) {
         val fullH = pill.height()
         val r = 14f * dm + (fullH / 2f - 14f * dm) * p
 
+        val fxAllowed = RenderGate.effectsAllowed(this)
         // 1) Fine song-colour glow close behind the pill.
-        glow.color = Ui.withAlpha(accent, (0.10f + 0.06f * pillBeat + if (strong) 0.08f else 0f).coerceIn(0f, 0.24f))
-        val pillGrow = (1.2f + 0.5f * pillBeat) * dm
-        canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
+        if (fxAllowed) {
+            glow.color = Ui.withAlpha(accent, (0.10f + 0.06f * pillBeat + if (strong) 0.08f else 0f).coerceIn(0f, 0.24f))
+            val pillGrow = (1.2f + 0.5f * pillBeat) * dm
+            canvas.drawRoundRect(drawPill.left - pillGrow, drawPill.top - pillGrow, drawPill.right + pillGrow, drawPill.bottom + pillGrow, r + pillGrow, r + pillGrow, glow)
+        }
 
         // 2) Blurred live backdrop clipped to the pill.
         var save = canvas.save()
         clip.reset()
         clip.addRoundRect(drawPill, r, r, Path.Direction.CW)
         canvas.clipPath(clip)
-        if (!snapshotTried) {
+        if (fxAllowed && !snapshotTried) {
             snapshotTried = true
             getLocationInWindow(loc)
             snapshot = runCatching { snapshotProvider?.invoke(width, height, loc[1]) }.getOrNull()
@@ -278,7 +281,7 @@ class MiniPlayerBar(context: Context) : View(context) {
             softBitmap = null
         }
         val bmp = snapshot
-        if (bmp != null && !bmp.isRecycled) {
+        if (fxAllowed && bmp != null && !bmp.isRecycled) {
             // Cheap cached frosted backdrop: one tiny bilinear downsample drawn back
             // through the rounded clip. No RenderNode or RenderEffect, so beating
             // redraws never glitch the pill shape.
@@ -363,7 +366,7 @@ class MiniPlayerBar(context: Context) : View(context) {
             val beat = if (playing && s.animations && s.bpmPulse && s.pulseThumbnail) BpmPulse.value else 0f
             val bass = if (playing && AppState.settings.glassVfxMode != "off" && s.vfxBassRim) BpmPulse.bass else 0f
             val energy = maxOf(beat * 0.55f, bass * 0.85f)
-            if (energy > 0.001f || strong || BpmPulse.glowColor != 0) {
+            if (RenderGate.effectsAllowed(this) && (energy > 0.001f || strong || BpmPulse.glowColor != 0)) {
                 glow.style = android.graphics.Paint.Style.STROKE
                 // Two soft layers: a wider faint halo and a tighter inner glow.
                 val glowBoost = 1f + 0.35f * outlineExtra

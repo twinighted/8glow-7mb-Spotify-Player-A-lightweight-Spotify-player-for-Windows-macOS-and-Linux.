@@ -1,4 +1,4 @@
-# Pulse sync method (0.2.9.5)
+# Pulse sync method (0.2.9.6)
 
 ## Goal
 

@@ -27,7 +27,7 @@ mod data;
 
 mod data_format;
 
-const VERSION: &str = "0.2.9.5";
+const VERSION: &str = "0.2.9.6";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const LYRICS_URL: &str = "https://lrclib.net/api/get";
 const LYRICS_SEARCH_URL: &str = "https://lrclib.net/api/search";
@@ -371,6 +371,8 @@ pub struct Settings {
     pub home_visualizer_color: String,
     /// Blur only the strip behind the glass tab bar (off by default).
     pub tab_strip_blur: bool,
+    /// Strip blur strength behind the tab bar (0..1, default 0.30).
+    pub tab_blur_strength: f32,
     /// Start page: home, search, library or settings.
     pub start_page: String,
     /// Skip splash and engine warm-up on start (off by default).
@@ -473,6 +475,7 @@ impl Default for Settings {
             home_visualizer_mode: "song".into(),
             home_visualizer_color: "#1ED760".into(),
             tab_strip_blur: false,
+            tab_blur_strength: 0.30,
             start_page: "home".into(),
             quick_startup: false,
             launcher_icon: "default".into(),
@@ -508,6 +511,10 @@ impl Settings {
             self.backdrop_dim = 0.5;
         }
         self.backdrop_dim = self.backdrop_dim.clamp(0.0, 1.0);
+        if !self.tab_blur_strength.is_finite() {
+            self.tab_blur_strength = 0.30;
+        }
+        self.tab_blur_strength = self.tab_blur_strength.clamp(0.0, 1.0);
         if !matches!(self.double_tap_seek_seconds, 5 | 10 | 15 | 30) {
             self.double_tap_seek_seconds = 10;
         }
@@ -2412,6 +2419,17 @@ mod tests {
         assert_eq!(d.start_page, "home");
         assert_eq!(d.launcher_icon, "default");
         assert!(!d.tab_strip_blur && !d.quick_startup);
+        assert!((d.tab_blur_strength - 0.30).abs() < 0.0001);
+        let mut bl = Settings::default();
+        bl.tab_blur_strength = 9.0;
+        bl.sanitize();
+        assert_eq!(bl.tab_blur_strength, 1.0);
+        bl.tab_blur_strength = -2.0;
+        bl.sanitize();
+        assert_eq!(bl.tab_blur_strength, 0.0);
+        bl.tab_blur_strength = f32::NAN;
+        bl.sanitize();
+        assert!((bl.tab_blur_strength - 0.30).abs() < 0.0001);
         let mut v = Settings::default();
         v.rain_style = "sticky".into();
         v.start_page = "library".into();
@@ -2512,11 +2530,12 @@ mod tests {
     #[test]
     fn settings_round_trip_clamps_values() {
         init_test_core();
-        let res: Value = serde_json::from_str(&settings_set(r##"{"glass_opacity":5.0,"amoled_idle":false,"animations":false,"anim_speed":0.75,"cache_limit_mb":1024}"##)).unwrap();
+        let res: Value = serde_json::from_str(&settings_set(r##"{"glass_opacity":5.0,"amoled_idle":false,"animations":false,"anim_speed":0.75,"cache_limit_mb":1024,"tab_blur_strength":0.62}"##)).unwrap();
         assert_eq!(res["ok"], true);
         let s = &res["settings"];
         assert_eq!(s["animations"], false);
         assert_eq!(s["cache_limit_mb"], 1024);
+        assert!((s["tab_blur_strength"].as_f64().unwrap() - 0.62).abs() < 0.001);
         assert!((s["anim_speed"].as_f64().unwrap() - 0.75).abs() < 0.001);
         assert_eq!(s["amoled_idle"], false);
         assert!(s["glass_opacity"].as_f64().unwrap() <= 0.81);

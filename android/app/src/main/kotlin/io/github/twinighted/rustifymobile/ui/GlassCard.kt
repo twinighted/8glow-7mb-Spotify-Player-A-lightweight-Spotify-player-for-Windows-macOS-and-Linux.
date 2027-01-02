@@ -151,7 +151,7 @@ class GlassCard(context: Context) : android.widget.FrameLayout(context) {
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
-        if (strong || outlineExtra > 0.01f) {
+        if (RenderGate.effectsAllowed(this) && (strong || outlineExtra > 0.01f)) {
             // A fine inner light line gives the stronger-outline setting a clean glow.
             rim.strokeWidth = (0.8f + 0.25f * outlineExtra) * dm
             rim.color = Ui.withAlpha(Ui.lighten(accent, 0.45f), (0.26f * (if (strong) 1f else outlineExtra)).coerceIn(0f, 0.5f))

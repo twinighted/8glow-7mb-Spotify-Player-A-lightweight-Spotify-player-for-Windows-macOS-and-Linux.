@@ -304,7 +304,7 @@ class WeatherEffectsView(context: Context) : View(context) {
             (config.lightning && config.fxLightning) || (config.wetGlass && config.fxWetGlass)
 
     private fun isActiveNow(): Boolean =
-        !paused && config.shader && config.type != "off" &&
+        !paused && RenderGate.foreground && RenderGate.screenOn && config.shader && config.type != "off" &&
             (effectEnabled(config.type) || sharedEnabled()) &&
             isAttachedToWindow && isShown && windowVisibility == View.VISIBLE && visibility == View.VISIBLE &&
             width > 0 && height > 0

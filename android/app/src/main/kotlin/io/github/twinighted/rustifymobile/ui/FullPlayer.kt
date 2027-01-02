@@ -2067,8 +2067,10 @@ private class PlayerSeekBar(context: Context) : View(context) {
         val thumbR = (if (thin) (if (dragging) 7f else 5.5f) else (if (dragging) 10.5f else 8f)) * dm
         val maxR = minOf(cy, x, width - x) - 1f * dm
         val glowR = (thumbR + (3.5f + 1.5f * pulse) * dm).coerceAtMost(maxR).coerceAtLeast(thumbR)
-        thumb.color = Ui.withAlpha(pulseCol, (0.34f + 0.26f * pulse).coerceIn(0.2f, 0.68f))
-        canvas.drawCircle(x, cy, glowR, thumb)
+        if (RenderGate.effectsAllowed(this)) {
+            thumb.color = Ui.withAlpha(pulseCol, (0.34f + 0.26f * pulse).coerceIn(0.2f, 0.68f))
+            canvas.drawCircle(x, cy, glowR, thumb)
+        }
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, thumbR, thumb)
     }
@@ -2187,10 +2189,12 @@ private class ArtRimView(context: Context) : View(context) {
         val pulseCol = BpmPulse.pulseColor(accent)
         val gain = (if (insane) 1.25f else 1f) * (if (strong) 1.2f else 1f)
         // Fine outer glow: one thin stroke just outside the edge, never a fat halo.
-        glow.strokeWidth = ((1.3f + 0.7f * energy) * dm * gain).coerceAtMost(2.6f * dm)
-        glow.color = Ui.withAlpha(pulseCol, ((0.16f + 0.24f * energy) * gain).coerceIn(0f, 0.42f))
-        val out = (0.7f + 0.4f * energy) * dm
-        canvas.drawRoundRect(rect.left - out, rect.top - out, rect.right + out, rect.bottom + out, r + out, r + out, glow)
+        if (RenderGate.effectsAllowed(this)) {
+            glow.strokeWidth = ((1.3f + 0.7f * energy) * dm * gain).coerceAtMost(2.6f * dm)
+            glow.color = Ui.withAlpha(pulseCol, ((0.16f + 0.24f * energy) * gain).coerceIn(0f, 0.42f))
+            val out = (0.7f + 0.4f * energy) * dm
+            canvas.drawRoundRect(rect.left - out, rect.top - out, rect.right + out, rect.bottom + out, r + out, r + out, glow)
+        }
         // Thin sharp rim that breathes gently with the beat/bass.
         rim.strokeWidth = ((0.78f + 0.22f * energy) * dm * gain).coerceIn(0.7f * dm, 1.5f * dm)
         rim.color = Ui.withAlpha(Ui.lighten(pulseCol, 0.20f), (0.46f + 0.34f * energy).coerceIn(0f, 0.82f))
@@ -2265,11 +2269,13 @@ private class BcIconButton(context: Context) : View(context) {
             val strong = s.strongerOutlines
             // Fine clean glow, then a thin glass rim; no fat ring.
             val pulseCol = BpmPulse.pulseColor(accent)
-            glow.strokeWidth = ((1.6f + 1.2f * pulse) * dm * (if (strong) 1.25f else 1f)).coerceAtMost(3.2f * dm)
-            glow.color = Ui.withAlpha(pulseCol, ((0.14f + 0.22f * pulse) * if (insane) 1.35f else 1f).coerceIn(0f, 0.40f))
-            glow.style = Paint.Style.STROKE
-            val gr = r + 1.2f * dm
-            canvas.drawRoundRect(cx - gr, cy - gr, cx + gr, cy + gr, gr, gr, glow)
+            if (RenderGate.effectsAllowed(this)) {
+                glow.strokeWidth = ((1.6f + 1.2f * pulse) * dm * (if (strong) 1.25f else 1f)).coerceAtMost(3.2f * dm)
+                glow.color = Ui.withAlpha(pulseCol, ((0.14f + 0.22f * pulse) * if (insane) 1.35f else 1f).coerceIn(0f, 0.40f))
+                glow.style = Paint.Style.STROKE
+                val gr = r + 1.2f * dm
+                canvas.drawRoundRect(cx - gr, cy - gr, cx + gr, cy + gr, gr, gr, glow)
+            }
             glow.style = Paint.Style.FILL
             fill.color = Ui.withAlpha(Color.WHITE, if (s.transparentGlass) 0.07f else 0.12f)
             canvas.drawRoundRect(rect, r, r, fill)

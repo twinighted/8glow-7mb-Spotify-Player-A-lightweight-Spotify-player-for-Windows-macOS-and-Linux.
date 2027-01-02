@@ -9,6 +9,11 @@ object AppState {
     var settings: Settings = Settings()
         private set
 
+    /** Full settings object last returned by the Rust core, used for profile copies. */
+    @Volatile
+    var rawSettings: JSONObject = JSONObject()
+        private set
+
     @Volatile
     var signedIn: Boolean = false
 
@@ -117,6 +122,7 @@ object AppState {
         homeVisualizerMode = o.optString("home_visualizer_mode", "song").let { if (it == "custom") "custom" else "song" },
         homeVisualizerColor = o.optString("home_visualizer_color", "#1ED760").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1ED760",
         tabStripBlur = o.optBoolean("tab_strip_blur", false),
+        tabBlurStrength = o.optDouble("tab_blur_strength", 0.30).toFloat().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.30f },
         startPage = o.optString("start_page", "home").let { if (it == "search" || it == "library" || it == "settings") it else "home" },
         quickStartup = o.optBoolean("quick_startup", false),
         launcherIcon = o.optString("launcher_icon", "default").let { if (it == "glass") "glass" else "default" },
@@ -146,7 +152,112 @@ object AppState {
     fun loadFromCore() {
         val res = Core.settingsGet()
         if (res.optBoolean("ok", true) && res.has("amoled_idle")) {
+            rawSettings = JSONObject(res.toString())
             settings = parse(res)
+        }
+    }
+
+    /** Loads profiles and applies the active profile snapshot on startup when it differs. */
+    fun bootstrapProfiles(context: android.content.Context) {
+        SettingsProfiles.init(context, rawSettings)
+        val active = SettingsProfiles.activeName
+        val snap = SettingsProfiles.snapshot(active) ?: return
+        if (snap.toString() == rawSettings.toString()) return
+        val res = Core.settingsSet(snap)
+        if (res.optBoolean("ok", false)) {
+            val s = res.optJSONObject("settings") ?: snap
+            rawSettings = JSONObject(s.toString())
+            settings = parse(rawSettings)
+            SettingsProfiles.recordActive(rawSettings)
+        }
+    }
+
+    /** Creates a named profile from the active settings, applies it and then makes it active. */
+    fun createProfile(name: String, onResult: (String?) -> Unit) {
+        val err = SettingsProfiles.add(name, rawSettings)
+        if (err != null) {
+            onResult(err)
+            return
+        }
+        val snap = SettingsProfiles.snapshot(name)
+        if (snap == null) {
+            SettingsProfiles.remove(name)
+            onResult("Profile settings are missing.")
+            return
+        }
+        applyProfileSnapshot(snap, { e ->
+            if (e != null) {
+                // Creation failed: leave no half-made profile behind.
+                SettingsProfiles.remove(name)
+                onResult(e)
+            } else {
+                onResult(null)
+            }
+        }) { SettingsProfiles.setActive(name) }
+    }
+
+    /** Switches to an existing profile and applies its settings at once. */
+    fun switchProfile(name: String, onResult: (String?) -> Unit) {
+        if (name !in SettingsProfiles.names()) {
+            onResult("Profile not found.")
+            return
+        }
+        val snap = SettingsProfiles.snapshot(name)
+        if (snap == null) {
+            onResult("Profile settings are missing.")
+            return
+        }
+        applyProfileSnapshot(snap, onResult) { SettingsProfiles.setActive(name) }
+    }
+
+    fun renameProfile(oldName: String, newName: String): String? = SettingsProfiles.rename(oldName, newName)
+
+    /** Deletes a profile; when the active profile is deleted, Default is applied first, then it is removed. */
+    fun deleteProfile(name: String, onResult: (String?) -> Unit) {
+        if (name == SettingsProfiles.DEFAULT) {
+            onResult("Default cannot be deleted.")
+            return
+        }
+        if (name !in SettingsProfiles.names()) {
+            onResult("Profile not found.")
+            return
+        }
+        if (name != SettingsProfiles.activeName) {
+            onResult(SettingsProfiles.remove(name))
+            return
+        }
+        val snap = SettingsProfiles.snapshot(SettingsProfiles.DEFAULT)
+        if (snap == null) {
+            onResult("Default settings are missing.")
+            return
+        }
+        applyProfileSnapshot(snap, onResult) { SettingsProfiles.remove(name) }
+    }
+
+    /**
+     * Applies [snapshot] to the Rust core. Only on success runs [onSuccess] to update
+     * the stored profile state, then saves the sanitized settings and notifies listeners.
+     * On failure nothing changes, so the active profile always matches live settings.
+     */
+    private fun applyProfileSnapshot(snap: JSONObject, onResult: (String?) -> Unit, onSuccess: () -> Unit) {
+        Repo.bg {
+            val res = Core.settingsSet(snap)
+            val ok = res.optBoolean("ok", false)
+            if (!ok) {
+                main.post { onResult(res.optString("error", "Could not apply the profile.")) }
+                return@bg
+            }
+            val s = res.optJSONObject("settings") ?: snap
+            val raw = JSONObject(s.toString())
+            val next = parse(raw)
+            main.post {
+                rawSettings = raw
+                settings = next
+                onSuccess()
+                SettingsProfiles.recordActive(raw)
+                notifyChanged()
+                onResult(null)
+            }
         }
     }
 
@@ -160,7 +271,10 @@ object AppState {
             if (ok) {
                 val s = res.optJSONObject("settings")
                 val next = if (s != null) parse(s) else settings
+                val raw = if (s != null) JSONObject(s.toString()) else rawSettings
+                SettingsProfiles.recordActive(raw)
                 main.post {
+                    rawSettings = raw
                     settings = next
                     notifyChanged()
                     onResult?.invoke(true)

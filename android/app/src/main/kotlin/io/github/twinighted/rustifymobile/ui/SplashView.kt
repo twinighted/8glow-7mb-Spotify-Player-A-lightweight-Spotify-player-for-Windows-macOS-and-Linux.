@@ -395,13 +395,13 @@ class SplashView(context: Context) : View(context) {
         }
 
         // 2) Nine light streaks spiral into the centre during the first 0.72 s.
-        if (!exitingNow && elapsed < STREAK_END) {
+        if (RenderGate.effectsAllowed(this) && !exitingNow && elapsed < STREAK_END) {
             drawStreaks(canvas, elapsed, logoR)
         }
 
         // 3) Expanding shock rings from the logo snap-in.
         val ringBase = elapsed - RING_START
-        if (!exitingNow && ringBase > 0f && ringBase < RING_MS + 420f && fadeLeft > 0.01f) {
+        if (RenderGate.effectsAllowed(this) && !exitingNow && ringBase > 0f && ringBase < RING_MS + 420f && fadeLeft > 0.01f) {
             for (i in 0 until 4) {
                 val rt = ((ringBase - ringDelays[i]) / RING_MS).coerceIn(0f, 1f)
                 if (rt <= 0f || rt >= 1f) continue
@@ -415,8 +415,9 @@ class SplashView(context: Context) : View(context) {
         }
 
         // 4) About 170 glowing particles burst outward from behind the mark.
+        val fxAllowed = RenderGate.effectsAllowed(this)
         val burstT = ((elapsed - BURST_START) / BURST_MS).coerceIn(0f, 1f)
-        if (!exitingNow && elapsed >= BURST_START && burstT < 1f && fadeLeft > 0.01f) {
+        if (fxAllowed && !exitingNow && elapsed >= BURST_START && burstT < 1f && fadeLeft > 0.01f) {
             drawParticles(canvas, burstT, logoR, fadeLeft)
         }
 
@@ -431,13 +432,13 @@ class SplashView(context: Context) : View(context) {
             // Bloom behind the mark: bright while it pops, then lets go into the gentle pump.
             val bloom = (1f - smoothstep(0.18f, 0.95f, popT)) * 0.26f
             val halo = (glowAlpha + bloom) * fadeLeft.coerceAtLeast(0.0f) + if (elapsed >= HOLD_AT) 0.085f else 0f
-            if (halo > 0.004f) {
+            if (halo > 0.004f && fxAllowed) {
                 glowPaint.color = Ui.withAlpha(0xFF1ED760.toInt(), halo.coerceIn(0f, 0.4f))
                 canvas.drawCircle(cx, cy, logoR * 1.72f * beat, glowPaint)
                 glowPaint.color = Ui.withAlpha(0xFF7BFFC0.toInt(), (halo * 0.45f).coerceIn(0f, 0.2f))
                 canvas.drawCircle(cx, cy, logoR * 1.16f * beat, glowPaint)
             }
-            if (elapsed < HOLD_AT && fadeLeft > 0.01f) drawSparks(canvas, elapsed, fadeLeft)
+            if (fxAllowed && elapsed < HOLD_AT && fadeLeft > 0.01f) drawSparks(canvas, elapsed, fadeLeft)
         }
 
         // 6) The Spotify mark: snap in with overshoot, beat, fade with the exit.

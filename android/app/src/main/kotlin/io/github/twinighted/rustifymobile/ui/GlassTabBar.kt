@@ -10,6 +10,8 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
@@ -51,13 +53,17 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
     private var stripSnapshotPending = false
     private val loc = IntArray(2)
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val blurNode = RenderNode("tabStripBlur")
+    private var blurRadiusPx = -1f
+    private var blurEffect: RenderEffect? = null
     private val stripRefresh = Runnable {
         stripSnapshotPending = false
         stripSnapshotDirty = true
         invalidate()
     }
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        if (!AppState.settings.tabStripBlur || stripSnapshotPending) return@OnScrollChangedListener
+        if (!AppState.settings.tabStripBlur || AppState.settings.tabBlurStrength <= 0.001f || stripSnapshotPending) return@OnScrollChangedListener
+        if (!RenderGate.effectsAllowed(this@GlassTabBar)) return@OnScrollChangedListener
         stripSnapshotPending = true
         postDelayed(stripRefresh, 140L)
     }
@@ -459,14 +465,25 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
             clipPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
         }
         // Optional strip blur: draw only the cached blurred bottom strip, clipped to the bar.
-        val stripBlur = AppState.settings.tabStripBlur
+        // The blur radius is capped, set by the strength slider, and skipped when the
+        // app is in the background, the screen is off or the bar is hidden.
+        val fxAllowed = RenderGate.effectsAllowed(this)
+        val blurStrength = AppState.settings.tabBlurStrength.coerceIn(0f, 1f)
+        val stripBlur = AppState.settings.tabStripBlur && fxAllowed && blurStrength > 0.001f
         if (!stripBlur) {
             stripSnapshot?.let { if (!it.isRecycled) it.recycle() }
             stripSnapshot = null
             stripSnapshotDirty = true
+            blurRadiusPx = -1f
+            blurEffect = null
         } else {
             if ((stripSnapshot == null || stripSnapshotDirty || stripSnapshot?.isRecycled == true) && stripSnapshotProvider()) {
                 stripSnapshotDirty = false
+            }
+            val radiusPx = (blurStrength * MAX_TAB_BLUR_DP * dm).coerceAtMost(MAX_TAB_BLUR_DP * dm).coerceAtLeast(0.5f)
+            if (blurRadiusPx != radiusPx) {
+                blurRadiusPx = radiusPx
+                blurEffect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
             }
             val snap = stripSnapshot
             if (snap != null && !snap.isRecycled) {
@@ -474,14 +491,24 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
                 canvas.clipPath(clipPath)
                 blurPaint.alpha = 255
                 blurRect.set(0f, 0f, width.toFloat(), height.toFloat())
-                canvas.drawBitmap(snap, null, blurRect, blurPaint)
+                // RenderEffect runs on a small RenderNode, so the blur is capped and
+                // only the strip is blurred, never the rest of the screen.
+                val drewBlur = runCatching {
+                    blurNode.setRenderEffect(blurEffect)
+                    val rec = blurNode.beginRecording(width, height)
+                    rec.drawBitmap(snap, null, blurRect, blurPaint)
+                    blurNode.endRecording()
+                    canvas.drawRenderNode(blurNode)
+                    true
+                }.getOrDefault(false)
+                if (!drewBlur) canvas.drawBitmap(snap, null, blurRect, blurPaint)
                 canvas.restoreToCount(saveBlur)
             }
         }
         fill.shader = bodyShader
         canvas.drawRoundRect(barRect, r, r, fill)
         fill.shader = null
-        if (pulse > 0.01f || strong) {
+        if (fxAllowed && (pulse > 0.01f || strong)) {
             glowPaint.color = Ui.withAlpha(if (pulse > 0.001f) pulseCol else accent, (0.10f * pulse + if (strong) 0.10f else 0f).coerceIn(0f, 0.24f))
             val grow = (1.5f + 1.0f * pulse) * dm
             bubbleRect.set(barRect.left - grow, barRect.top - grow, barRect.right + grow, barRect.bottom + grow)
@@ -491,7 +518,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         // the beat adds a smooth song-colour glow and tint on top. No shader switch
         // at a threshold, so the dock bar never blinks between frames.
         val barStroke = (if (strong) 1.3f else 0.95f) * dm * outlineWidth
-        if (pulse > 0.001f) {
+        if (fxAllowed && pulse > 0.001f) {
             rim.shader = null
             rim.strokeWidth = (barStroke + 1.0f * dm * outlineWidth).coerceAtMost(3.2f * dm)
             val aura = 0.55f * dm * outlineWidth
@@ -502,7 +529,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         rim.shader = rimShader
         canvas.drawRoundRect(barRect, r, r, rim)
         rim.shader = null
-        if (pulse > 0.001f) {
+        if (fxAllowed && pulse > 0.001f) {
             rim.color = Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.68f))
             canvas.drawRoundRect(barRect, r, r, rim)
         }
@@ -525,8 +552,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val dockBeat = if (AppState.settings.vfxDockBounce) pulse else 0f
         val glowAlpha = if (seeThrough) (0.06f + 0.05f * dockBeat).coerceIn(0f, 0.14f)
         else (0.16f + 0.14f * dockBeat + 0.06f * breath * (0.4f + glass)).coerceIn(0f, 0.40f)
-        glowPaint.color = Ui.withAlpha(if (dockBeat > 0.001f) pulseCol else accent, glowAlpha)
-        canvas.drawRoundRect(bx - bw / 2f - 1.5f * dm, bubbleRect.top - 1.5f * dm, bx + bw / 2f + 1.5f * dm, bubbleRect.bottom + 1.5f * dm, br + 1.5f * dm, br + 1.5f * dm, glowPaint)
+        if (fxAllowed) {
+            glowPaint.color = Ui.withAlpha(if (dockBeat > 0.001f) pulseCol else accent, glowAlpha)
+            canvas.drawRoundRect(bx - bw / 2f - 1.5f * dm, bubbleRect.top - 1.5f * dm, bx + bw / 2f + 1.5f * dm, bubbleRect.bottom + 1.5f * dm, br + 1.5f * dm, br + 1.5f * dm, glowPaint)
+        }
         if (bubblePaintShader == null || cachedBubbleAccent != accent || cachedBubbleLeft != bubbleRect.left || cachedBubbleRight != bubbleRect.right || cachedSeeThrough != seeThrough) {
             cachedBubbleAccent = accent
             cachedBubbleLeft = bubbleRect.left
@@ -595,7 +624,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         bubbleRim.shader = bubbleRimShader
         canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
         bubbleRim.shader = null
-        if (pulse > 0.001f) {
+        if (fxAllowed && pulse > 0.001f) {
             bubbleRim.color = Ui.withAlpha(pulseCol, (0.56f * pulse).coerceIn(0f, 0.68f))
             canvas.drawRoundRect(bubbleRect, br, br, bubbleRim)
         }
@@ -757,6 +786,7 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     private fun stripSnapshotProvider(): Boolean {
         val provider = snapshotProvider ?: return false
+        if (!RenderGate.effectsAllowed(this)) return false
         if (width <= 0 || height <= 0 || !isShown || windowVisibility != View.VISIBLE) return false
         getLocationInWindow(loc)
         val bmp = runCatching { provider(width, height, loc[1]) }.getOrNull() ?: return false
@@ -767,7 +797,10 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        BpmPulse.register(this)
+        BpmPulse.register(this) {
+            val s = AppState.settings
+            s.animations && s.bpmPulse && (s.glassVfxMode != "off" || s.pulseAllText)
+        }
         GlassMotion.register(this)
         EffectSurfaces.register(this)
         viewTreeObserver.addOnScrollChangedListener(scrollListener)
@@ -784,6 +817,9 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         invalidate()
     }
 
+    /** The dock idle frame only changes while breathing or bubble sheen is enabled. */
+    override fun needsIdleFrame(): Boolean = GlassMotion.press() || GlassMotion.ripple()
+
     private fun cancelOneShotAnimators() {
         bubbleAnimator?.cancel(); bubbleAnimator = null
         pressAnimator?.cancel(); pressAnimator = null
@@ -792,6 +828,11 @@ class GlassTabBar(context: Context) : View(context), GlassMotion.MotionAware, Gl
         rippleT = 0f
         bubbleStretch = 1f
         touching = false
+    }
+
+    private companion object {
+        /** Hard cap for the strip blur radius so the glass bar never pays for a huge blur. */
+        const val MAX_TAB_BLUR_DP = 14f
     }
 
     override fun onDetachedFromWindow() {

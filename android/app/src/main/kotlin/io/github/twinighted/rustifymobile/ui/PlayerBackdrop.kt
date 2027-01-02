@@ -359,6 +359,9 @@ class PlayerBackdropView(context: Context) : View(context) {
         if (base == null || cachedW != w || cachedH != h || cachedDom != dom || cachedSec != sec || cachedBase != wash.base || cachedGlass != glass || cachedDim != dim || cachedMode != mode || cachedVfx != vfxKey) {
             buildShaders(w, h)
         }
+        // Blur and glow layers are skipped while the app is hidden, in the
+        // background or the screen is off; the base art/veil still draws.
+        val fxAllowed = RenderGate.effectsAllowed(this)
         // BitChord bottom blur layer: only the soft blurred band behind the bottom
         // controls, never a full-screen opaque cover over the crisp art above it.
         if (bottomBandOnly) {
@@ -389,7 +392,7 @@ class PlayerBackdropView(context: Context) : View(context) {
                 paint.shader = null
                 canvas.restoreToCount(save)
             }
-            if (insaneOverlay && AppState.settings.glassVfxMode == "insane" && AppState.settings.insaneBackground) {
+            if (fxAllowed && insaneOverlay && AppState.settings.glassVfxMode == "insane" && AppState.settings.insaneBackground) {
                 drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
             }
             return
@@ -411,17 +414,19 @@ class PlayerBackdropView(context: Context) : View(context) {
         // 2) Dark veil from the art's own palette, then soft palette glows and the bottom fade.
         paint.shader = base
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        paint.shader = mist
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        paint.shader = glowTop
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        paint.shader = glowBottom
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        if (fxAllowed) {
+            paint.shader = mist
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            paint.shader = glowTop
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            paint.shader = glowBottom
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+        }
         paint.shader = fadeShader
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         paint.shader = null
         // Insane mode: drifting, blended thumbnail layers animate the background.
-        drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
+        if (fxAllowed) drawInsaneDrift(canvas, w.toFloat(), h.toFloat())
         // AMOLED idle dims the whole backdrop toward black without an extra layer.
         if (idleT > 0.001f) {
             dimPaint.color = Color.argb((idleT * 0.82f * 255f).toInt().coerceIn(0, 210), 0, 0, 0)

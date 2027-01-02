@@ -82,8 +82,10 @@ class GlassSwitch(context: Context) : View(context), GlassMotion.MotionAware, Gl
         val cx = left + knobR + 4f * dm + (trackW - knobR * 2f - 8f * dm) * knobT
         val cy = height / 2f
         // One soft static knob glow; no pulse or extra ring while idle.
-        knob.color = Ui.withAlpha(pulseCol, (0.22f + (if (playing) 0.12f * pulse else 0f)) * knobT)
-        canvas.drawCircle(cx, cy, knobR + (if (strong) 3.2f else 2.2f) * dm + (if (playing) 0.5f * pulse * dm else 0f), knob)
+        if (RenderGate.effectsAllowed(this)) {
+            knob.color = Ui.withAlpha(pulseCol, (0.22f + (if (playing) 0.12f * pulse else 0f)) * knobT)
+            canvas.drawCircle(cx, cy, knobR + (if (strong) 3.2f else 2.2f) * dm + (if (playing) 0.5f * pulse * dm else 0f), knob)
+        }
         knob.color = Color.WHITE
         canvas.drawCircle(cx, cy, knobR, knob)
     }

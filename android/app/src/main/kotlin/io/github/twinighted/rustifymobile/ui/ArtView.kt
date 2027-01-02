@@ -135,7 +135,8 @@ class ArtView(context: Context) : View(context) {
         glow.style = Paint.Style.STROKE
         glow.alpha = 255
         val halo = (baseGlow + 0.28f * energy) * (if (strong) 1.22f else 1f) * (1f + 0.45f * outlineExtra)
-        if (halo > 0.001f) {
+        val fxAllowed = RenderGate.effectsAllowed(this)
+        if (fxAllowed && halo > 0.001f) {
             for (i in 0..3) {
                 val grow = (0.6f + i * 1.1f + 0.8f * energy) * dm * outlineWidth
                 glow.strokeWidth = ((1.8f + i * 0.6f) * dm * outlineWidth).coerceAtMost(4.2f * dm)
@@ -176,7 +177,7 @@ class ArtView(context: Context) : View(context) {
         rim.shader = rimShader
         canvas.drawRoundRect(rect, r, r, rim)
         rim.shader = null
-        if (energy > 0.001f) {
+        if (fxAllowed && energy > 0.001f) {
             rim.strokeWidth = (if (strong) 1.6f else 1.15f) * dm * outlineWidth
             rim.color = Ui.withAlpha(pulseCol, ((0.58f + 0.14f * outlineExtra) * energy).coerceIn(0f, 0.86f))
             canvas.drawRoundRect(rect, r, r, rim)

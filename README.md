@@ -1,11 +1,19 @@
-# Rustify Mobile 0.2.9.5
+# Rustify Mobile 0.2.9.6
 
 Rustify Mobile is a phone music app that plays Spotify tracks on the phone itself. It is a phone rebuild inspired by the Overglow desktop project: a Rust core does login, playback, audio downloads, settings, lyrics, the Spotify catalog and storage work, and a small Kotlin shell draws the interface with native Android views. There is no WebView, no Java and no embedded browser.
 
 - Package: `io.github.twinighted.rustifymobile`
-- Version: `0.2.9.5` (versionCode `20905`)
+- Version: `0.2.9.6` (versionCode `20906`)
 - Target: arm64-v8a, Android 13+ (minSdk 33), compiled and targeted against Android 16 (API 36)
-- Release APK: `android-out/rustify-mobile-0.2.9.5-arm64-v8a.apk`
+- Release APK: `android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk`
+
+## 0.2.9.6 highlights (2027-01-02)
+
+- **Performance**: release build ships a baseline profile (startup and scroll paths), Rust release profile keeps LTO with one codegen unit, cover art stays at display size with a hard 1024 px cap and 6 MB memory cap, and bitmaps for songs leaving the queue are evicted. Blur and glow layers skip hidden/background/screen-off states, the strip blur radius has a hard 14 dp cap, and pulse/visualizer/dock redraw only when the visible frame changes. No logging code.
+- **Blur strength**: a 0 to 100 percent slider sits next to the bottom bar blur switch (low 30 percent default); the switch stays the master on/off. Low keeps the strip soft and light, high spreads the blur wider.
+- **Settings profiles**: named profiles each keep their own full copy of every setting. Create, switch, rename and delete with a short delete confirm. Default cannot be deleted; editing changes only the active profile; profiles never touch downloads, logs or the Spotify login.
+- **Patch notes**: clean build lists every normal shipped version from 0.2.3 to newest; entries carry an edition field so a logging edition build can list both editions.
+- Haptics and beat/pulse engine behaviour stay exactly as in 0.2.9.5. Clean edition only.
 
 ## 0.2.9.5 highlights (2027-01-02)
 
@@ -202,10 +210,10 @@ scripts/build-rust.sh
 # 3. Build the signed release APK and collect it in android-out/
 cd android && ./gradlew :app:assembleRelease && cd ..
 mkdir -p android-out
-cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.5-arm64-v8a.apk
+cp android/app/build/outputs/apk/release/app-release.apk android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk
 
 # 4. Verify signature, package, version, ABI, alignment and guard rails
-scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.5-arm64-v8a.apk
+scripts/verify-apk.sh android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk
 ```
 
 `scripts/build-apk.sh` runs steps 2 to 4 in one go. Set `ANDROID_HOME` and `JAVA_HOME` (the scripts fall back to the `/tmp` tool folders when they exist).

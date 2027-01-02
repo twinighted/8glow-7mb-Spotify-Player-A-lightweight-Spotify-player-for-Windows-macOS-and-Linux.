@@ -94,6 +94,8 @@ class PlayerController(private val app: RustifyApp) {
     private var lastFinishedSerial = 0L
     private var wrappedPlayKey = ""
     private var lastOrder: List<Track> = emptyList()
+    /** Artwork URLs kept in memory for the current song and its queue. */
+    private var artUrls: Set<String> = emptySet()
     private var lastIndex: Int = 0
     private var lastLabel: String = "Queue"
     private var lastContextUri: String? = null
@@ -340,6 +342,7 @@ class PlayerController(private val app: RustifyApp) {
         lastObservedElapsed = SystemClock.elapsedRealtime()
         fetchedAtElapsed = SystemClock.elapsedRealtime()
         queue = snap.queue
+        evictLeftQueueArt(next.track, snap.queue)
         val newTrackId = next.track?.id
         val trackChanged = newTrackId != prevTrackId
         if (trackChanged) {
@@ -478,6 +481,16 @@ class PlayerController(private val app: RustifyApp) {
                 startPlayback(valid, 0, if (artistName.isNotBlank()) "More by $artistName" else "More from this artist", null, resetExtensions = false)
             }
         }
+    }
+
+    /** Frees cover bitmaps for songs that are no longer current or in the queue. */
+    private fun evictLeftQueueArt(track: Track?, nextQueue: List<Track>) {
+        val keep = HashSet<String>()
+        track?.artUrl?.takeIf { it.isNotEmpty() }?.let { keep.add(it) }
+        for (t in nextQueue) t.artUrl.takeIf { it.isNotEmpty() }?.let { keep.add(it) }
+        val removed = artUrls - keep
+        if (removed.isNotEmpty()) ImageLoader.evictUrls(removed)
+        artUrls = keep
     }
 
     private fun warmPaletteFor(track: Track?) {
@@ -1114,6 +1127,8 @@ class PlayerController(private val app: RustifyApp) {
         lyricsTrackId = null
         lyricsRequestSeq++
         queue = emptyList()
+        if (artUrls.isNotEmpty()) ImageLoader.evictUrls(artUrls)
+        artUrls = emptySet()
         app.store.writeMediaSnapshot("", "", "", false, Ui.GREEN, false)
         PlaybackService.refreshWidgetAndTile(app)
         if (AppState.discordRuntimeOn) {

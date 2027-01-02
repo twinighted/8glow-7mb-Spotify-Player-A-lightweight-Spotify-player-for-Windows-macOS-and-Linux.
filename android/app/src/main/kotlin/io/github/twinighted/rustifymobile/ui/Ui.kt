@@ -306,7 +306,7 @@ private class PillTextView(context: Context, var accent: Int) : TextView(context
             shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(Ui.withAlpha(top, a), Ui.withAlpha(bottom, a * 0.82f)), null, Shader.TileMode.CLAMP)
         }
         // Gentle breathing glow behind the pill while idle.
-        if (breath > 0.005f) {
+        if (breath > 0.005f && RenderGate.effectsAllowed(this)) {
             val grow = (1.5f + 2f * breath) * dm
             rect.set(-grow, -grow, w + grow, h + grow)
             glow.color = Ui.withAlpha(accent, (0.10f * breath * (0.4f + glass)).coerceIn(0f, 0.22f))

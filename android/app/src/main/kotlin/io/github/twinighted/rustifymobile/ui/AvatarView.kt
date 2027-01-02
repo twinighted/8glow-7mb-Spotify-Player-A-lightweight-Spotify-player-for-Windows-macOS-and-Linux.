@@ -128,9 +128,11 @@ class AvatarView(context: Context) : View(context), GlassMotion.MotionAware {
                 floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
         }
 
-        // Soft outer glow only.
-        glow.color = Ui.withAlpha(pulseCol, (0.16f + 0.26f * pulse + 0.10f * glass).coerceIn(0f, 0.5f))
-        canvas.drawCircle(cxB, cyB, r + 3.2f * dm, glow)
+        // Soft outer glow only; skipped while the app is hidden or the screen is off.
+        if (RenderGate.effectsAllowed(this)) {
+            glow.color = Ui.withAlpha(pulseCol, (0.16f + 0.26f * pulse + 0.10f * glass).coerceIn(0f, 0.5f))
+            canvas.drawCircle(cxB, cyB, r + 3.2f * dm, glow)
+        }
 
         // Single fill: profile bitmap or glass fallback.
         val bmp = bitmap

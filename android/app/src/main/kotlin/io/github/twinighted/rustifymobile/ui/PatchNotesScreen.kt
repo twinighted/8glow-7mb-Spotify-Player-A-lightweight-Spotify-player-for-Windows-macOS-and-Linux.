@@ -17,10 +17,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * In-app patch notes page. Lists every shipped version from 0.2.9.5 down to 0.2.3.
+ * In-app patch notes page. Lists every shipped version from 0.2.9.6 down to 0.2.3.
  * Each version shows four score tiles (UI, Stability, Interconnectivity and
  * Performance) with a 0 to 100 percent bar. Tapping a tile shows one short line
  * about what changed in that area. Builds platform views only.
+ *
+ * One entry list carries an edition field. The clean build filters to clean
+ * entries only. A logging edition build can set [SHOW_LOGGING_EDITION] to true
+ * to list both editions together.
  */
 object PatchNotesScreen {
     private data class Metric(
@@ -31,12 +35,18 @@ object PatchNotesScreen {
         val note: String
     )
 
+    private enum class Edition { CLEAN, LOGGING }
+
     private data class Release(
         val version: String,
         val summary: String,
         val metrics: List<Metric>,
-        val knownIssues: List<String> = emptyList()
+        val knownIssues: List<String> = emptyList(),
+        val edition: Edition = Edition.CLEAN
     )
+
+    /** Clean build shows clean entries only; a logging edition build includes both. */
+    private const val SHOW_LOGGING_EDITION = false
 
     private fun m(key: String, percent: Int, note: String): Metric = when (key) {
         "ui" -> Metric(key, "UI", "globe", percent, note)
@@ -45,7 +55,20 @@ object PatchNotesScreen {
         else -> Metric("performance", "Performance", "star", percent, note)
     }
 
-    private val releases: List<Release> = listOf(
+    private val allReleases: List<Release> = listOf(
+        Release(
+            version = "0.2.9.6",
+            summary = "Performance pass with a baseline profile, art memory limits, blur and glow limits and fewer redraws, plus a blur strength slider for the tab strip and named settings profiles. Clean edition only.",
+            metrics = listOf(
+                m("ui", 98, "Adds a 0 to 100 percent blur strength slider next to the bottom bar blur switch, with a low 30 percent default; the switch stays the master on/off. Adds a Settings profiles card to create, switch, rename and delete named profiles; Default cannot be deleted."),
+                m("stability", 97, "Haptics and pulse feel stay as in 0.2.9.5. Cover bitmaps for songs that leave the queue are evicted, the art cache has a hard cap, and blur and glow layers pause when the app is hidden, in the background or the screen is off."),
+                m("interconnectivity", 86, "No change to Discord, Spotify sign-in, local playback or downloads. Profiles keep settings only and never touch downloads, logs or the Spotify login. The app version is 0.2.9.6 with versionCode 20906."),
+                m("performance", 95, "The release APK now ships a baseline profile for startup and scroll paths, and the Rust release profile keeps link time optimisation with one codegen unit. Lyric pulse, visualizer and dock redraw only when the visible frame changes, and hidden animations stop.")
+            ),
+            knownIssues = listOf(
+                "Phone frame-cost, battery and baseline-profile startup readings for 0.2.9.6 are not measured; host tests and app build checks only. Blur strength, profiles and pulse feel still need a phone check on a 120 Hz screen."
+            )
+        ),
         Release(
             version = "0.2.9.5",
             summary = "Engine and UI optimisation pass with no visible change, checked dead code cleanup, and outlines that now map to twice the old strength on the same 0 to 100 slider. Clean edition only.",
@@ -57,6 +80,17 @@ object PatchNotesScreen {
             ),
             knownIssues = listOf(
                 "Phone frame-cost and battery readings for 0.2.9.5 are not measured; host tests and app build checks only. Outlines and pulse feel still need a phone check on a 120 Hz screen."
+            )
+        ),
+        Release(
+            version = "0.2.9.4 test edition",
+            edition = Edition.LOGGING,
+            summary = "Separate logging-only test edition of 0.2.9.3 for one tester. All 0.2.9.3 features and haptics stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
+            metrics = listOf(
+                m("ui", 90, "Adds a logs card in Settings with Export and Share. No other screen changes."),
+                m("stability", 91, "Keeps the 0.2.9.3 playback and pulse behaviour and adds event, slowdown, error and crash logging."),
+                m("interconnectivity", 84, "Keeps the same Discord card and Spotify connection as 0.2.9.3."),
+                m("performance", 78, "Samples phone readings every 0.1 seconds while the app runs, so battery use is higher than the normal build.")
             )
         ),
         Release(
@@ -88,6 +122,7 @@ object PatchNotesScreen {
         ),
         Release(
             version = "0.2.9.1 test edition",
+            edition = Edition.LOGGING,
             summary = "Separate logging-only test edition of 0.2.9 for one tester. All 0.2.9 features stay the same. Adds continuous phone readings and plain-text logs in a 25 MB file.",
             metrics = listOf(
                 m("ui", 90, "Adds a logs card in Settings with Export and Share. No other screen changes."),
@@ -138,7 +173,7 @@ object PatchNotesScreen {
             knownIssues = listOf(
                 "Real phone CPU and RAM readings for 0.2.8 are not measured yet. The 0.2.7.8 baseline was 38 to 61 percent on-screen playback and 86 to 137 MB.",
                 "The live Discord card, the BitChord player style and the audio output switch still need a phone check.",
-                "Items moved to 0.2.8.1 are not started: local music Library, glass logo icon picker, start page picker, Quick startup, second rain design and strip blur behind the tab bar."
+                "Items moved to 0.2.8.1 are not working yet: local music Library, glass logo icon picker, start page picker, Quick startup, second rain design and strip blur behind the tab bar."
             )
         ),
         Release(
@@ -272,6 +307,10 @@ object PatchNotesScreen {
             )
         )
     )
+
+    private val releases: List<Release> = allReleases.filter {
+        it.edition == Edition.CLEAN || SHOW_LOGGING_EDITION
+    }
 
     /** Opens the patch notes as a full-screen in-app page. */
     fun show(context: Context, accent: Int) {

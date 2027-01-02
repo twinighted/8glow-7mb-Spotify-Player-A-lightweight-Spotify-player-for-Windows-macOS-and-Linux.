@@ -26,7 +26,7 @@ object ImageLoader {
     private val main = Handler(Looper.getMainLooper())
     private val paletteLock = Any()
     private val executor = Executors.newFixedThreadPool(2) { r -> Thread(r, "rustify-art").apply { isDaemon = true } }
-    private val memory = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+    private val memory = object : LruCache<String, Bitmap>(MAX_MEM_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
     private val palettes = ConcurrentHashMap<String, SongPalette>()
@@ -34,6 +34,7 @@ object ImageLoader {
     private var cacheDir: File? = null
     private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
     private val inFlightPalette = HashSet<String>()
+    private val evictedUrls = LinkedHashSet<String>()
     private val lock = Any()
     private val hashCache = ConcurrentHashMap<String, String>()
 
@@ -53,6 +54,30 @@ object ImageLoader {
             memory.evictAll()
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             memory.trimToSize(memory.size() / 2)
+        }
+    }
+
+    /** Drops memory bitmaps for artwork URLs that left the player queue. Palettes stay. */
+    fun evictUrls(urls: Collection<String>) {
+        if (urls.isEmpty()) return
+        runCatching {
+            val clean = urls.filter { it.isNotEmpty() }
+            val prefixes = clean.map { "$it|" }
+            if (prefixes.isEmpty()) return
+            // Remember evicted URLs so a decode already in flight cannot put the
+            // bitmap back into the LRU after the song leaves the queue. The check
+            // and the put share this lock, so eviction and caching cannot race.
+            synchronized(lock) {
+                for (u in clean) {
+                    evictedUrls.add(u)
+                    if (evictedUrls.size > EVICTED_MARKER_LIMIT) {
+                        evictedUrls.remove(evictedUrls.iterator().next())
+                    }
+                }
+                val keys = memory.snapshot().keys.filter { key -> prefixes.any { key.startsWith(it) } }
+                for (key in keys) memory.remove(key)
+                inFlightPalette.removeAll { key -> prefixes.any { key.startsWith(it) } }
+            }
         }
     }
 
@@ -109,6 +134,9 @@ object ImageLoader {
         val ready: Boolean
         synchronized(lock) {
             if (wantPalette) inFlightPalette.add(key)
+            // A request for this URL means the song is in the queue again, including
+            // a request that joins a decode that is already in flight.
+            evictedUrls.remove(url)
             val pending = inFlight[key]
             if (pending != null) {
                 pending.add(cb)
@@ -121,7 +149,11 @@ object ImageLoader {
         if (!ready) return
         executor.execute {
             val bmp = memory.get(key) ?: runCatching { load(key, url, targetPx) }.getOrNull()
-            if (bmp != null) memory.put(key, bmp)
+            if (bmp != null) {
+                synchronized(lock) {
+                    if (url !in evictedUrls) memory.put(key, bmp)
+                }
+            }
             val callbacks: List<(Bitmap?) -> Unit>
             val paletteNeeded: Boolean
             synchronized(lock) {
@@ -400,7 +432,7 @@ object ImageLoader {
         // inSampleSize only halves in powers of two, so finish with one exact display-size
         // scale-down. This keeps small views (thumb 96 px, mini 160 px) from holding a
         // 2x larger bitmap in the heap, which is the biggest native/RAM cost.
-        val crop = targetPx.coerceIn(32, 2048)
+        val crop = targetPx.coerceIn(32, MAX_ART_DIMEN_PX)
         val longest = maxOf(decoded.width, decoded.height)
         if (longest <= crop + (crop / 8)) return decoded
         val ratio = crop.toFloat() / longest.toFloat()
@@ -448,7 +480,7 @@ object ImageLoader {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
             conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.5")
+            conn.setRequestProperty("User-Agent", "RustifyMobile/0.2.9.6")
             try {
                 if (conn.responseCode !in 200..299) return null
                 if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null
@@ -490,6 +522,9 @@ object ImageLoader {
 
     private const val MAX_IMAGE_BYTES = 6L * 1024 * 1024
     private const val MAX_DISK_BYTES = 48L * 1024 * 1024
+    private const val MAX_MEM_BYTES = 6 * 1024 * 1024
+    private const val MAX_ART_DIMEN_PX = 1024
+    private const val EVICTED_MARKER_LIMIT = 512
 }
 
 /** Palette of the playing song: dominant colour, second accent and dark base. */

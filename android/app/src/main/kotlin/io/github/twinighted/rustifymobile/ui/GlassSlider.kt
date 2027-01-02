@@ -79,8 +79,10 @@ class GlassSlider(context: Context) : View(context) {
         // half-circle shard at the ends of the slider).
         val maxR = minOf(cy, x, width - x) - 1f * dm
         val glowR = (r + (if (strong) 3.0f else 2.0f) * dm + 1.0f * pulse * dm).coerceAtMost(maxR).coerceAtLeast(r)
-        thumb.color = Ui.withAlpha(pulseCol, (0.22f + 0.22f * pulse).coerceIn(0f, 0.46f))
-        canvas.drawCircle(x, cy, glowR, thumb)
+        if (RenderGate.effectsAllowed(this)) {
+            thumb.color = Ui.withAlpha(pulseCol, (0.22f + 0.22f * pulse).coerceIn(0f, 0.46f))
+            canvas.drawCircle(x, cy, glowR, thumb)
+        }
         thumb.color = Color.WHITE
         canvas.drawCircle(x, cy, r, thumb)
         rim.strokeWidth = (if (strong) 1.2f else 0.9f) * dm * outlineWidth

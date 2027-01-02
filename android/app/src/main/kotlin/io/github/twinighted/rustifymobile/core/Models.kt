@@ -233,6 +233,8 @@ data class Settings(
     val homeVisualizerColor: String = "#1ED760",
     /** Blur only the bottom strip behind the glass tab bar. */
     val tabStripBlur: Boolean = false,
+    /** Strip blur strength behind the glass tab bar (0..1, low default 0.30). */
+    val tabBlurStrength: Float = 0.30f,
     /** Page opened first: home, search, library or settings. */
     val startPage: String = "home",
     /** Skip the splash and engine warm-up on app start (off by default). */

@@ -444,6 +444,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Captures a half-size strip of the page behind the mini pill for its soft glass blur. */
     private fun captureRegion(w: Int, h: Int, top: Int): Bitmap? {
+        if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
         if (w <= 0 || h <= 0 || !::root.isInitialized) return null
         return runCatching {
             val bmp = Bitmap.createBitmap((w + 1) / 2, (h + 1) / 2, Bitmap.Config.ARGB_8888)
@@ -458,7 +459,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     /** Captures only the bottom strip behind the glass tab bar, and only when that blur is on. */
     private fun captureTabStrip(w: Int, h: Int, top: Int): Bitmap? {
-        if (!AppState.settings.tabStripBlur || w <= 0 || h <= 0 || !::root.isInitialized) return null
+        if (!resumed || !io.github.twinighted.rustifymobile.ui.RenderGate.foreground) return null
+        if (!AppState.settings.tabStripBlur || AppState.settings.tabBlurStrength <= 0.001f || w <= 0 || h <= 0 || !::root.isInitialized) return null
         return runCatching {
             val bmp = Bitmap.createBitmap((w + 1) / 2, (h + 1) / 2, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
@@ -1365,6 +1367,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     override fun onResume() {
         super.onResume()
         resumed = true
+        io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(true)
         applyRefreshRate(false)
         Core.setForeground(true)
         DiscordConnection.setForeground(true)
@@ -1388,6 +1391,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     override fun onPause() {
         resumed = false
+        io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
         main.removeCallbacks(resumeTick)
         refreshReset?.let { main.removeCallbacks(it) }
         applyRefreshRate(false)
@@ -1406,6 +1410,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onStop() {
+        io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
         controller.setVisible(false)
         controller.flushResume()
         DiscordConnection.setForeground(false)
@@ -1422,6 +1427,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     override fun onDestroy() {
+        io.github.twinighted.rustifymobile.ui.RenderGate.setForeground(false)
         GlassMotion.setForeground(false)
         BpmPulse.stop()
         BpmPulse.onBeat = null

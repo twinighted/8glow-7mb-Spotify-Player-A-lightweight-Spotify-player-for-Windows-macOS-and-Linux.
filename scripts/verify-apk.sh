@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/tmp/android-sdk}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.5-arm64-v8a.apk}"
+APK="${1:-$ROOT/android-out/rustify-mobile-0.2.9.6-arm64-v8a.apk}"
 
 # apksigner and aapt2 need java on PATH.
 if ! command -v java >/dev/null 2>&1; then
@@ -44,7 +44,7 @@ require_absent() {
     *) ;;
   esac
 }
-require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20905' versionName='0.2.9.5'" "Unexpected package name or version in APK"
+require_in "$BADGING" "package: name='io.github.twinighted.rustifymobile' versionCode='20906' versionName='0.2.9.6'" "Unexpected package name or version in APK"
 require_in "$BADGING" "application-label:'Spotify'" "Application label is not Spotify"
 require_in "$BADGING" "targetSdkVersion:'36'" "targetSdkVersion is not 36"
 require_in "$BADGING" "minSdkVersion:'33'" "minSdkVersion is not 33"
@@ -58,6 +58,16 @@ echo "== Native library =="
 LISTING="$(unzip -l "$APK")"
 printf '%s\n' "$LISTING" | grep -E "lib/"
 require_in "$LISTING" "lib/arm64-v8a/librustify_core.so" "Missing arm64-v8a librustify_core.so in APK"
+require_in "$LISTING" "assets/dexopt/baseline.prof" "Missing baseline profile in APK"
+TMP_PROF="$(mktemp)"
+unzip -p "$APK" assets/dexopt/baseline.prof > "$TMP_PROF"
+PROF_SIZE="$(wc -c < "$TMP_PROF")"
+if [ "$PROF_SIZE" -lt 80 ] || ! head -c 3 "$TMP_PROF" | grep -qa '^pro'; then
+    rm -f "$TMP_PROF"
+    echo "FAIL: baseline profile is empty or invalid" >&2
+    exit 1
+fi
+rm -f "$TMP_PROF"
 for gone in libdiscord_partner_sdk.so libwebrtc.jar discord_partner_sdk.jar; do
   require_absent "$LISTING" "$gone" "Removed Discord SDK file is still in the APK: $gone"
 done

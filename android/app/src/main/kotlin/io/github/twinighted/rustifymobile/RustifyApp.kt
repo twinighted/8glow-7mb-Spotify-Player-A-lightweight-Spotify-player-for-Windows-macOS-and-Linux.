@@ -54,6 +54,7 @@ class RustifyApp : Application() {
         val init = Core.init(this, files, cache, external, device)
         nativeReady = init.optBoolean("ok", false) && Native.ensureLoaded()
         AppState.loadFromCore()
+        AppState.bootstrapProfiles(this)
         ImageLoader.init(this, cacheDir)
         DiscordConnection.init(this)
         DiscordConnection.onTokenChanged = { token -> DiscordGatewayPresence.onTokenUpdated(token) }
@@ -61,6 +62,7 @@ class RustifyApp : Application() {
         // starts only after the user turns on Share playing song.
         BeatHaptic.init(this)
         WrappedStats.init(this)
+        io.github.twinighted.rustifymobile.ui.RenderGate.init(this)
 
         if (nativeReady) {
             // Home prefetch starts only from the foreground splash in MainActivity,
@@ -123,7 +125,7 @@ class RustifyApp : Application() {
     }
 
     companion object {
-        const val VERSION_NAME = "0.2.9.5"
-        const val VERSION_CODE = 20905
+        const val VERSION_NAME = "0.2.9.6"
+        const val VERSION_CODE = 20906
     }
 }

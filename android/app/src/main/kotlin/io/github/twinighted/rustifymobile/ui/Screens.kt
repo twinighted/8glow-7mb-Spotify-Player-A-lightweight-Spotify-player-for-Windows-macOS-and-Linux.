@@ -381,7 +381,7 @@ private class SpotifyBrandView(context: Context, accentColor: Int) : android.vie
         val c = accent
         val pulseCol = BpmPulse.pulseColor(c)
         val cy = height / 2f
-        if (pulse > 0.01f) {
+        if (pulse > 0.01f && RenderGate.effectsAllowed(this)) {
             glowPaint.color = Ui.withAlpha(pulseCol, (0.20f * pulse).coerceIn(0f, 0.25f))
             canvas.drawCircle(15f * dm, cy, (16f + 3f * pulse) * dm, glowPaint)
         }

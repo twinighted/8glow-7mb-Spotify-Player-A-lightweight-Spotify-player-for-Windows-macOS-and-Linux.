@@ -28,6 +28,7 @@ import io.github.twinighted.rustifymobile.core.DiscordGatewayDiagnostics
 import io.github.twinighted.rustifymobile.core.DiscordGatewayPresence
 import io.github.twinighted.rustifymobile.core.ImageLoader
 import io.github.twinighted.rustifymobile.core.Repo
+import io.github.twinighted.rustifymobile.core.SettingsProfiles
 import io.github.twinighted.rustifymobile.core.DiscordConnection.REDIRECT_URI
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -139,6 +140,114 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         }
         searchEmpty = emptyLabel
         content.addView(emptyLabel)
+
+        // ---- Settings profiles ----
+        val profiles = card("SETTINGS PROFILES")
+        val activeName = SettingsProfiles.activeName
+        val activeCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val v = (6f * dm).toInt()
+            setPadding(0, v, 0, v)
+        }
+        val activeTitle = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        activeTitle.addView(Ui.label(context, "Active profile", 15.5f, Color.WHITE), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val activeLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        activeLp.leftMargin = (6f * dm).toInt()
+        activeTitle.addView(impactBadge("Settings profile"), activeLp)
+        activeCol.addView(activeTitle)
+        activeCol.addView(Ui.label(context, "Current profile: $activeName. Every setting change goes into the active profile only.", 12.5f, Color.WHITE, 0.64f).apply {
+            maxLines = 12
+            ellipsize = null
+            setLineSpacing(1f * dm, 1f)
+        })
+        profiles.addView(activeCol)
+        for (name in SettingsProfiles.names()) {
+            val isActive = name == activeName
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                val v = (7f * dm).toInt()
+                setPadding(0, v, 0, v)
+            }
+            val titleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(Ui.label(context, name, 14.5f, Color.WHITE).apply { maxLines = 2 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            if (isActive) {
+                val badge = TextView(context).apply {
+                    text = "Active"
+                    textSize = 9.5f * Ui.textScale
+                    setTextColor(Color.WHITE)
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    setPadding((6f * dm).toInt(), (2f * dm).toInt(), (7f * dm).toInt(), (2f * dm).toInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 20f * dm
+                        setColor(accent)
+                    }
+                }
+                val badgeLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                badgeLp.leftMargin = (6f * dm).toInt()
+                titleRow.addView(badge, badgeLp)
+            }
+            val impactLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            impactLp.leftMargin = (6f * dm).toInt()
+            titleRow.addView(impactBadge("Settings profile"), impactLp)
+            row.addView(titleRow)
+            row.addView(Ui.label(
+                context,
+                if (isActive) "Active profile. Changes go into this profile only." else "Keeps its own copy of every setting. Use applies this profile at once.",
+                12f, Color.WHITE, 0.62f
+            ).apply {
+                maxLines = 10
+                ellipsize = null
+                setLineSpacing(1f * dm, 1f)
+                setPadding(0, (1f * dm).toInt(), 0, (4f * dm).toInt())
+            })
+            val actions = ArrayList<GlassButton>()
+            if (!isActive) {
+                actions.add(chipButton("Use", false) {
+                    AppState.switchProfile(name) { err -> if (err != null) activity.toast(err) }
+                })
+            }
+            if (name != SettingsProfiles.DEFAULT) {
+                actions.add(chipButton("Rename", false) {
+                    showProfileNameDialog("Rename profile", name, "Rename") { next ->
+                        val err = AppState.renameProfile(name, next)
+                        if (err != null) {
+                            activity.toast(err)
+                            false
+                        } else {
+                            if (isVisible) render()
+                            true
+                        }
+                    }
+                })
+                actions.add(chipButton("Delete", false) {
+                    showProfileDeleteConfirm(name, isActive)
+                })
+            }
+            if (actions.isNotEmpty()) row.addView(chipRow(actions))
+            profiles.addView(row)
+        }
+        profiles.addView(labelRow(
+            "Profile manager",
+            "New profile copies the active settings under a new name and makes it active. Default cannot be renamed or deleted. Deleting the active profile switches back to Default. Profiles keep settings only and never touch downloads, logs or the Spotify login."
+        ))
+        profiles.addView(chipRow(arrayListOf(chipButton("New profile", false) {
+            showProfileNameDialog("New profile", "Profile ${SettingsProfiles.names().size + 1}", "Create") { next ->
+                AppState.createProfile(next) { err ->
+                    if (err != null) activity.toast(err)
+                    else activity.toast("Profile \"$next\" created")
+                }
+                true
+            }
+        })))
+        addCard(profiles)
 
         // ---- Appearance ----
         val appearance = card("APPEARANCE")
@@ -654,9 +763,19 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         bar.addView(chipRow(bubbleRow))
         bar.addView(switchRow(
             "Blur strip behind tab bar",
-            "Off by default. Blurs only the bottom strip behind the glass tab bar. It adds GPU work while the page behind it changes, so it uses more battery.",
+            "Off by default. Master on/off switch for the blur on only the bottom strip behind the glass tab bar. It adds GPU work while the page behind it changes, so it uses more battery.",
             s.tabStripBlur
         ) { on -> AppState.update(JSONObject().put("tab_strip_blur", on)) })
+        bar.addView(explainedSlider(
+            title = "Tab bar blur strength",
+            subtitle = "How strong the strip blur is behind the glass tab bar, from 0 to 100 percent. Low keeps the strip soft and light; high spreads the blur wider and adds a little GPU work. The switch above turns strip blur on or off. The blur radius has a hard cap so it stays light on high strength.",
+            fraction = s.tabBlurStrength.coerceIn(0f, 1f),
+            valueText = "${(s.tabBlurStrength * 100f).roundToInt()}%",
+            contentDescription = "Tab bar blur strength",
+            valueFor = { "${(it * 100f).roundToInt()}%" }
+        ) { fraction ->
+            AppState.update(JSONObject().put("tab_blur_strength", fraction.coerceIn(0f, 1f).toDouble()))
+        })
         addCard(bar)
 
         // ---- Weather & effects ----
@@ -1819,6 +1938,58 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
                             activity.toast(err.message ?: "Could not clear the cache. Try again.")
                         }
                         if (isAttachedToWindow) render()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Short name dialog used to create or rename a settings profile. */
+    private fun showProfileNameDialog(title: String, initial: String, confirmLabel: String, onConfirm: (String) -> Boolean) {
+        val input = Ui.glassInput(context, "Profile name").apply {
+            filters = arrayOf(InputFilter.LengthFilter(32))
+            setText(initial)
+            setSelection(text.length)
+        }
+        val wrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (18f * dm).toInt()
+            setPadding(p, (8f * dm).toInt(), p, 0)
+            addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(title)
+            .setView(wrap)
+            .setPositiveButton(confirmLabel, null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val next = input.text?.toString().orEmpty().trim()
+                if (onConfirm(next)) dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    /** Short confirm before a profile is deleted. */
+    private fun showProfileDeleteConfirm(name: String, isActive: Boolean) {
+        val message = if (isActive) {
+            "Delete \"$name\"? The active profile changes to Default at once. This cannot be undone."
+        } else {
+            "Delete \"$name\"? This cannot be undone."
+        }
+        AlertDialog.Builder(context)
+            .setTitle("Delete profile?")
+            .setMessage(message)
+            .setPositiveButton("Delete") { _, _ ->
+                AppState.deleteProfile(name) { err ->
+                    if (err != null) {
+                        activity.toast(err)
+                    } else {
+                        activity.toast("Profile \"$name\" deleted")
+                        if (!isActive && isAttachedToWindow) render()
                     }
                 }
             }
