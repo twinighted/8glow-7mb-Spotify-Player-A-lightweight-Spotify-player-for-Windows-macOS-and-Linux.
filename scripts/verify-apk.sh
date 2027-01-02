@@ -226,7 +226,7 @@ if ! grep -q 'MAX_FILE_BYTES = 25L \* 1024L \* 1024L' "$SPY"; then
   echo "SpyLogger rollover size is not 25 MB" >&2
   exit 1
 fi
-for bound in 'fun rollLocked' 'actionRing.size > 50' 'endpointMs.size >= 256' 'frameCmp=' 'noteFeatureSkip' 'noteGlassBlur' 'noteGlowFrame'; do
+for bound in 'fun rollLocked' 'actionRing.size > 50' 'endpointMs.size >= 256' 'frameCmp=' 'noteFeatureSkip' 'noteGlassBlur' 'noteGlowDraw' 'noteTabStripBlur'; do
   if ! grep -qF "$bound" "$SPY"; then
     echo "SpyLogger runaway guard missing: $bound" >&2
     exit 1
@@ -235,7 +235,8 @@ done
 for need_src in \
   "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/BpmPulse.kt:pulseDrawAvgMs" \
   "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/GlassCard.kt:noteGlassBlur" \
-  "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/DockGlow.kt:noteGlowFrame" \
+  "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/DockGlow.kt:noteGlowDraw" \
+  "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/GlassTabBar.kt:noteTabStripBlur" \
   "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/ScreensSettings.kt:Run crash test" \
   "$ROOT/android/app/src/main/kotlin/io/github/twinighted/rustifymobile/ui/ScreensSettings.kt:Log export"
 do

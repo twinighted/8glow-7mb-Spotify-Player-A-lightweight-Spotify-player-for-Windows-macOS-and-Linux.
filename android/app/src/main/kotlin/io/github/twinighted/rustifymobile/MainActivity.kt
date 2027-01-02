@@ -1666,6 +1666,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         SpyLogger.noteFeatureSkip("pulse", reason)
         SpyLogger.noteFeatureSkip("glow", reason)
         SpyLogger.noteFeatureSkip("glass_blur", reason)
+        SpyLogger.noteFeatureSkip("tab_blur", reason)
     }
 
     override fun onPause() {

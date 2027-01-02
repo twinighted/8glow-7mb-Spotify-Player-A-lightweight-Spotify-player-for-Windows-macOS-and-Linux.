@@ -180,10 +180,11 @@ object SpyLogger {
     @Volatile private var lastGlassExpectedAtMs = 0L
     @Volatile private var frameToken = 0L
     private val featureSkipAt = HashMap<String, Long>()
-    private val pulseBuckets = HashMap<String, BucketAgg>()
-    private val glowBuckets = HashMap<String, BucketAgg>()
-    private val glassBuckets = HashMap<String, BucketAgg>()
+    private val frameWindowBuckets = HashMap<String, BucketAgg>()
     private val frameCmpTotals = HashMap<String, BucketAgg>()
+    private var glowFrameToken = -1L
+    private var glowPendingNs = 0L
+    private var glowPendingOutlines = 0
 
     // Device and system state.
     @Volatile private var batteryPct = -1
@@ -1379,9 +1380,9 @@ object SpyLogger {
                             else -> "none"
                         }
                         synchronized(frameLock) {
-                            addBucket(pulseBuckets, pulseKey, ms)
-                            addBucket(glowBuckets, glowKey, ms)
-                            addBucket(glassBuckets, glassKey, ms)
+                            addBucket(frameWindowBuckets, "pulse:$pulseKey", ms)
+                            addBucket(frameWindowBuckets, "glow:$glowKey", ms)
+                            addBucket(frameWindowBuckets, "glass:$glassKey", ms)
                             addBucket(frameCmpTotals, "pulse:$pulseKey", ms)
                             addBucket(frameCmpTotals, "glow:$glowKey", ms)
                             addBucket(frameCmpTotals, "glass:$glassKey", ms)
@@ -1401,9 +1402,6 @@ object SpyLogger {
         if (ms > b.maxMs) b.maxMs = ms
     }
 
-    /** Display frame token from the Choreographer sampler, used to group glow draws in one frame. */
-    fun currentFrameToken(): Long = frameToken
-
     /** BpmPulse changed the visible pulse value in this frame. */
     fun notePulseFrame() {
         lastPulseAtMs = SystemClock.uptimeMillis()
@@ -1414,16 +1412,34 @@ object SpyLogger {
         lastGlassExpectedAtMs = SystemClock.uptimeMillis()
     }
 
-    /** One DockGlow draw frame: total time spent in DockGlow.draw across all outlines in that frame. */
-    fun noteGlowFrame(ns: Long, outlines: Int) {
+    private fun commitGlowPendingLocked() {
+        if (glowPendingNs <= 0L) return
+        glowFrameCount++
+        glowTotalNs += glowPendingNs
+        if (glowPendingNs > glowMaxNs) glowMaxNs = glowPendingNs
+        glowOutlineTotal += glowPendingOutlines.toLong()
+        glowPendingNs = 0L
+        glowPendingOutlines = 0
+    }
+
+    /** One DockGlow.draw call; all calls in one display frame are grouped and reported per frame. */
+    fun noteGlowDraw(ns: Long) {
         if (!started.get()) return
         lastGlowAtMs = SystemClock.uptimeMillis()
         synchronized(perfLock) {
-            glowFrameCount++
-            glowTotalNs += ns.coerceAtLeast(0L)
-            if (ns > glowMaxNs) glowMaxNs = ns
-            glowOutlineTotal += outlines.coerceAtLeast(0)
+            if (frameToken != glowFrameToken) {
+                commitGlowPendingLocked()
+                glowFrameToken = frameToken
+            }
+            glowPendingNs += ns.coerceAtLeast(0L)
+            glowPendingOutlines++
         }
+    }
+
+    /** Closes the current glow draw frame early on lifecycle pause, stop or screen off. */
+    fun flushGlowDraws() {
+        if (!started.get()) return
+        synchronized(perfLock) { commitGlowPendingLocked() }
     }
 
     /** One tab-strip blur draw in GlassTabBar. */
@@ -1858,30 +1874,27 @@ object SpyLogger {
             sVfx.pulseLinear -> "linear"
             else -> "old_wave"
         }
-        val pB: Map<String, BucketAgg>
-        val gB: Map<String, BucketAgg>
-        val glB: Map<String, BucketAgg>
+        val fB: Map<String, BucketAgg>
         synchronized(frameLock) {
-            pB = HashMap(pulseBuckets); pulseBuckets.clear()
-            gB = HashMap(glowBuckets); glowBuckets.clear()
-            glB = HashMap(glassBuckets); glassBuckets.clear()
+            fB = HashMap(frameWindowBuckets)
+            frameWindowBuckets.clear()
         }
-        for ((k, b) in pB) {
+        for ((key, b) in fB.entries.sortedBy { it.key }) {
+            val kind = key.substringBefore(':')
+            val bucket = key.substringAfter(':')
             val avg = if (b.frames > 0) (b.totalMs / b.frames).toFloat() else 0f
-            event("FRAME", "cmp kind=pulse bucket=$k frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$dt pulseStyle=$pulseStyleLabel screen=${currentScreen ?: "?"} scrollDy=${scrollByScreen[currentScreen ?: "?"] ?: 0L}")
-        }
-        for ((k, b) in gB) {
-            val avg = if (b.frames > 0) (b.totalMs / b.frames).toFloat() else 0f
-            event("FRAME", "cmp kind=glow bucket=$k frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$dt glowOn=${if (sVfx?.dockGlow == true) 1 else 0} glowSpeed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} glowOpacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)} screen=${currentScreen ?: "?"}")
-        }
-        for ((k, b) in glB) {
-            val avg = if (b.frames > 0) (b.totalMs / b.frames).toFloat() else 0f
-            event("FRAME", "cmp kind=glass bucket=$k frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$dt glassStrength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} screen=${currentScreen ?: "?"}")
+            val detail = when (kind) {
+                "pulse" -> "pulseStyle=$pulseStyleLabel scrollDy=${scrollByScreen[currentScreen ?: "?"] ?: 0L}"
+                "glow" -> "glowOn=${if (sVfx?.dockGlow == true) 1 else 0} glowSpeed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} glowOpacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)}"
+                else -> "glassStrength=${fmt3(sVfx?.tabBlurStrength ?: 0f)}"
+            }
+            event("FRAME", "cmp kind=$kind bucket=$bucket frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$dt $detail screen=${currentScreen ?: "?"}")
         }
         val gf: Long; val gt: Long; val gmax: Long; val gout: Long
         val gc: Long; val glt: Long; val glmax: Long; val gw: Int; val gh: Int
         val tbc: Long; val tbt: Long; val tbmax: Long
         synchronized(perfLock) {
+            commitGlowPendingLocked()
             gf = glowFrameCount; gt = glowTotalNs; gmax = glowMaxNs; gout = glowOutlineTotal
             glowFrameCount = 0L; glowTotalNs = 0L; glowMaxNs = 0L; glowOutlineTotal = 0L
             gc = glassCardCount; glt = glassTotalNs; glmax = glassMaxNs; gw = glassLastW; gh = glassLastH

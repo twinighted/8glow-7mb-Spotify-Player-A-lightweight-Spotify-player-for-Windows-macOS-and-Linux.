@@ -52,9 +52,6 @@ object DockGlow {
     private var shown1 = 0
     private var shown2 = 0
     private var fadeStartMs = 0L
-    private var logFrameToken = -1L
-    private var logFrameNs = 0L
-    private var logFrameOutlines = 0
     private var lastSaverLogged: Boolean? = null
 
     private var powerManager: PowerManager? = null
@@ -65,19 +62,19 @@ object DockGlow {
         val s = AppState.settings
         if (!s.animations) {
             SpyLogger.noteFeatureSkip("glow", "animations_off")
-            flushLogFrame()
+            SpyLogger.flushGlowDraws()
             return
         }
         if (!s.dockGlow) {
             SpyLogger.noteFeatureSkip("glow", "off")
-            flushLogFrame()
+            SpyLogger.flushGlowDraws()
             return
         }
         if (!BpmPulse.isRunning || !RenderGate.effectsAllowed(view) || !view.isShown) {
             SpyLogger.noteFeatureSkip("glow", if (!RenderGate.effectsAllowed(view) || !view.isShown) RenderGate.skipReason(view) else "no_song_or_paused")
             lastMs = 0L
             lastPrepareMs = 0L
-            flushLogFrame()
+            SpyLogger.flushGlowDraws()
             return
         }
         if (rect.width() <= 1f || rect.height() <= 1f) return
@@ -140,24 +137,10 @@ object DockGlow {
         canvas.drawRoundRect(rect, radius, radius, stroke)
         stroke.shader = null
         val drawNs = (System.nanoTime() - drawStart).coerceAtLeast(0L)
-        val token = SpyLogger.currentFrameToken()
-        if (token != logFrameToken) {
-            flushLogFrame()
-            logFrameToken = token
-        }
-        logFrameNs += drawNs
-        logFrameOutlines++
+        SpyLogger.noteGlowDraw(drawNs)
     }
 
-    fun flushLogFrameNow() = flushLogFrame()
-
-    private fun flushLogFrame() {
-        if (logFrameNs > 0L) {
-            SpyLogger.noteGlowFrame(logFrameNs, logFrameOutlines)
-            logFrameNs = 0L
-            logFrameOutlines = 0
-        }
-    }
+    fun flushLogFrameNow() = SpyLogger.flushGlowDraws()
 
     private fun updateColors(context: Context, accent: Int, now: Long) {
         val app = context.applicationContext as? RustifyApp
