@@ -1662,7 +1662,7 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
     }
 
     private fun noteVfxSkips(reason: String) {
-        io.github.twinighted.rustifymobile.ui.DockGlow.flushLogFrameNow()
+        SpyLogger.flushGlowDraws()
         SpyLogger.noteFeatureSkip("pulse", reason)
         SpyLogger.noteFeatureSkip("glow", reason)
         SpyLogger.noteFeatureSkip("glass_blur", reason)

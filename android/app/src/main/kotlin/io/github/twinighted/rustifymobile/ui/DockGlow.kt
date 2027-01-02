@@ -140,7 +140,6 @@ object DockGlow {
         SpyLogger.noteGlowDraw(drawNs)
     }
 
-    fun flushLogFrameNow() = SpyLogger.flushGlowDraws()
 
     private fun updateColors(context: Context, accent: Int, now: Long) {
         val app = context.applicationContext as? RustifyApp

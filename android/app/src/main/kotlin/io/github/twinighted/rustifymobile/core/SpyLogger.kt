@@ -174,6 +174,7 @@ object SpyLogger {
     private var tabBlurMaxNs = 0L
     @Volatile private var lastTabBlurAtMs = 0L
     private var lastVfxSummaryAt = 0L
+    private var lastVfxWindowLogAt = 0L
     @Volatile private var lastGlowAtMs = 0L
     @Volatile private var lastGlassAtMs = 0L
     @Volatile private var lastPulseAtMs = 0L
@@ -282,6 +283,7 @@ object SpyLogger {
                 synchronized(frameLock) {
                     frameCount = 0; framePeakMs = 0.0; slowFrames = 0; jankFrames = 0; droppedFrames = 0
                     frameTimes.clear()
+                    frameWindowBuckets.clear()
                 }
                 if (!playbackActive) stopSampler()
             }
@@ -1299,6 +1301,7 @@ object SpyLogger {
                             noteFeatureSkip("pulse", "screen_off")
                             noteFeatureSkip("glow", "screen_off")
                             noteFeatureSkip("glass_blur", "screen_off")
+                            noteFeatureSkip("tab_blur", "screen_off")
                         }
                     }
                 }
@@ -1867,6 +1870,10 @@ object SpyLogger {
         }
 
         // 0.2.9.7 feature telemetry: pulse style, glow, glass blur and frame-time comparison buckets.
+        // Aggregated every 1 s (per-frame averages and peaks kept); the 0.1 s SAMPLE line stays at 10 Hz.
+        if (now - lastVfxWindowLogAt >= 1000L) {
+        val vfxDt = if (lastVfxWindowLogAt == 0L) dt else (now - lastVfxWindowLogAt).coerceIn(1L, 10000L)
+        lastVfxWindowLogAt = now
         val sVfx = runCatching { AppState.settings }.getOrNull()
         val pulseStyleLabel = when {
             sVfx == null -> "unknown"
@@ -1888,7 +1895,7 @@ object SpyLogger {
                 "glow" -> "glowOn=${if (sVfx?.dockGlow == true) 1 else 0} glowSpeed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} glowOpacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)}"
                 else -> "glassStrength=${fmt3(sVfx?.tabBlurStrength ?: 0f)}"
             }
-            event("FRAME", "cmp kind=$kind bucket=$bucket frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$dt $detail screen=${currentScreen ?: "?"}")
+            event("FRAME", "cmp kind=$kind bucket=$bucket frames=${b.frames} avgMs=${fmt2(avg)} maxMs=${fmt2(b.maxMs.toFloat())} windowMs=$vfxDt $detail screen=${currentScreen ?: "?"}")
         }
         val gf: Long; val gt: Long; val gmax: Long; val gout: Long
         val gc: Long; val glt: Long; val glmax: Long; val gw: Int; val gh: Int
@@ -1903,18 +1910,19 @@ object SpyLogger {
             tabBlurCount = 0L; tabBlurTotalNs = 0L; tabBlurMaxNs = 0L
         }
         if (gf > 0L) {
-            event("GLOW", "draw frames=$gf avgMs=${fmt3((gt / gf / 1_000_000.0).toFloat())} maxMs=${fmt3((gmax / 1_000_000.0).toFloat())} avgOutlines=${fmt2((gout.toDouble() / gf).toFloat())} enabled=${if (sVfx?.dockGlow == true) 1 else 0} speed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} opacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$dt")
+            event("GLOW", "draw frames=$gf avgMs=${fmt3((gt / gf / 1_000_000.0).toFloat())} maxMs=${fmt3((gmax / 1_000_000.0).toFloat())} avgOutlines=${fmt2((gout.toDouble() / gf).toFloat())} enabled=${if (sVfx?.dockGlow == true) 1 else 0} speed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} opacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$vfxDt")
         }
         if (gc > 0L) {
-            event("GLASS", "blur cardDraws=$gc avgMs=${fmt3((glt / gc / 1_000_000.0).toFloat())} maxMs=${fmt3((glmax / 1_000_000.0).toFloat())} lastSize=${gw}x${gh} strength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$dt")
+            event("GLASS", "blur cardDraws=$gc avgMs=${fmt3((glt / gc / 1_000_000.0).toFloat())} maxMs=${fmt3((glmax / 1_000_000.0).toFloat())} lastSize=${gw}x${gh} strength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$vfxDt")
         }
         if (tbc > 0L) {
-            event("GLASS", "blur tabStripDraws=$tbc avgMs=${fmt3((tbt / tbc / 1_000_000.0).toFloat())} maxMs=${fmt3((tbmax / 1_000_000.0).toFloat())} strength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$dt")
+            event("GLASS", "blur tabStripDraws=$tbc avgMs=${fmt3((tbt / tbc / 1_000_000.0).toFloat())} maxMs=${fmt3((tbmax / 1_000_000.0).toFloat())} strength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} screen=${currentScreen ?: "?"} windowMs=$vfxDt")
         }
         if (now - lastVfxSummaryAt >= 5000L) {
             lastVfxSummaryAt = now
             val nowUp = SystemClock.uptimeMillis()
             event("VFX", "pulseStyle=$pulseStyleLabel pulseOn=${if (sVfx?.bpmPulse == true) 1 else 0} pulseLinear=${if (sVfx?.pulseLinear == true) 1 else 0} glowOn=${if (sVfx?.dockGlow == true) 1 else 0} glowSpeed=${fmt3(sVfx?.dockGlowSpeed ?: 0f)} glowOpacity=${fmt3(sVfx?.dockGlowOpacity ?: 0f)} glowDrawn10s=${if (lastGlowAtMs > 0L && nowUp - lastGlowAtMs <= 10000L) 1 else 0} glassBlurOn=${if ((sVfx?.tabBlurStrength ?: 0f) > 0.001f) 1 else 0} glassStrength=${fmt3(sVfx?.tabBlurStrength ?: 0f)} glassDrawn10s=${if ((lastGlassAtMs > 0L && nowUp - lastGlassAtMs <= 10000L) || (lastTabBlurAtMs > 0L && nowUp - lastTabBlurAtMs <= 10000L)) 1 else 0} glassCardDraws=$gc glassTabDraws=$tbc glowFrames=$gf screenOn=${if (screenOn) 1 else 0} fg=${if (appInForeground) 1 else 0} screen=${currentScreen ?: "?"}")
+        }
         }
 
         // Logger own cost, battery, minute/hourly summaries.
