@@ -53,6 +53,15 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
     private var aboutCrashSummary = ""
     private var discordListenerBound = false
     private var spyExporting = false
+    private var spyListHost: LinearLayout? = null
+    private var spyTotalView: TextView? = null
+    private val spyRefreshTick = object : Runnable {
+        override fun run() {
+            if (!isVisible) return
+            refreshSpyCard()
+            mainHandler.postDelayed(this, 2500L)
+        }
+    }
 
     init {
         AppState.addListener(listener)
@@ -108,6 +117,13 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
             discordListenerBound = true
         }
         render()
+        mainHandler.removeCallbacks(spyRefreshTick)
+        mainHandler.postDelayed(spyRefreshTick, 2500L)
+    }
+
+    override fun onHidden() {
+        isVisible = false
+        mainHandler.removeCallbacks(spyRefreshTick)
     }
 
     override fun refresh() = render()
@@ -1246,26 +1262,14 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         val logFiles = SpyLogger.files()
         val logTotal = SpyLogger.totalBytes()
         val logList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        if (logFiles.isEmpty()) {
-            logList.addView(Ui.label(context, "No log files yet.", 12.5f, Color.WHITE, 0.64f).apply {
-                setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
-            })
-        } else {
-            for (f in logFiles) {
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, (2f * dm).toInt(), 0, (2f * dm).toInt())
-                }
-                row.addView(Ui.label(context, f.name, 12.5f, Color.WHITE, 0.82f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(Ui.label(context, formatBytes(f.length()), 12.5f, Color.WHITE, 0.64f))
-                logList.addView(row)
-            }
-        }
+        spyListHost = logList
+        fillSpyLogList(logList, logFiles)
         spy.addView(logList)
-        spy.addView(Ui.label(context, "Total ${logFiles.size} files · ${formatBytes(logTotal)}", 12.5f, Color.WHITE, 0.64f).apply {
+        val totalView = Ui.label(context, "Total ${logFiles.size} files · ${formatBytes(logTotal)}", 12.5f, Color.WHITE, 0.64f).apply {
             setPadding(0, (4f * dm).toInt(), 0, (6f * dm).toInt())
-        })
+        }
+        spyTotalView = totalView
+        spy.addView(totalView)
         val exportLogs = GlassButton(context).apply {
             configure("share", "Export logs", 44f, false, accent, 17f)
             textSp = 13.5f
@@ -1774,6 +1778,37 @@ class SettingsScreen(context: Context, activity: MainActivity) : Screen(context,
         hints.addView(Ui.label(context, "2× fast", 11.5f, Color.WHITE, 0.5f))
         col.addView(hints)
         return col
+    }
+
+    private fun fillSpyLogList(host: LinearLayout, files: List<java.io.File>) {
+        host.removeAllViews()
+        if (files.isEmpty()) {
+            host.addView(Ui.label(context, "No log files yet.", 12.5f, Color.WHITE, 0.64f).apply {
+                setPadding(0, (4f * dm).toInt(), 0, (4f * dm).toInt())
+            })
+            return
+        }
+        for (f in files) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (2f * dm).toInt(), 0, (2f * dm).toInt())
+            }
+            row.addView(Ui.label(context, f.name, 12.5f, Color.WHITE, 0.82f), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Ui.label(context, formatBytes(f.length()), 12.5f, Color.WHITE, 0.64f))
+            host.addView(row)
+        }
+    }
+
+    private fun refreshSpyCard() {
+        val files = SpyLogger.files()
+        spyTotalView?.text = "Total ${files.size} files · ${formatBytes(files.sumOf { it.length() })}"
+        val host = spyListHost ?: return
+        val expectedNames = files.joinToString(",") { "${it.name}:${it.length()}" }
+        if (host.tag != expectedNames) {
+            host.tag = expectedNames
+            fillSpyLogList(host, files)
+        }
     }
 
     private fun formatBytes(bytes: Long): String {

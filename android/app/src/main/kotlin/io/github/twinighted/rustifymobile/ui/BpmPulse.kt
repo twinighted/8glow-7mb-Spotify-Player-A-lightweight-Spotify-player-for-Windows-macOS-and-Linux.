@@ -315,7 +315,7 @@ object BpmPulse {
         }
         lastTickAtMs = nowElapsed
         val expectedBeatMs = anchorPosMs + index * beatMs
-        SpyLogger.pulseBeat(true, false, expectedBeatMs.toLong(), ahead, "real_haptic")
+        SpyLogger.pulseBeat(true, false, expectedBeatMs.toLong(), positionMs, "real_haptic")
         SpyLogger.event("HAPTIC", "tick_trigger index=$index posMs=$positionMs expectedBeatMs=${expectedBeatMs.toLong()} leadMs=$HAPTIC_LEAD_MS wallMs=$nowElapsed filler=0")
         logLastPulseMs = nowElapsed
         runCatching { onBeat?.invoke() }.onFailure { SpyLogger.error("HAPTIC", "onBeat callback failed", it) }
@@ -356,7 +356,7 @@ object BpmPulse {
             if (!first && (index and 1L) != 0L && nowElapsed - lastFillTickAtMs >= 90L && nowElapsed - lastTickAtMs >= 90L) {
                 lastFillTickAtMs = nowElapsed
                 val expectedBeatMs = anchorPosMs + index * beatMs
-                SpyLogger.pulseBeat(false, true, expectedBeatMs.toLong(), ahead, "filler_subbeat")
+                SpyLogger.pulseBeat(false, true, expectedBeatMs.toLong(), positionMs, "filler_subbeat")
                 fireFillerTick()
                 lastKickAt = m?.kickAt(ahead.toDouble()) ?: 0f
                 return
@@ -372,7 +372,7 @@ object BpmPulse {
             if (rising && gapOk) {
                 lastKickTickAtMs = nowElapsed
                 lastFillTickAtMs = nowElapsed
-                SpyLogger.pulseBeat(false, true, ahead, ahead, "filler_kick")
+                SpyLogger.pulseBeat(false, true, positionMs, positionMs, "filler_kick")
                 fireFillerTick()
             }
         } else {

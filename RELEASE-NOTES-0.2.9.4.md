@@ -1,6 +1,6 @@
 # Rustify Mobile 0.2.9.4 Spyware
 
-Rustify Mobile 0.2.9.4 Spyware is a logging-only test edition of 0.2.9.3 for one tester. The tester build has every feature of 0.2.9.3 and adds full capture of all telemetry parts A, B, C and D. No feature, look, timing, haptic or performance behavior changes. The normal 0.2.9.3 build stays clean and has no logging code. The app label is `Spotify`, the package stays `io.github.twinighted.rustifymobile`, versionCode is `20904`, and install-over-old keeps app data. The default launcher icon and the built-in vector glass icon are unchanged.
+Rustify Mobile 0.2.9.4 Spyware is a logging-only test edition of 0.2.9.3 for one tester. The tester build has every feature of 0.2.9.3 and adds telemetry capture of parts A, B, C and D. Readings that Android does not expose are logged once at start as `unsupported: <name>` and listed in the tester report. No feature, look, timing, haptic or performance behavior changes. The normal 0.2.9.3 build stays clean and has no logging code. The app label is `Spotify`, the package stays `io.github.twinighted.rustifymobile`, versionCode is `20904`, and install-over-old keeps app data. The default launcher icon and the built-in vector glass icon are unchanged.
 
 ## What is logged
 

@@ -895,6 +895,8 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
 
     fun showWrapped() {
         if (!::wrapped.isInitialized) return
+        SpyLogger.event("SCREEN", "open name=wrapped from=${SpyLogger.currentScreen ?: tabName(currentTab)}")
+        SpyLogger.setScreen("wrapped")
         dismissPlaybackError()
         wrapped.show()
         wrapped.bringToFront()
@@ -1397,7 +1399,9 @@ class MainActivity : Activity(), io.github.twinighted.rustifymobile.core.PlayerC
         when {
             playbackDialog != null -> dismissPlaybackError()
             wrapped.isShowing() -> {
+                SpyLogger.event("SCREEN", "close name=wrapped")
                 wrapped.hide()
+                if (SpyLogger.currentScreen == "wrapped") SpyLogger.setScreen(tabName(currentTab))
                 updateWeather()
             }
             overlay != null -> dismissOverlay()

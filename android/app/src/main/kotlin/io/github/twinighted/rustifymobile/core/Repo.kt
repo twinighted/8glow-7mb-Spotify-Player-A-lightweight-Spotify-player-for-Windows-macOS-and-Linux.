@@ -882,8 +882,10 @@ object Repo {
         val epoch = downloadEpoch
         val dlAt = SystemClock.elapsedRealtime()
         val queued = synchronized(downloadingIds) { downloadingIds.size }
-        SpyLogger.noteDownload("queued", queue = queued, detail = "id=${track.id}")
+        SpyLogger.noteDownload("queued", queue = queued, parallel = queued, detail = "id=${track.id}")
         downloadIo.execute {
+            val waitMs = SystemClock.elapsedRealtime() - dlAt
+            SpyLogger.noteDownload("start", ms = waitMs, parallel = queued, detail = "id=${track.id} queueWaitMs=$waitMs")
             var pinned = false
             val result = runCatching {
                 val audio = Core.downloadTrack(track.uri)

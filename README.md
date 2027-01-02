@@ -10,7 +10,7 @@ Rustify Mobile is a phone music app that plays Spotify tracks on the phone itsel
 ## 0.2.9.4 Spyware highlights (2027-01-02)
 
 - Logging-only test edition of 0.2.9.3 for one tester. Every 0.2.9.3 feature and behavior stays the same. The normal 0.2.9.3 build has no logging code.
-- Full capture of telemetry parts A, B, C and D. Every line has wall clock and milliseconds since app start. Sampled numbers run at 0.1 s or slower.
+- Telemetry parts A, B, C and D are recorded. Readings Android does not expose are logged once at start as unsupported. Every line has wall clock and milliseconds since app start. Sampled numbers run at 0.1 s or slower.
 - Plain `.txt` files in the app files folder split at 25 MB. Old files are never deleted or trimmed. Logging cannot be turned off or cleared in the app. Clear cache leaves the logs untouched. Only uninstall removes them.
 - Settings has a Spyware logs card with the file list, file count, total size, Export and Share.
 - A long press anywhere adds a MARK bookmark line.

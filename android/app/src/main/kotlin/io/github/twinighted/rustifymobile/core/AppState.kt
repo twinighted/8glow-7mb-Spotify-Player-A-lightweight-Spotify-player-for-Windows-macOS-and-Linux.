@@ -152,7 +152,7 @@ object AppState {
             rawSettingsJson = raw.toString()
             SpyLogger.event("SET", "loaded keys=${raw.length()}")
         } else {
-            SpyLogger.error("SET", "FAIL load error=${res.optString("error", "unknown")}")
+            SpyLogger.error("SET", "FAIL load errorHash=${Integer.toHexString(res.optString("error", "unknown").hashCode())}")
         }
         if (res.optBoolean("ok", true) && res.has("amoled_idle")) {
             settings = parse(res)
@@ -187,11 +187,11 @@ object AppState {
                         val key = it.next()
                         val before = old?.opt(key)?.toString() ?: "?"
                         val after = s.opt(key)?.toString() ?: "null"
-                        if (before != after) SpyLogger.event("SET", "key=$key old=$before new=$after ms=$ms")
+                        if (before != after) SpyLogger.event("SET", "key=$key oldHash=${Integer.toHexString(before.hashCode())} newHash=${Integer.toHexString(after.hashCode())} ms=$ms")
                     }
                     rawSettingsJson = s.toString()
                 }
-                if (ms >= 300L) SpyLogger.slow("setting", "save", ms, "patch=${patch.toString().take(120)}")
+                if (ms >= 300L) SpyLogger.slow("setting", "save", ms, "keys=${patch.keys().asSequence().joinToString(",").take(120)}")
                 val next = if (s != null) parse(s) else settings
                 main.post {
                     settings = next
@@ -199,7 +199,7 @@ object AppState {
                     onResult?.invoke(true)
                 }
             } else {
-                SpyLogger.error("SET", "FAIL save patch=${patch.toString().take(200)} ms=$ms error=${res.optString("error", "unknown")}")
+                SpyLogger.error("SET", "FAIL save keys=${patch.keys().asSequence().joinToString(",").take(120)} ms=$ms errorHash=${Integer.toHexString(res.optString("error", "unknown").hashCode())}")
                 main.post { onResult?.invoke(false) }
             }
         }
